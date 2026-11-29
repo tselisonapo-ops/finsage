@@ -145970,11 +145970,53 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 except Exception:
                     payload = {}
 
-            units_done = _d(payload.get("units_done"))
-            units_total = _d(payload.get("units_total"))
-            if units_total <= 0:
-                return _pct(obligation.get("progress_percent") or 0)
-            return _pct((units_done / units_total) * Decimal("100"))
+            # Units data may be nested under payload["units"] (current write format:
+            # delivered_units / total_units) or flat at top level (legacy:
+            # units_done / units_total). Check both.
+            units_block = payload.get("units") if isinstance(payload.get("units"), dict) else {}
+
+            units_done = _d(
+                units_block.get("delivered_units")
+                or units_block.get("units_done")
+                or payload.get("units_done")
+                or payload.get("delivered_units")
+            )
+            units_total = _d(
+                units_block.get("total_units")
+                or units_block.get("units_total")
+                or payload.get("units_total")
+                or payload.get("total_units")
+            )
+
+            if units_total > 0:
+                return _pct((units_done / units_total) * Decimal("100"))
+
+            # Obligation payload has no usable units data — fall back to the
+            # latest progress update row, which is where record_revenue_progress_update()
+            # actually writes units_done / units_total / progress_percent.
+            company_id = obligation.get("company_id")
+            obligation_id = obligation.get("id")
+            if company_id and obligation_id:
+                try:
+                    latest = self.fetch_one(
+                        f"""SELECT progress_percent, units_done, units_total
+                            FROM {self.company_schema(int(company_id))}.revenue_progress_updates
+                            WHERE obligation_id = %s
+                            ORDER BY period_end DESC, created_at DESC, id DESC
+                            LIMIT 1""",
+                        (int(obligation_id),),
+                    )
+                    if latest:
+                        if latest.get("progress_percent"):
+                            return _pct(latest["progress_percent"])
+                        lt = _d(latest.get("units_total"))
+                        lu = _d(latest.get("units_done"))
+                        if lt > 0:
+                            return _pct((lu / lt) * Decimal("100"))
+                except Exception:
+                    pass
+
+            return _pct(obligation.get("progress_percent") or 0)
 
         if method == "time_elapsed":
             payload = obligation.get("payload_json") or {}
