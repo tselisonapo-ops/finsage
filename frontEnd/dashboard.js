@@ -108336,7 +108336,7 @@ async function renderContractPreview(c = {}) {
     // Common numbers (prefer the backend method-aware summary when present)
     const allocated = num(summary?.allocated_transaction_price ?? obligation?.allocated_transaction_price);
     const revenueLtd = num(summary?.revenue_to_date ?? obligation?.revenue_to_date);
-    const progressPct = num(summary?.progress_percent ?? latestProgress?.progress_percent ?? obligation?.progress_percent);
+    const progressPct = num(summary?.progress_percent || latestProgress?.progress_percent || obligation?.progress_percent || 0);
     const clampedPct = Math.max(0, Math.min(100, progressPct));
     const remainingRevenue = Math.max(0, allocated - revenueLtd);
 
@@ -108454,7 +108454,7 @@ async function renderContractPreview(c = {}) {
         <div>
           <div class="flex items-center justify-between text-xs text-slate-500 mb-1">
             <span>Progress</span>
-            <span>${money(clampedPct)}%</span>
+            <span>${clampedPct.toFixed(2)}%</span>
           </div>
           <div class="w-full h-3 rounded-full bg-slate-100 overflow-hidden border">
             <div
