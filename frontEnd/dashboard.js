@@ -23502,11 +23502,12 @@ function addJournalFromInput() {
       }
 
       if (code === "CUSTOM") {
-        ratePct = customRate;
+        ratePct = Number(customRate);
       } else {
-        const rate = (vatCfg.vat_rates || []).find(
-          r =>
-            String(r.rate_code || r.code || "").toUpperCase() === code
+        const rate = (vatCfg.vat_rates || []).find(r =>
+          String(r.rate_code || r.code || "")
+            .trim()
+            .toUpperCase() === code
         );
 
         ratePct = Number(
@@ -23521,6 +23522,15 @@ function addJournalFromInput() {
         alert(`A valid VAT rate is not configured for ${code}.`);
         return false;
       }
+
+      console.log("[VAT RATE VALIDATION]", {
+        vatCode,
+        code,
+        customRate,
+        vatRate: vatCfg.vat_rate,
+        vatRates: vatCfg.vat_rates,
+        ratePct
+      });
 
       const rate = ratePct / 100;
 
