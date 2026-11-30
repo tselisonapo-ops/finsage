@@ -619,6 +619,24 @@ window.addEventListener("unhandledrejection", (e) => {
     }
   }
 
+async function initializeCompanyVatRates(companyId) {
+  if (!companyId) return;
+
+  try {
+    await loadVatRates();
+    console.log("[VAT] Company rates initialized:", {
+      companyId,
+      rates: CURRENT_VAT_RATES,
+      context: CURRENT_VAT_RATE_CONTEXT
+    });
+  } catch (error) {
+    CURRENT_VAT_RATES = [];
+    CURRENT_VAT_RATE_CONTEXT = null;
+
+    console.error("[VAT] Failed to initialize company rates:", error);
+  }
+}
+
 async function resolveCompanyProfile(currentUser) {
   // Always prefer server truth first:
   // /api/auth/me should return company_id + allowed_company_ids
@@ -635,7 +653,7 @@ async function resolveCompanyProfile(currentUser) {
   // Legacy/cache fallback (ONLY use if allowed or no allowed list provided)
   const cachedCidRaw =
     localStorage.getItem("CURRENT_COMPANY_ID") ||
-    getActiveCompanyId()
+    getActiveCompanyId() ||
     null;
 
   const cachedCid = cachedCidRaw ? Number(cachedCidRaw) : null;
@@ -702,14 +720,28 @@ async function resolveCompanyProfile(currentUser) {
   // If user payload already contains company object, prefer it
   if (currentUser?.company && currentUser.company.id) {
     const company = currentUser.company;
+
     applyCompanyGlobals(company, company.id);
+
+    await initializeCompanyVatRates(company.id);
+
     return { company, companyId: company.id };
   }
 
   try {
-    const company = await apiFetch(`/api/companies/${encodeURIComponent(cid)}`, { method: "GET" });
+    const company = await apiFetch(
+      `/api/companies/${encodeURIComponent(cid)}`,
+      { method: "GET" }
+    );
+
     applyCompanyGlobals(company, cid);
-    return { company, companyId: company?.id || cid };
+
+    await initializeCompanyVatRates(company?.id || cid);
+
+    return {
+      company,
+      companyId: company?.id || cid
+    };
   } catch (e) {
     console.error("resolveCompanyProfile: failed to fetch company", cid, e);
 
@@ -21416,11 +21448,14 @@ async function loadVatRates(transactionDate = null) {
   return res;
 }
 
-function buildVatConfigFromCoa() {
-  const companyCfg =
-    CURRENT_COMPANY?.vat_settings || {};
 
+function buildVatConfigFromCoa() {
+  const companyCfg = CURRENT_COMPANY?.vat_settings || {};
   const vat = getVatAccounts();
+
+  const rates = Array.isArray(CURRENT_VAT_RATES)
+    ? CURRENT_VAT_RATES
+    : [];
 
   const vatInput =
     companyCfg.vat_input_code ||
@@ -21432,33 +21467,40 @@ function buildVatConfigFromCoa() {
     vat.output?.[0]?.code ||
     "BS_CL_2310";
 
-  const standardRate =
-    CURRENT_VAT_RATES.find(
-      r =>
-        r.treatment === "standard" &&
-        (
-          r.rate_code === "STANDARD" ||
-          r.rate_code === "STANDARD_15"
-        )
-    ) ||
-    CURRENT_VAT_RATES.find(
-      r => r.treatment === "standard"
-    );
+  const standardRate = rates.find(r => {
+    const treatment = String(r.treatment || "").toLowerCase();
+    const code = String(r.rate_code || r.code || "").toUpperCase();
+
+    return treatment === "standard" &&
+      ["STANDARD", "STANDARD_15"].includes(code);
+  }) || rates.find(
+    r => String(r.treatment || "").toLowerCase() === "standard"
+  );
+
+  const ratePct = Number(
+    standardRate?.rate_percent ??
+    standardRate?.rate ??
+    companyCfg.vat_rate ??
+    0
+  );
+
+  console.log("[VAT CONFIG DIAGNOSTIC]", {
+    companyId: CURRENT_COMPANY?.id,
+    companyVatSettings: companyCfg,
+    currentVatRates: rates,
+    standardRate,
+    resolvedRate: ratePct
+  });
 
   return {
-    vat_rate: standardRate
-      ? Number(standardRate.rate_percent)
-      : 0,
-
+    vat_rate: ratePct,
     vat_input_code: vatInput,
     vat_output_code: vatOutput,
-
-    vat_rates: CURRENT_VAT_RATES,
-
+    vat_rates: rates,
     authority_code:
       CURRENT_VAT_RATE_CONTEXT?.authority_code ||
       companyCfg.authority_code ||
-      null,
+      null
   };
 }
 
@@ -23382,7 +23424,7 @@ async function requirePostingDateModal(initialDate = "") {
 }
 
 // Add journal entry from input fields
-function addJournalFromInput() {
+async function addJournalFromInput() {
   validateVatForSchoolBeforePost();
 
   const $ = id => document.getElementById(id);
@@ -23434,6 +23476,14 @@ function addJournalFromInput() {
 
   if (debitAmount > 0 && creditAmount > 0) {
     // Both sides are allowed, but each is treated as an independent line.
+  }
+
+  try {
+    await loadVatRates(date);
+  } catch (err) {
+    console.error("[VAT] Could not load rates:", err);
+    alert("Could not load VAT rates. Please try again.");
+    return;
   }
 
   const vatCfg = buildVatConfigFromCoa();
