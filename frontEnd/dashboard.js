@@ -24413,9 +24413,7 @@ async function postJournalBatch() {
     console.log("[JRNL] Posting journal...", {
       ref,
       date: uiDate,
-      lines: journalLines.length,
-      debit: totalDr,
-      credit: totalCr,
+      lines: journalLines.length
     });
 
     // ----------------------------------------------------------
