@@ -70246,6 +70246,25 @@ class DatabaseService:
 
             return str(row["code"]).strip()
 
+        import logging
+        logger = logging.getLogger(__name__)
+
+        logger.warning(
+            "[JOURNAL VAT DEBUG] Incoming lines: %s",
+            [
+                {
+                    "account_code": ln.get("account_code"),
+                    "debit": ln.get("debit"),
+                    "credit": ln.get("credit"),
+                    "vat_flag": ln.get("vat_flag"),
+                    "vat_code": ln.get("vat_code"),
+                    "vat_basis": ln.get("vat_basis"),
+                    "vat_rate_pct": ln.get("vat_rate_pct"),
+                }
+                for ln in lines
+            ]
+        )
+
         for original in lines:
             line = dict(original)
 
