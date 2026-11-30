@@ -87461,13 +87461,25 @@ class DatabaseService:
                     cur=cur,
                 ))
                 if total_cost <= 0:
-                    raise ValueError(f"MISSING_COST|item_id={item_id}")
+                    raise ValueError(
+                        f"Cannot determine inventory cost for {item.name} "
+                        f"({item.sku}). Please check that this item has been "
+                        "received into inventory and that sufficient stock with "
+                        "a valid cost is available. Record an inventory receipt "
+                        "before issuing this item to the project."
+                    )
 
             else:
                 # ✅ AVG: compute cost and write ONE stock-out layer
                 unit_cost = money(_avg_cost(item_id))
                 if unit_cost <= 0:
-                    raise ValueError(f"MISSING_COST|item_id={item_id}")
+                    raise ValueError(
+                        f"Cannot determine inventory cost for {item.name} "
+                        f"({item.sku}). Please check that this item has been "
+                        "received into inventory and that sufficient stock with "
+                        "a valid cost is available. Record an inventory receipt "
+                        "before issuing this item to the project."
+                    )
 
                 total_cost = money(qty * unit_cost)
                 if total_cost <= 0:
@@ -99471,7 +99483,11 @@ class DatabaseService:
 
                     if unit_cost <= 0:
                         raise ValueError(
-                            f"MISSING_COST|item_id={item_id}"
+                            f"Cannot determine inventory cost for {item.name} "
+                            f"({item.sku}). Please check that this item has been "
+                            "received into inventory and that sufficient stock with "
+                            "a valid cost is available. Record an inventory receipt "
+                            "before issuing this item to the project."
                         )
 
                     line_cost = money(
@@ -100470,7 +100486,11 @@ class DatabaseService:
 
                     if unit_cost <= 0:
                         raise ValueError(
-                            f"MISSING_COST|item_id={item_id}"
+                            f"Cannot determine inventory cost for {item.name} "
+                            f"({item.sku}). Please check that this item has been "
+                            "received into inventory and that sufficient stock with "
+                            "a valid cost is available. Record an inventory receipt "
+                            "before issuing this item to the project."
                         )
 
                     line_cost = money(
@@ -160382,7 +160402,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         unit_cost = money(item.get("purchase_cost") or 0)
 
                     if unit_cost <= 0:
-                        raise ValueError(f"MISSING_COST|item_id={item_id}")
+                        raise ValueError(
+                            f"Cannot determine inventory cost for {item.name} "
+                            f"({item.sku}). Please check that this item has been "
+                            "received into inventory and that sufficient stock with "
+                            "a valid cost is available. Record an inventory receipt "
+                            "before issuing this item to the project."
+                        )
 
                     line_cost = money(qty * unit_cost)
 
@@ -160816,7 +160842,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 line_cost = money(qty * unit_cost)
 
             if line_cost <= 0:
-                raise ValueError(f"MISSING_COST|item_id={item_id}")
+                    raise ValueError(
+                        f"Cannot determine inventory cost for {item.name} "
+                        f"({item.sku}). Please check that this item has been "
+                        "received into inventory and that sufficient stock with "
+                        "a valid cost is available. Record an inventory receipt "
+                        "before issuing this item to the project."
+                    )
 
             unit_cost_for_line = money(line_cost / qty) if qty > 0 else 0.0
             
@@ -161065,7 +161097,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 line_cost = money(qty * unit_cost)
 
             if line_cost <= 0:
-                raise ValueError(f"MISSING_COST|item_id={item_id}")
+                raise ValueError(
+                    f"Cannot determine inventory cost for {item.name} "
+                    f"({item.sku}). Please check that this item has been "
+                    "received into inventory and that sufficient stock with "
+                    "a valid cost is available. Record an inventory receipt "
+                    "before issuing this item to the project."
+                )
 
             unit_cost_for_line = money(line_cost / qty) if qty > 0 else 0.0
 
