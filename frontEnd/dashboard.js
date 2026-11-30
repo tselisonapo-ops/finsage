@@ -23609,7 +23609,7 @@ async function addJournalFromInput() {
       accountLabel,
       debit: isDebit ? netAmount : 0,
       credit: isDebit ? 0 : netAmount,
-      vatFlag: "no",
+      vatFlag: vatFlag === "yes" ? "yes" : "no",
       vatCode: code,
       vatBasis: vatMode,
       vatMode,
@@ -23653,7 +23653,7 @@ async function addJournalFromInput() {
         accountLabel: coaLabelByCode(vatAccount),
         debit: isDebit ? vatAmount : 0,
         credit: isDebit ? 0 : vatAmount,
-        vatFlag: "no",
+        vatFlag: vatFlag === "yes" ? "yes" : "no",
         vatCode: code,
         vatBasis: vatMode,
         vatRate: ratePct,
@@ -24363,12 +24363,21 @@ async function postJournalBatch() {
         "",
 
       // Preserve VAT instructions for the backend.
-      vat_flag: String(ln.vatFlag || "no").toLowerCase(),
-      vat_code: String(ln.vatCode || "STANDARD").toUpperCase(),
+      vat_flag: String(
+        ln.vatFlag ?? ln.vat_flag ?? "no"
+      ).trim().toLowerCase(),
+
+      vat_code: String(
+        ln.vatCode ?? ln.vat_code ?? "STANDARD"
+      ).trim().toUpperCase(),
+
       vat_basis: String(
-        ln.vatBasis || ln.vatMode || "inclusive"
-      ).toLowerCase(),
-      vat_rate_pct: Number(ln.vatRate || 0),
+        ln.vatBasis ?? ln.vat_basis ?? ln.vatMode ?? "inclusive"
+      ).trim().toLowerCase(),
+
+      vat_rate_pct: Number(
+        ln.vatRate ?? ln.vatRatePct ?? ln.vat_rate_pct ?? 0
+      ),
 
       source_line_id: ln.sourceLineId || ln.id || null
     });
