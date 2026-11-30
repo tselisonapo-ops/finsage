@@ -115699,9 +115699,7 @@ async function saveInvoiceDraft(statusOverride = "draft") {
       updateInvoiceActionButtons();
     }
 
-    alert("Draft saved to backend ✅");
     await renderDraftInvoiceList();
-    await window.resetInvoiceForm?.();
     return saved;
   } catch (err) {
     console.error(err);
