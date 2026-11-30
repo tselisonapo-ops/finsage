@@ -145975,46 +145975,75 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             # units_done / units_total). Check both.
             units_block = payload.get("units") if isinstance(payload.get("units"), dict) else {}
 
-            units_done = _d(
+
+            # Read units from the obligation payload.
+            # A missing delivered-units value must not be treated as
+            # an actual zero when progress history exists.
+            units_done_raw = (
                 units_block.get("delivered_units")
-                or units_block.get("units_done")
-                or payload.get("units_done")
-                or payload.get("delivered_units")
+                if units_block.get("delivered_units") is not None
+                else units_block.get("units_done")
             )
-            units_total = _d(
+
+            if units_done_raw is None:
+                units_done_raw = payload.get("units_done")
+
+            if units_done_raw is None:
+                units_done_raw = payload.get("delivered_units")
+
+            units_total_raw = (
                 units_block.get("total_units")
-                or units_block.get("units_total")
-                or payload.get("units_total")
-                or payload.get("total_units")
+                if units_block.get("total_units") is not None
+                else units_block.get("units_total")
             )
 
-            if units_total > 0:
-                return _pct((units_done / units_total) * Decimal("100"))
+            if units_total_raw is None:
+                units_total_raw = payload.get("units_total")
 
-            # Obligation payload has no usable units data — fall back to the
-            # latest progress update row, which is where record_revenue_progress_update()
-            # actually writes units_done / units_total / progress_percent.
+            if units_total_raw is None:
+                units_total_raw = payload.get("total_units")
+
+            # Calculate directly only when both values are available.
+            if units_done_raw is not None and units_total_raw is not None:
+                units_done = _d(units_done_raw)
+                units_total = _d(units_total_raw)
+
+                if units_total > 0:
+                    return _pct(
+                        (units_done / units_total) * Decimal("100")
+                    )
+
+            # Otherwise use the latest recorded progress update
+            # applicable to the requested reporting date.
             company_id = obligation.get("company_id")
             obligation_id = obligation.get("id")
-            if company_id and obligation_id:
-                try:
-                    latest = self.fetch_one(
-                        f"""SELECT progress_percent, units_done, units_total
-                            FROM {self.company_schema(int(company_id))}.revenue_progress_updates
-                            WHERE obligation_id = %s
-                            ORDER BY period_end DESC, created_at DESC, id DESC
-                            LIMIT 1""",
-                        (int(obligation_id),),
-                    )
-                    if latest:
-                        if latest.get("progress_percent"):
-                            return _pct(latest["progress_percent"])
-                        lt = _d(latest.get("units_total"))
-                        lu = _d(latest.get("units_done"))
-                        if lt > 0:
-                            return _pct((lu / lt) * Decimal("100"))
-                except Exception:
-                    pass
+            pe = self._as_date(period_end)
+
+            if company_id and obligation_id and pe:
+                latest = self.fetch_one(
+                    f"""
+                    SELECT progress_percent, units_done, units_total
+                    FROM {self.company_schema(int(company_id))}.revenue_progress_updates
+                    WHERE obligation_id = %s
+                      AND update_type IN ('units', 'units_delivered')
+                      AND period_end <= %s
+                    ORDER BY period_end DESC, created_at DESC, id DESC
+                    LIMIT 1
+                    """,
+                    (int(obligation_id), pe),
+                )
+
+                if latest:
+                    if latest.get("progress_percent") is not None:
+                        return _pct(latest["progress_percent"])
+
+                    lt = _d(latest.get("units_total"))
+                    lu = _d(latest.get("units_done"))
+
+                    if lt > 0:
+                        return _pct(
+                            (lu / lt) * Decimal("100")
+                        )
 
             return _pct(obligation.get("progress_percent") or 0)
 
