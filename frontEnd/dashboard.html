@@ -11729,7 +11729,7 @@ label:has(#projectTeamUserSearch) {
 .ar2-sumrow--total .ar2-sumval{
   font-size:19px;font-weight:800;color:var(--fs-navy);letter-spacing:-.02em;
 }
-.ar2-memo{margin-top:10px}
+.ar2-memo{margin-top:10px;width:100%;align-self:stretch}
 .ar2-memo textarea,
 #screen-ar textarea{
   width:100%;min-height:64px;padding:10px 12px;border-radius:11px;
@@ -25522,6 +25522,11 @@ body{
                 <h3 class="font-bold">Enter Bill</h3>
                 <span id="billStatus" class="pill">Draft</span>
 
+                <label class="flex items-center gap-2 text-xs text-slate-600 ml-2 cursor-pointer select-none" title="Tick to open an existing vendor bill/invoice on a separate page instead of using this form for a new bill">
+                  <input type="checkbox" id="apOpenExistingBillChk" class="h-4 w-4" style="accent-color:#00a8a8">
+                  Open existing vendor bill / invoice
+                </label>
+
                 <div class="ml-auto flex gap-2 flex-wrap">
                   <button id="billSaveDraft" class="btn" type="button">Save Draft (Ctrl+S)</button>
                   <button id="billApprove" class="btn" type="button">Approve (Ctrl+Enter)</button>
@@ -27510,6 +27515,39 @@ body{
             </div>
 
           </div>
+
+          <!-- =========================================================
+              EXISTING VENDOR BILL / INVOICE PAGE
+              Only renders when #apOpenExistingBillChk is ticked.
+              Has its own Back button so the user can return to the
+              "Enter Bill" form. Clicking a bill here opens the
+              bill viewer modal — it does NOT preload / disable the
+              main Enter Bill form.
+              ========================================================= -->
+          <div id="apExistingBillPage" class="hidden fixed inset-0 z-[90] bg-white flex flex-col">
+            <div class="flex items-center gap-3 flex-wrap px-5 py-4 border-b bg-white">
+              <button id="apExistingBillBack" type="button" class="btn">&larr; Back to New Bill</button>
+              <h3 class="font-bold text-[var(--fs-navy)]">Existing vendor bill / invoice</h3>
+              <span class="text-xs text-slate-500">Pick a bill to review — the Enter Bill form stays untouched.</span>
+              <div class="ml-auto flex gap-2 flex-wrap items-center">
+                <select id="apExistingBillFilter" class="text-xs border rounded px-2 py-1">
+                  <option value="draft" selected>Draft</option>
+                  <option value="posted">Posted</option>
+                  <option value="all">All</option>
+                </select>
+                <input id="apExistingBillSearch" placeholder="Search bill # / vendor..."
+                      class="text-xs border rounded px-2 py-1 w-56">
+                <button id="apExistingBillRefresh" type="button" class="btn text-xs">Refresh</button>
+              </div>
+            </div>
+            <div class="flex-1 overflow-auto p-5 bg-slate-50">
+              <div id="apExistingBillList" class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3"></div>
+              <div id="apExistingBillEmpty" class="hidden text-center text-sm text-slate-500 py-12">
+                No bills found.
+              </div>
+            </div>
+          </div>
+
         </section>
 
         <section id="screen-projects" class="screen hidden">

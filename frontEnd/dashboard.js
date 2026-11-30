@@ -1,4 +1,4 @@
-﻿(function hardTraceRedirects() {
+(function hardTraceRedirects() {
   const logState = (label, extra = {}) => {
     try {
       console.error(label, {
@@ -145159,12 +145159,14 @@ function showAssetGrniVatNote({
     vatModeEl?.parentElement?.appendChild(box);
   }
 
+  box.style.display = "flex";
+  box.style.flexDirection = "column";
+  box.style.gap = "2px";
+  box.style.lineHeight = "1.35";
+
   box.innerHTML = `
-    <b>Asset GRNI VAT position</b><br/>
-    Recovery %: ${Number(recoveryPct || 0).toFixed(2)}%<br/>
-    Full VAT: ${fmtMoney(fullVat)}<br/>
-    Recoverable VAT: ${fmtMoney(recoverableVat)}<br/>
-    Capitalised VAT: ${fmtMoney(capitalisedVat)}
+    <b>Asset GRNI VAT position &mdash; Recovery ${Number(recoveryPct || 0).toFixed(2)}%</b>
+    <span>Full VAT ${fmtMoney(fullVat)} &bull; Recoverable ${fmtMoney(recoverableVat)} &bull; Capitalised ${fmtMoney(capitalisedVat)}</span>
   `;
 }
 
@@ -147856,14 +147858,27 @@ async function loadBillIntoForm(billId, { mode = "review" } = {}) {
   }
 
   // ---------------------------
-  // 3) Lock / unlock based on mode
+  // 3) Lock / unlock based on mode AND governance mode
   // ---------------------------
-  if (mode === "review") {
+  const govMode = (typeof FS !== "undefined" && FS.control && cid)
+    ? FS.control.get(cid)
+    : FS.control.MODES.OWNER;
+
+  if (mode === "review" && govMode !== FS.control.MODES.OWNER) {
+    // assisted / controlled → load read-only, but the Edit button
+    // is always available (see lockBillFormForReviewers).
     lockBillFormForReviewers(bill.status, bill.id);
     window._BILL_TOTALS_LOCKED = true;
   } else {
+    // owner-managed OR explicit edit mode → keep everything editable
     unlockBillForEditing();
     window._BILL_TOTALS_LOCKED = false;
+
+    // still surface the bill status pill so the user knows which bill is open
+    const pill = document.getElementById("billStatus");
+    if (pill) pill.textContent = String(bill.status || "DRAFT").toUpperCase();
+    const idEl = document.getElementById("billId");
+    if (idEl && bill.id != null) idEl.value = String(bill.id);
   }
 
   // ---------------------------
@@ -147876,6 +147891,179 @@ async function loadBillIntoForm(billId, { mode = "review" } = {}) {
 }
 
 window.loadBillIntoForm = loadBillIntoForm;
+
+// =========================================================
+// EXISTING VENDOR BILL / INVOICE PAGE
+//
+// Renders only when #apOpenExistingBillChk is ticked. Shows
+// a separate full-page view listing vendor bills; clicking a
+// bill opens the bill viewer modal — the main "Enter Bill"
+// form is never prefilled or disabled by this flow.
+// =========================================================
+(function setupExistingBillPage() {
+  let bound = false;
+  let lastLoaded = [];
+
+  function $(id) { return document.getElementById(id); }
+
+  function fmtMoneyShort(n) {
+    const x = Number(String(n ?? 0).replace(/,/g, "")) || 0;
+    if (typeof window.fmt === "function") return window.fmt(x);
+    return x.toFixed(2);
+  }
+
+  function esc(s) {
+    return String(s ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showExistingBillPage(show) {
+    const page = $("apExistingBillPage");
+    const pane = $("apBillPane");
+    if (!page) return;
+
+    if (show) {
+      page.classList.remove("hidden");
+      page.style.display = "flex";
+      if (pane) pane.style.display = "none";
+      loadBills();
+    } else {
+      page.classList.add("hidden");
+      page.style.display = "none";
+      if (pane) pane.style.display = "";
+    }
+  }
+
+  async function loadBills() {
+    const cid = (typeof getActiveCompanyId === "function") ? getActiveCompanyId() : null;
+    if (!cid) return;
+
+    const listEl  = $("apExistingBillList");
+    const emptyEl = $("apExistingBillEmpty");
+    const filter  = $("apExistingBillFilter")?.value || "draft";
+    const search  = String($("apExistingBillSearch")?.value || "").trim().toLowerCase();
+
+    if (listEl) listEl.innerHTML = `<div class="text-xs text-slate-400 col-span-full">Loading bills…</div>`;
+    if (emptyEl) emptyEl.classList.add("hidden");
+
+    try {
+      const url = `${API_BASE}/api/companies/${cid}/bills?limit=200`;
+      const res = await apiFetch(url, { method: "GET" });
+      const out = (typeof unwrapApi === "function") ? unwrapApi(res) : res;
+      const bills = Array.isArray(out) ? out : (out?.bills || out?.items || out?.data || []);
+
+      lastLoaded = bills;
+
+      const filtered = bills.filter(b => {
+        const st = String(b.status || "draft").toLowerCase();
+        if (filter === "draft" && st !== "draft") return false;
+        if (filter === "posted" && st !== "posted" && st !== "approved") return false;
+
+        if (search) {
+          const hay = [
+            b.number, b.bill_no, b.reference, b.invoice_no,
+            b.vendor_name, b.vendorName,
+            b.description, b.memo,
+          ].map(v => String(v ?? "").toLowerCase()).join(" ");
+          if (!hay.includes(search)) return false;
+        }
+        return true;
+      });
+
+      if (!filtered.length) {
+        if (listEl) listEl.innerHTML = "";
+        if (emptyEl) emptyEl.classList.remove("hidden");
+        return;
+      }
+
+      if (listEl) {
+        listEl.innerHTML = filtered.map(b => {
+          const num = b.number || b.bill_no || b.reference || b.invoice_no || `BILL-${b.id || ""}`;
+          const vendor = b.vendor_name || b.vendorName || (b.vendor && (b.vendor.name || b.vendor.vendor_name)) || "—";
+          const total = Number(b.total_amount || b.total || b.grand_total || 0);
+          const status = String(b.status || "draft").toUpperCase();
+          const date = String(b.bill_date || b.date || b.invoice_date || "").slice(0, 10);
+          const statusCls = status === "DRAFT"
+            ? "bg-amber-50 text-amber-700 border-amber-200"
+            : "bg-emerald-50 text-emerald-700 border-emerald-200";
+
+          return `
+            <button type="button"
+                    data-existing-bill-id="${esc(b.id)}"
+                    class="text-left border rounded-xl bg-white p-3 hover:border-teal-400 hover:shadow-sm transition">
+              <div class="flex items-center justify-between gap-2">
+                <div class="font-semibold text-sm text-slate-800 truncate">${esc(num)}</div>
+                <span class="text-[10px] font-bold px-2 py-0.5 rounded-full border ${statusCls}">${esc(status)}</span>
+              </div>
+              <div class="text-xs text-slate-500 mt-1 truncate">${esc(vendor)}</div>
+              <div class="flex items-center justify-between mt-2 text-xs">
+                <span class="text-slate-400">${esc(date)}</span>
+                <span class="font-semibold text-slate-700 tabular-nums">${fmtMoneyShort(total)}</span>
+              </div>
+            </button>
+          `;
+        }).join("");
+
+        listEl.querySelectorAll("[data-existing-bill-id]").forEach(btn => {
+          btn.addEventListener("click", () => {
+            const id = parseInt(btn.dataset.existingBillId || "0", 10);
+            if (!id) return;
+            // open the bill viewer modal — does NOT preload/disable the main Enter Bill form
+            if (typeof window.openBillViewer === "function") {
+              window.openBillViewer(id);
+            }
+          });
+        });
+      }
+    } catch (err) {
+      console.warn("[AP existing bill page] load failed", err);
+      if (listEl) listEl.innerHTML = `<div class="text-xs text-red-600 col-span-full">Failed to load bills.</div>`;
+    }
+  }
+
+  function bind() {
+    if (bound) return;
+    bound = true;
+
+    const chk     = $("apOpenExistingBillChk");
+    const back    = $("apExistingBillBack");
+    const refresh = $("apExistingBillRefresh");
+    const filter  = $("apExistingBillFilter");
+    const search  = $("apExistingBillSearch");
+
+    chk?.addEventListener("change", () => {
+      showExistingBillPage(!!chk.checked);
+    });
+
+    back?.addEventListener("click", () => {
+      if (chk) chk.checked = false;
+      showExistingBillPage(false);
+    });
+
+    refresh?.addEventListener("click", loadBills);
+    filter?.addEventListener("change", loadBills);
+
+    let searchTimer = null;
+    search?.addEventListener("input", () => {
+      clearTimeout(searchTimer);
+      searchTimer = setTimeout(loadBills, 250);
+    });
+  }
+
+  // bind as soon as the DOM is ready (the AP screen markup is always in the document)
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", bind);
+  } else {
+    bind();
+  }
+
+  // expose for manual refresh / programmatic open
+  window._apExistingBillPage = { show: showExistingBillPage, reload: loadBills };
+})();
 
 function lockGrniAccount(tr) {
   if (!tr) return;
@@ -148094,6 +148282,42 @@ window.writeGrnIntoBillMemo = writeGrnIntoBillMemo;
 function lockBillFormForReviewers(status, billId) {
   const isDraft = String(status || "").toLowerCase() === "draft";
 
+  // ───────────────────────────────────────────────────────────
+  // GOVERNANCE MODE GATE
+  //
+  // Owner-managed companies never gray out the bill template,
+  // even when an existing bill is loaded for review. The form
+  // stays fully editable so the user can adjust anything without
+  // being forced to click "Edit" or refresh the tab.
+  // ───────────────────────────────────────────────────────────
+  const cid = FS?.control?.resolveCid?.() || null;
+  const mode = cid ? FS.control.get(cid) : FS.control.MODES.OWNER;
+
+  if (mode === FS.control.MODES.OWNER) {
+    // still record the bill id + status, but never disable fields
+    const idEl = document.getElementById("billId");
+    if (idEl && billId != null) idEl.value = String(billId);
+
+    const pill = document.getElementById("billStatus");
+    if (pill) pill.textContent = String(status || "DRAFT").toUpperCase();
+
+    // make sure the form is editable (in case a previous lock lingers)
+    document
+      .querySelectorAll("#screen-ap input, #screen-ap select, #screen-ap textarea")
+      .forEach(el => {
+        el.disabled = false;
+        el.classList.remove("opacity-60", "cursor-not-allowed");
+      });
+    setBtnDisabled(document.getElementById("billAddLine"), false);
+    setBtnDisabled(document.getElementById("billDelLine"), false);
+
+    // hide the Edit button — nothing to unlock in owner-managed mode
+    const editBtnOwn = document.getElementById("billEdit");
+    if (editBtnOwn) editBtnOwn.classList.add("hidden");
+
+    return;
+  }
+
   // store current opened bill id (useful for approve/post)
   const idEl = document.getElementById("billId");
   if (idEl && billId != null) idEl.value = String(billId);
@@ -148117,12 +148341,16 @@ function lockBillFormForReviewers(status, billId) {
   const pill = document.getElementById("billStatus");
   if (pill) pill.textContent = String(status || "DRAFT").toUpperCase();
 
-  // use isDraft: in review mode, only drafts can be edited (typical rule)
+  // ✅ ALWAYS show the Edit button (even for non-drafts) so users can
+  // unlock the template without refreshing the tab. In assisted /
+  // controlled mode the bill is loaded read-only by default, but the
+  // user can always click "Edit" to make changes.
   const editBtn = document.getElementById("billEdit");
   if (editBtn) {
-    editBtn.classList.toggle("hidden", !isDraft);  // hide edit if not draft
-    setBtnDisabled(editBtn, !isDraft);
+    editBtn.classList.remove("hidden");
+    setBtnDisabled(editBtn, false);
     editBtn.dataset.billId = billId != null ? String(billId) : "";
+    editBtn.title = "Unlock the bill template so you can edit it";
   }
 }
 window.lockBillFormForReviewers = lockBillFormForReviewers;
@@ -148392,18 +148620,28 @@ window.loadDraftBillsPane = async function loadDraftBillsPane() {
       const id = parseInt(btn.dataset.billId || "0", 10);
       if (!id) return;
 
+      // ─────────────────────────────────────────────────────────
+      // ROUTE THROUGH THE BILL VIEWER MODAL, NOT THE ENTER BILL FORM
+      //
+      // Previously this called loadBillIntoForm(id, "review") which
+      // prefilled the Enter Bill template AND disabled every field.
+      // That left users stuck (no way to unlock without a refresh)
+      // and contaminated the new-bill form with an existing bill.
+      //
+      // Now we open the bill viewer modal instead. The Enter Bill
+      // form is never touched. In assisted/controlled mode the
+      // viewer's Edit button still routes through loadBillIntoForm
+      // (with the governance-mode gate above), but owner-managed
+      // users never get a disabled template.
+      // ─────────────────────────────────────────────────────────
       try {
-        // ✅ Load into the AP bill form (review/locked mode)
-        if (typeof window.loadBillIntoForm === "function") {
+        if (typeof window.openBillViewer === "function") {
+          await window.openBillViewer(id);
+        } else if (typeof window.loadBillIntoForm === "function") {
           await window.loadBillIntoForm(id, { mode: "review" });
-        } else {
-          // fallback: fetch then write form
-          document.getElementById("billGrniLinksJson")?.value
-          const bill = one?.data || one;
-          window.writeBillForm?.(bill);
         }
       } catch (err) {
-        console.warn("[AP] load bill into form failed:", err);
+        console.warn("[AP] open bill failed:", err);
         alert(err?.message || "Failed to open bill");
         return;
       }
@@ -151245,12 +151483,43 @@ function bindBillViewerModal() {
       if (elMsg) elMsg.textContent = `Allocated ✅ (Payment #${paymentId})`;
       await window.openBillViewer?.(billId, { preserveOpen: true });
 
+      // ✅ reset allocation fields so the next allocation starts clean
+      resetAllocationForm();
+
     } catch (e) {
       console.warn("[AP] create+allocate failed:", e);
       if (elMsg) elMsg.textContent = "Failed.";
       alert(e?.message || "Failed to allocate payment");
     }
   });
+
+  // ✅ Reset every allocation field after a successful allocate/post
+  function resetAllocationForm() {
+    if (elDate)     elDate.value = "";
+    if (elAmt)      elAmt.value  = "";
+    if (elBank)     elBank.value = "";
+    if (elRef)      elRef.value  = "";
+    if (elDesc)     elDesc.value = "";
+    if (elPaymentId) elPaymentId.value = "";
+    if (elWhtEnabled) elWhtEnabled.checked = false;
+    if (elWhtWrap)    elWhtWrap.classList.add("hidden");
+    if (elWhtRate)    elWhtRate.value = "";
+    if (elWhtAmount)  elWhtAmount.value = "";
+    if (elWhtLedger)  elWhtLedger.value = "";
+    if (elWhtReason)  elWhtReason.value = "";
+    if (elMsg)        elMsg.textContent = "";
+
+    // unlock any review-mode lock so the next payment can be entered freely
+    setReviewModeLock(false);
+
+    // refresh outstanding display from the freshly reloaded bill
+    try {
+      const { bill } = getCtx();
+      const outstanding = computeOutstanding(bill || {});
+      if (elOut) elOut.textContent = fmt2(outstanding);
+    } catch (_) {}
+  }
+  window._resetBillAllocationForm = resetAllocationForm;
 
   btnApprove?.addEventListener("click", async () => {
     const { cid, billId } = getCtx();

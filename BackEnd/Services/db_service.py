@@ -58559,7 +58559,7 @@ class DatabaseService:
                     'Cannot allocate receipt to an invoice with a recorded write-off';
             END IF;
 
-            IF v_invoice_status NOT IN ('approved', 'paid') THEN
+            IF v_invoice_status NOT IN ('approved', 'posted', 'paid') THEN
                 RAISE EXCEPTION
                     'Invoice status % does not allow receipt allocation',
                     v_invoice_status;
