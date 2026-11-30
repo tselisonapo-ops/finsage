@@ -70493,6 +70493,19 @@ class DatabaseService:
                     "server-side VAT journal posting."
                 )
 
+            print("[JOURNAL VAT DEBUG] Lines before VAT calculation:")
+            for ln in lines:
+                print({
+                    "account_code": ln.get("account_code"),
+                    "debit": ln.get("debit"),
+                    "credit": ln.get("credit"),
+                    "vat_flag": ln.get("vat_flag"),
+                    "vat_code": ln.get("vat_code"),
+                    "vat_basis": ln.get("vat_basis"),
+                    "vat_rate_pct": ln.get("vat_rate_pct"),
+                    "auto_vat": ln.get("auto_vat"),
+                })
+
             lines = self._apply_journal_vat(
                 company_id,
                 lines,
