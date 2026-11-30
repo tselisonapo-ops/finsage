@@ -23438,6 +23438,17 @@ function addJournalFromInput() {
 
   const vatCfg = buildVatConfigFromCoa();
 
+  console.log("[VAT DEBUG] VAT config:", vatCfg);
+  console.log("[VAT DEBUG] Selected VAT codes:", {
+    debitVatCode,
+    creditVatCode,
+    customRate
+  });
+
+  console.log("VAT CONFIG:", vatCfg);
+  console.log("VAT RATES:", vatCfg?.vat_rates);
+  console.log("VAT DEFAULT RATE:", vatCfg?.vat_rate);
+
   if (!vatCfg) {
     alert("VAT configuration could not be loaded.");
     return;
@@ -23494,11 +23505,15 @@ function addJournalFromInput() {
         ratePct = customRate;
       } else {
         const rate = (vatCfg.vat_rates || []).find(
-          r => String(r.rate_code || "").toUpperCase() === code
+          r =>
+            String(r.rate_code || r.code || "").toUpperCase() === code
         );
 
         ratePct = Number(
-          rate?.rate_percent || vatCfg.vat_rate || 0
+          rate?.rate_percent ??
+          rate?.rate ??
+          vatCfg.vat_rate ??
+          (code === "STANDARD" ? 15 : 0)
         );
       }
 
@@ -112324,6 +112339,14 @@ async function postPpeAcquisitionJournal(ppe) {
   ];
 
   const vatCfg = buildVatConfigFromCoa();
+
+  console.log("[VAT DEBUG] VAT config:", vatCfg);
+  console.log("[VAT DEBUG] Selected VAT codes:", {
+    debitVatCode,
+    creditVatCode,
+    customRate
+  });
+
   const { lines } = expandVatForBatch(baseLines, vatCfg);
 
   const totalDr = lines.reduce((s, l) => s + (l.debit || 0), 0);
