@@ -23383,369 +23383,253 @@ async function requirePostingDateModal(initialDate = "") {
 
 // Add journal entry from input fields
 function addJournalFromInput() {
-  console.log("[JRNL] addJournalFromInput fired");
+  validateVatForSchoolBeforePost();
 
-  // ✅ ADD THIS:
-  validateVatForSchoolBeforePost();  // Force VAT=no for schools
+  const $ = id => document.getElementById(id);
+  const date = $("jrnlDate")?.value || "";
+  const ref = ($("jrnlRef")?.value || "").trim();
+  const narr = ($("jrnlNarr")?.value || "").trim();
+  const memo = ($("jrnlMemo")?.value || "").trim();
 
-  const elVatBasisDr = document.getElementById("jrnlVatBasisDr");
-  const elVatBasisCr = document.getElementById("jrnlVatBasisCr");
-  const elDate       = document.getElementById("jrnlDate");
-  const elRef        = document.getElementById("jrnlRef");
-  const elNarr       = document.getElementById("jrnlNarr");
-  const elMemo       = document.getElementById("jrnlMemo");
-  const elDebitAcct  = document.getElementById("jrnlAccount");
-  const elCreditAcct = document.getElementById("jrnlAccountCr");
-  const elVatFlagDr  = document.getElementById("jrnlVatFlag");
-  const elVatCodeDr  = document.getElementById("jrnlVatCode");
-  const elVatFlagCr  = document.getElementById("jrnlVatFlagCr");
-  const elVatCodeCr  = document.getElementById("jrnlVatCodeCr");
-  const elDebitAmt   = document.getElementById("jrnlDebit");
-  const elCreditAmt  = document.getElementById("jrnlCredit");
+  const debitCode = $("jrnlAccount")?.value || "";
+  const creditCode = $("jrnlAccountCr")?.value || "";
 
-  if (!elDate || !elRef || !elDebitAmt || !elCreditAmt) {
-    alert("Journal form not initialised correctly.");
-    return;
-  }
+  const debitLabel = $("jrnlAccountLabel")?.textContent || debitCode;
+  const creditLabel = $("jrnlAccountCrLabel")?.textContent || creditCode;
 
-  const date = elDate.value;
-  const ref  = elRef.value.trim();
-  const narr = elNarr ? elNarr.value.trim() : "";
-  const memo = elMemo ? elMemo.value.trim() : "";
+  const debitAmount = Number(parseAmountExpression($("jrnlDebit")?.value || "")) || 0;
+  const creditAmount = Number(parseAmountExpression($("jrnlCredit")?.value || "")) || 0;
 
-  const debitAcctCode  = elDebitAcct ? elDebitAcct.value : "";
-  const debitAcctLabel = debitAcctCode
-    ? (document.getElementById("jrnlAccountLabel")?.textContent || debitAcctCode)
-    : "";
+  const debitVatFlag = $("jrnlVatFlag")?.value || "no";
+  const creditVatFlag = $("jrnlVatFlagCr")?.value || "no";
 
-  const creditAcctCode  = elCreditAcct ? elCreditAcct.value : "";
-  const creditAcctLabel = creditAcctCode
-    ? (document.getElementById("jrnlAccountCrLabel")?.textContent || creditAcctCode)
-    : "";
+  const debitVatCode = $("jrnlVatCode")?.value || "STANDARD";
+  const creditVatCode = $("jrnlVatCodeCr")?.value || "STANDARD";
 
-  const debitVatFlag   = elVatFlagDr ? elVatFlagDr.value : "no";
-  const creditVatFlag  = elVatFlagCr ? elVatFlagCr.value : "no";
+  const debitMode = $("jrnlVatBasisDr")?.value || "inclusive";
+  const creditMode = $("jrnlVatBasisCr")?.value || "inclusive";
 
-  const isCashBankLike = (code, label) => {
-    const c = String(code || "").toLowerCase();
-    const n = String(label || "").toLowerCase();
-    return (
-      n.includes("cash") || n.includes("bank") || n.includes("overdraft") ||
-      c.includes("cash") || c.includes("bank") || c.startsWith("bs_ca_1000")
-    );
-  };
+  const customRate = Number($("jrnlVatRatePct")?.value || 0);
 
-  if (debitVatFlag === "yes" && isCashBankLike(debitAcctCode, debitAcctLabel)) {
-    alert("VATable cannot be selected on Cash/Bank. Select VATable on the Revenue/Expense line.");
-    return;
-  }
-  if (creditVatFlag === "yes" && isCashBankLike(creditAcctCode, creditAcctLabel)) {
-    alert("VATable cannot be selected on Cash/Bank. Select VATable on the Revenue/Expense line.");
-    return;
-  }
-  
-  const debitVatCode  = elVatCodeDr ? elVatCodeDr.value : "STANDARD"
-  const elVatRatePct = document.getElementById("jrnlVatRatePct");
-  const customPctRaw = elVatRatePct ? Number(elVatRatePct.value || 0) : 0;
-  const customPct = (customPctRaw > 0 && customPctRaw <= 100) ? customPctRaw : null;
-  
-  const creditVatCode  = elVatCodeCr ? elVatCodeCr.value : "STANDARD";
-
-  const debitVatBasis  = elVatBasisDr ? elVatBasisDr.value : "inclusive";
-  const creditVatBasis = elVatBasisCr ? elVatBasisCr.value : "inclusive";
-
-  const debitAmt  = parseAmountExpression(elDebitAmt.value);
-  const creditAmt = parseAmountExpression(elCreditAmt.value);
-
-  // ──────────────────────
-  // Basic validation
-  // ──────────────────────
   if (!date || !ref) {
     alert("Date and Reference are required.");
     return;
   }
-  if (!debitAmt && !creditAmt) {
-    alert("Enter either a Debit or a Credit (or both).");
-    return;
-  }
-  if (debitAmt > 0 && !debitAcctCode) {
-    alert("Please select a debit account.");
-    return;
-  }
-  if (creditAmt > 0 && !creditAcctCode) {
-    alert("Please select a credit account.");
+
+  if (debitAmount < 0 || creditAmount < 0 ||
+      (!debitAmount && !creditAmount)) {
+    alert("Enter a valid positive debit or credit amount.");
     return;
   }
 
-  // Remove any OLD auto-generated VAT lines before adding new ones
-  JRNL_LINES = JRNL_LINES.filter(l => !l.autoVat);
+  if (debitAmount > 0 && !debitCode) {
+    alert("Select the debit account.");
+    return;
+  }
 
-  const linesToAdd = [];
+  if (creditAmount > 0 && !creditCode) {
+    alert("Select the credit account.");
+    return;
+  }
 
-  // 🔹 Get VAT config from COA / company
-  const vatCfg = (typeof buildVatConfigFromCoa === "function")
-    ? buildVatConfigFromCoa()
-    : { vat_rate: 15, vat_input_code: "BS_CA_1410", vat_output_code: "BS_CL_2310" };
+  if (debitAmount > 0 && creditAmount > 0) {
+    // Both sides are allowed, but each is treated as an independent line.
+  }
 
-  // ✅ override rate if CUSTOM selected
-  const selectedVatCode = String(elVatCodeDr?.value || "STANDARD");
-  const ratePctToUse =
-    selectedVatCode === "CUSTOM" && customPct
-      ? customPct
-      : (vatCfg.vat_rate || 15);
+  const vatCfg = buildVatConfigFromCoa();
 
-  const vatRate = ratePctToUse / 100;
+  if (!vatCfg) {
+    alert("VAT configuration could not be loaded.");
+    return;
+  }
 
-  // ──────────────────────
-  // CASE A: DR only
-  // ──────────────────────
-  if (debitAmt > 0 && creditAmt === 0) {
-  const debitIsVatOn = (debitVatFlag === "yes") && (debitVatCode === "STANDARD" || debitVatCode === "CUSTOM");
+  const cashBank = (code, label) =>
+    isCashBankLike(code, label);
 
-  if (debitIsVatOn) {
-      const vatInputCode = vatCfg.vat_input_code;
-      if (!vatInputCode) {
-        alert("No VAT Input account code configured (vat_input_code).");
-        return;
+  if (debitVatFlag === "yes" && cashBank(debitCode, debitLabel)) {
+    alert("VAT cannot be applied directly to a Cash/Bank account.");
+    return;
+  }
+
+  if (creditVatFlag === "yes" && cashBank(creditCode, creditLabel)) {
+    alert("VAT cannot be applied directly to a Cash/Bank account.");
+    return;
+  }
+
+  const makeId = () =>
+    globalThis.crypto?.randomUUID?.() ||
+    `jv-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+
+  const newLines = [];
+
+  function addSide({
+    side,
+    account,
+    accountLabel,
+    amount,
+    vatFlag,
+    vatCode,
+    vatMode
+  }) {
+    if (!amount) return true;
+
+    const isDebit = side === "dr";
+    const sourceId = makeId();
+
+    let netAmount = Number(amount.toFixed(2));
+    let vatAmount = 0;
+    let ratePct = 0;
+
+    const code = String(vatCode || "STANDARD").toUpperCase();
+    const taxable = vatFlag === "yes" &&
+      (code === "STANDARD" || code === "CUSTOM");
+
+    if (taxable) {
+      if (vatMode !== "inclusive" && vatMode !== "exclusive") {
+        alert("Choose a valid VAT mode.");
+        return false;
       }
 
-      let net, vat, gross;
-      if (debitVatBasis === "inclusive") {
-        const split = splitVatGross(debitAmt, vatRate);
-        net   = split.net;
-        vat   = split.vat;
-        gross = debitAmt;
+      if (code === "CUSTOM") {
+        ratePct = customRate;
       } else {
-        net   = debitAmt;
-        vat   = +(net * vatRate).toFixed(2);
-        gross = +(net + vat).toFixed(2);
+        const rate = (vatCfg.vat_rates || []).find(
+          r => String(r.rate_code || "").toUpperCase() === code
+        );
+
+        ratePct = Number(
+          rate?.rate_percent || vatCfg.vat_rate || 0
+        );
       }
 
-      // Net DR
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: debitAcctCode,
-        accountLabel: debitAcctLabel,
-        memo,
-        debit: net,
-        credit: 0,
-        vatFlag: "no",
-        vatCode: "",
-        vatBasis: debitVatBasis,
-        autoSide: null,
-        autoVat: false,
-      });
+      if (!(ratePct > 0) || ratePct > 100) {
+        alert(`A valid VAT rate is not configured for ${code}.`);
+        return false;
+      }
 
-      // VAT INPUT line (auto)
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: vatInputCode,
-        accountLabel: coaLabelByCode(vatInputCode),
-        memo: memo || `VAT INPUT ${ratePctToUse}%`,
-        debit: vat,
-        credit: 0,
-        vatFlag: "no",
-        vatCode: "STANDARD",
-        vatBasis: debitVatBasis,
-        autoSide: "vatDebit",
-        autoVat: true,
-      });
+      const rate = ratePct / 100;
 
-      // Auto CR (gross)
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: creditAcctCode || "",
-        accountLabel: creditAcctLabel || "",
-        memo,
-        debit: 0,
-        credit: gross,
-        vatFlag: "no",
-        vatCode: "",
-        vatBasis: debitVatBasis,
-        autoSide: "autoCredit",
-        autoVat: false,
-      });
-    } else {
-      // No VAT
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: debitAcctCode,
-        accountLabel: debitAcctLabel,
-        memo,
-        debit: debitAmt,
-        credit: 0,
-        vatFlag: debitVatFlag,
-        vatCode: debitVatCode,
-        vatBasis: debitVatBasis,
-        autoSide: null,
-        autoVat: false,
-      });
-
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: creditAcctCode || "",
-        accountLabel: creditAcctLabel || "",
-        memo,
-        debit: 0,
-        credit: debitAmt,
-        vatFlag: "no",
-        vatCode: "",
-        vatBasis: debitVatBasis,
-        autoSide: "autoCredit",
-        autoVat: false,
-      });
+      if (vatMode === "inclusive") {
+        const split = splitVatGross(amount, rate);
+        netAmount = split.net;
+        vatAmount = split.vat;
+      } else {
+        // Exclusive: entered amount is net, VAT is added.
+        netAmount = Number(amount.toFixed(2));
+        vatAmount = Number((netAmount * rate).toFixed(2));
+      }
     }
 
-  // ──────────────────────
-  // CASE B: CR only
-  // ──────────────────────
-  } else if (creditAmt > 0 && debitAmt === 0) {
-  const creditIsVatOn = (creditVatFlag === "yes") && (creditVatCode === "STANDARD" || creditVatCode === "CUSTOM");
-
-  if (creditIsVatOn) {
-      const vatOutputCode = vatCfg.vat_output_code;
-      if (!vatOutputCode) {
-        alert("No VAT Output account code configured (vat_output_code).");
-        return;
-      }
-
-      let net, vat, gross;
-      if (creditVatBasis === "inclusive") {
-        const split = splitVatGross(creditAmt, vatRate);
-        net   = split.net;
-        vat   = split.vat;
-        gross = creditAmt;
-      } else {
-        net   = creditAmt;
-        vat   = +(net * vatRate).toFixed(2);
-        gross = +(net + vat).toFixed(2);
-      }
-
-      // Revenue CR net
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: creditAcctCode,
-        accountLabel: creditAcctLabel,
-        memo,
-        debit: 0,
-        credit: net,
-        vatFlag: "no",
-        vatCode: "",
-        vatBasis: creditVatBasis,
-        autoSide: null,
-        autoVat: false,
-      });
-
-      // VAT OUTPUT line (auto)
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: vatOutputCode,
-        accountLabel: coaLabelByCode(vatOutputCode),
-        memo: memo || `VAT OUTPUT ${vatCfg.vat_rate || 15}%`,
-        debit: 0,
-        credit: vat,
-        vatFlag: "no",
-        vatCode: "STANDARD",
-        vatBasis: creditVatBasis,
-        autoSide: "vatCredit",
-        autoVat: true,
-      });
-
-      // DR customer / bank (gross)
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: debitAcctCode || "",
-        accountLabel: debitAcctLabel || "",
-        memo,
-        debit: gross,
-        credit: 0,
-        vatFlag: "no",
-        vatCode: "",
-        vatBasis: creditVatBasis,
-        autoSide: "autoDebit",
-        autoVat: false,
-      });
-    } else {
-      // No VAT
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: creditAcctCode,
-        accountLabel: creditAcctLabel,
-        memo,
-        debit: 0,
-        credit: creditAmt,
-        vatFlag: creditVatFlag,
-        vatCode: creditVatCode,
-        vatBasis: creditVatBasis,
-        autoSide: null,
-        autoVat: false,
-      });
-
-      linesToAdd.push({
-        id: crypto.randomUUID(),
-        date, ref, narr,
-        account: debitAcctCode || "",
-        accountLabel: debitAcctLabel || "",
-        memo,
-        debit: creditAmt,
-        credit: 0,
-        vatFlag: "no",
-        vatCode: "",
-        vatBasis: creditVatBasis,
-        autoSide: "autoDebit",
-        autoVat: false,
-      });
-    }
-
-  // ──────────────────────
-  // CASE C: both DR & CR (manual)
-  // ──────────────────────
-  } else {
-    linesToAdd.push({
-      id: crypto.randomUUID(),
-      date, ref, narr,
-      account: debitAcctCode,
-      accountLabel: debitAcctLabel,
+    // Original expense/income line, excluding VAT where applicable.
+    newLines.push({
+      id: sourceId,
+      sourceLineId: sourceId,
+      date,
+      ref,
+      narr,
       memo,
-      debit: debitAmt,
-      credit: 0,
+      description: memo || narr,
+      account,
+      accountCode: account,
+      accountLabel,
+      debit: isDebit ? netAmount : 0,
+      credit: isDebit ? 0 : netAmount,
+      vatFlag: "no",
+      vatCode: code,
+      vatBasis: vatMode,
+      vatMode,
+      vatRate: ratePct,
+      autoVat: false
+    });
+
+    if (vatAmount > 0) {
+      const coaAccount =
+        (typeof COA_BY_CODE === "object" && COA_BY_CODE?.[account]) ||
+        (window.CURRENT_COA || []).find(
+          a => String(a.code) === String(account)
+        ) ||
+        null;
+
+      const vatSide = getVatSideForAccount(coaAccount, {
+        debit: isDebit ? netAmount : 0,
+        credit: isDebit ? 0 : netAmount
+      }) || (isDebit ? "input" : "output");
+
+      const vatAccount = vatSide === "input"
+        ? vatCfg.vat_input_code
+        : vatCfg.vat_output_code;
+
+      if (!vatAccount) {
+        alert(`VAT ${vatSide} account is not configured.`);
+        return false;
+      }
+
+      // Automatically generated VAT ledger line.
+      newLines.push({
+        id: makeId(),
+        sourceLineId: sourceId,
+        date,
+        ref,
+        narr,
+        memo: `${memo || narr || "Journal"} - VAT`,
+        description: `${memo || narr || "Journal"} - VAT`,
+        account: vatAccount,
+        accountCode: vatAccount,
+        accountLabel: coaLabelByCode(vatAccount),
+        debit: isDebit ? vatAmount : 0,
+        credit: isDebit ? 0 : vatAmount,
+        vatFlag: "no",
+        vatCode: code,
+        vatBasis: vatMode,
+        vatRate: ratePct,
+        vatSide,
+        autoSide: vatSide === "input" ? "vatDebit" : "vatCredit",
+        autoVat: true
+      });
+    }
+
+    return true;
+  }
+
+  if (debitAmount > 0) {
+    const ok = addSide({
+      side: "dr",
+      account: debitCode,
+      accountLabel: debitLabel,
+      amount: debitAmount,
       vatFlag: debitVatFlag,
       vatCode: debitVatCode,
-      autoSide: null,
-      autoVat: false,
+      vatMode: debitMode
     });
 
-    linesToAdd.push({
-      id: crypto.randomUUID(),
-      date, ref, narr,
-      account: creditAcctCode,
-      accountLabel: creditAcctLabel,
-      memo,
-      debit: 0,
-      credit: creditAmt,
-      vatFlag: creditVatFlag,
-      vatCode: creditVatCode,
-      autoSide: null,
-      autoVat: false,
-    });
+    if (!ok) return;
   }
 
-  // Commit lines to in-memory batch
-  JRNL_LINES.push(...linesToAdd);
+  if (creditAmount > 0) {
+    const ok = addSide({
+      side: "cr",
+      account: creditCode,
+      accountLabel: creditLabel,
+      amount: creditAmount,
+      vatFlag: creditVatFlag,
+      vatCode: creditVatCode,
+      vatMode: creditMode
+    });
+
+    if (!ok) return;
+  }
+
+  // Keep all existing voucher lines and their VAT lines.
+  JRNL_LINES = Array.isArray(JRNL_LINES) ? JRNL_LINES : [];
+  JRNL_LINES.push(...newLines);
+
   renderJournalTable();
   recalcJournalSummary();
 
-  // Reset the entire journal form (from date down)
-  //clearJournalForm();
+  // Clear amounts and memo, retaining selected accounts and VAT settings.
+  if ($("jrnlDebit")) $("jrnlDebit").value = "";
+  if ($("jrnlCredit")) $("jrnlCredit").value = "";
+  if ($("jrnlMemo")) $("jrnlMemo").value = "";
 }
 
 function isCashBankLike(code, label) {
@@ -24179,7 +24063,18 @@ function renderJournalTable() {
   host.querySelectorAll("[data-remove]").forEach((btn) => {
     btn.addEventListener("click", () => {
       const id = String(btn.getAttribute("data-remove") || "");
-      window.JRNL_LINES = (window.JRNL_LINES || []).filter((l, idx) => String(l.id ?? idx) !== id);
+      const selected = (window.JRNL_LINES || []).find(
+        l => String(l.id) === id
+      );
+
+      if (selected) {
+        const sourceId = selected.sourceLineId || selected.id;
+
+        window.JRNL_LINES = (window.JRNL_LINES || []).filter(l => {
+          return String(l.id) !== id &&
+            String(l.sourceLineId || l.id) !== String(sourceId);
+        });
+      }
       renderJournalTable();
       recalcJournalSummary?.();
     });
@@ -24269,61 +24164,48 @@ async function postJournalBatch() {
     }
   };
 
+
   // ------------------------------------------------------------
   // Basic validation / clean journal lines
   // ------------------------------------------------------------
   const cleanedLines = [];
 
-  for (const [idx, ln] of JRNL_LINES.entries()) { 
-    // FIX: Read 'accountCode' instead of 'account' to match your state objects
-    const account = String(ln?.accountCode || ln?.account || "").trim();
+  for (const [idx, ln] of JRNL_LINES.entries()) {
+    // Backend generates VAT lines, so exclude frontend VAT lines.
+    if (ln?.autoVat === true) continue;
+
+    const account = String(
+      ln?.accountCode || ln?.account || ""
+    ).trim();
+
     const debit = Number(ln?.debit || 0);
     const credit = Number(ln?.credit || 0);
 
-    // Completely empty/stale line: ignore it
-    if (!account && debit === 0 && credit === 0) {
+    if (!account && debit === 0 && credit === 0) continue;
 
-      console.warn(
-        "[JRNL] Ignoring empty/stale line",
-        idx + 1,
-        ln
-      );
-      continue;
-    }
-
-    // Invalid account with an amount
     if (
       !account ||
       account === "undefined" ||
       account === "null"
     ) {
-      alert(
-        `Line ${idx + 1} has an amount but no valid account.`
-      );
-
-      console.error("[JRNL] Invalid journal line", {
-        index: idx,
-        line: ln,
-      });
-
+      alert(`Line ${idx + 1} has an amount but no valid account.`);
       return;
     }
 
-    // No amount
-    if (debit === 0 && credit === 0) {
-      console.warn(
-        "[JRNL] Ignoring zero-value line",
-        idx + 1,
-        ln
-      );
-      continue;
+    if (
+      !Number.isFinite(debit) ||
+      !Number.isFinite(credit) ||
+      debit < 0 ||
+      credit < 0
+    ) {
+      alert(`Line ${idx + 1} has an invalid amount.`);
+      return;
     }
 
-    // Never allow both debit and credit
+    if (debit === 0 && credit === 0) continue;
+
     if (debit > 0 && credit > 0) {
-      alert(
-        `Line ${idx + 1} cannot have both debit and credit.`
-      );
+      alert(`Line ${idx + 1} cannot have both debit and credit.`);
       return;
     }
 
@@ -24331,7 +24213,7 @@ async function postJournalBatch() {
       ...ln,
       account,
       debit,
-      credit,
+      credit
     });
   }
 
@@ -24374,62 +24256,47 @@ async function postJournalBatch() {
     return;
   }
 
+
   // ------------------------------------------------------------
   // Build journal payload
   // ------------------------------------------------------------
-  let totalDr = 0;
-  let totalCr = 0;
-  let vatTotal = 0;
-
   const journalLines = [];
 
-  // IMPORTANT:
-  // Use cleanedLines here rather than JRNL_LINES again.
   for (const [idx, ln] of cleanedLines.entries()) {
     const accountCode = String(
-      ln.account || ""
+      ln.accountCode || ln.account || ""
     ).trim();
 
-    const dr = Number(ln.debit) || 0;
-    const cr = Number(ln.credit) || 0;
+    const dr = Number(ln.debit || 0);
+    const cr = Number(ln.credit || 0);
 
-    // Never allow an empty/undefined account
-    // into the payload
     if ((dr > 0 || cr > 0) && !accountCode) {
-      alert(
-        `Line ${idx + 1} has an amount but no account.`
-      );
+      alert(`Line ${idx + 1} has no account.`);
       return;
     }
 
-    // Skip zero-value lines
-    if (dr === 0 && cr === 0) {
-      continue;
-    }
-
-    totalDr += dr;
-    totalCr += cr;
+    if (dr === 0 && cr === 0) continue;
 
     journalLines.push({
       account_code: accountCode,
       debit: dr,
       credit: cr,
       description:
+        ln.description ||
         ln.memo ||
         ln.narr ||
-        ln.description ||
         "",
-    });
-  }
 
-  // ------------------------------------------------------------
-  // Balanced?
-  // ------------------------------------------------------------
-  if (Math.abs(totalDr - totalCr) > 0.01) {
-    alert(
-      `Batch not balanced.\nDr: ${fmt(totalDr)} Cr: ${fmt(totalCr)}`
-    );
-    return;
+      // Preserve VAT instructions for the backend.
+      vat_flag: String(ln.vatFlag || "no").toLowerCase(),
+      vat_code: String(ln.vatCode || "STANDARD").toUpperCase(),
+      vat_basis: String(
+        ln.vatBasis || ln.vatMode || "inclusive"
+      ).toLowerCase(),
+      vat_rate_pct: Number(ln.vatRate || 0),
+
+      source_line_id: ln.sourceLineId || ln.id || null
+    });
   }
 
   if (!journalLines.length) {
@@ -24437,23 +24304,16 @@ async function postJournalBatch() {
     return;
   }
 
-  // ------------------------------------------------------------
-  // Payload
-  // ------------------------------------------------------------
+  // Do not calculate VAT or final totals in the frontend.
+  // The backend calculates VAT and validates the completed voucher.
   const payload = {
     date: uiDate,
     ref,
     description: narr || "Journal batch",
 
-    gross_amount: totalDr,
-
-    net_amount: +(
-      totalDr - vatTotal
-    ).toFixed(2),
-
-    vat_amount: +(
-      vatTotal
-    ).toFixed(2),
+    gross_amount: 0,
+    net_amount: 0,
+    vat_amount: 0,
 
     source:
       window.__JRNL_SOURCE ||
@@ -24463,7 +24323,7 @@ async function postJournalBatch() {
       window.__JRNL_SOURCE_ID ||
       undefined,
 
-    lines: journalLines,
+    lines: journalLines
   };
 
   // ------------------------------------------------------------

@@ -70176,56 +70176,430 @@ class DatabaseService:
 
         return int(self.execute_sql(sql, params) or 0)
     
-    def post_journal(self, company_id: int, entry: Dict[str, Any], *, cur=None, conn=None) -> int:
+    def _apply_journal_vat(
+        self,
+        company_id: int,
+        lines: list[dict],
+        *,
+        cur=None,
+    ) -> list[dict]:
+        """
+        Calculate VAT for General Journal lines and generate VAT ledger lines.
+
+        Expected VAT metadata on each source line:
+            vat_flag       = "yes" / "no"
+            vat_code       = "STANDARD" / "CUSTOM" / "ZERO" / "EXEMPT"
+            vat_rate_pct   = 15 or another configured percentage
+            vat_basis      = "inclusive" / "exclusive"
+
+        Debit source line = purchase/input VAT.
+        Credit source line = sale/output VAT.
+
+        Inclusive:
+            Entered amount includes VAT. Reduce source line to net
+            and generate a separate VAT line.
+
+        Exclusive:
+            Entered amount excludes VAT. Keep source line unchanged
+            and generate a separate VAT line.
+        """
+
+        from decimal import Decimal, ROUND_HALF_UP
+
+        schema = self.company_schema(company_id)
+        result = []
+        vat_total = Decimal("0.00")
+
+        def money(value):
+            return Decimal(str(value or 0)).quantize(
+                Decimal("0.01"),
+                rounding=ROUND_HALF_UP
+            )
+
+        def get_vat_account(account_name):
+            row = self.fetch_one(
+                f"""
+                SELECT code
+                FROM {schema}.coa
+                WHERE company_id = %s
+                AND LOWER(name) LIKE %s
+                ORDER BY
+                CASE
+                    WHEN LOWER(name) = %s THEN 0
+                    ELSE 1
+                END
+                LIMIT 1
+                """,
+                (
+                    int(company_id),
+                    f"%{account_name.lower()}%",
+                    account_name.lower(),
+                ),
+                cur=cur,
+            )
+
+            if not row or not row.get("code"):
+                raise ValueError(
+                    f"VAT account '{account_name}' was not found "
+                    f"in the company's Chart of Accounts."
+                )
+
+            return str(row["code"]).strip()
+
+        for original in lines:
+            line = dict(original)
+
+            # Do not calculate VAT again on generated VAT lines.
+            if line.get("auto_vat") or line.get("autoVat"):
+                result.append(line)
+                continue
+
+            vat_flag = str(
+                line.get("vat_flag")
+                or line.get("vatFlag")
+                or "no"
+            ).strip().lower()
+
+            vat_code = str(
+                line.get("vat_code")
+                or line.get("vatCode")
+                or ""
+            ).strip().upper()
+
+            vat_basis = str(
+                line.get("vat_basis")
+                or line.get("vatBasis")
+                or "exclusive"
+            ).strip().lower()
+
+            debit = money(line.get("debit"))
+            credit = money(line.get("credit"))
+
+            # No VAT on this line.
+            if vat_flag not in ("yes", "true", "1"):
+                result.append(line)
+                continue
+
+            if vat_code in ("ZERO", "EXEMPT", "NO_VAT", "NONE"):
+                result.append(line)
+                continue
+
+            if vat_basis not in ("inclusive", "exclusive"):
+                raise ValueError(
+                    f"Invalid VAT basis '{vat_basis}'. "
+                    "Use inclusive or exclusive."
+                )
+
+            if debit > 0 and credit > 0:
+                raise ValueError(
+                    "A VATable journal line cannot contain both debit and credit."
+                )
+
+            if debit <= 0 and credit <= 0:
+                raise ValueError(
+                    "A VATable journal line must have a debit or credit amount."
+                )
+
+            # Determine VAT rate.
+            if vat_code == "STANDARD":
+                rate = Decimal("15.00")
+
+            elif vat_code == "CUSTOM":
+                raw_rate = (
+                    line.get("vat_rate_pct")
+                    if line.get("vat_rate_pct") is not None
+                    else line.get("vat_rate")
+                )
+
+                if raw_rate is None:
+                    raise ValueError(
+                        "Custom VAT requires vat_rate_pct on the journal line."
+                    )
+
+                rate = Decimal(str(raw_rate))
+
+            else:
+                raise ValueError(
+                    f"Unsupported VAT code '{vat_code}'."
+                )
+
+            if rate < 0 or rate > 100:
+                raise ValueError("VAT rate must be between 0 and 100.")
+
+            if rate == 0:
+                result.append(line)
+                continue
+
+            amount = debit if debit > 0 else credit
+
+            # Calculate VAT.
+            if vat_basis == "inclusive":
+                vat_amount = money(
+                    amount * rate / (Decimal("100") + rate)
+                )
+                net_amount = money(amount - vat_amount)
+
+                # Replace gross source amount with net source amount.
+                if debit > 0:
+                    line["debit"] = float(net_amount)
+                else:
+                    line["credit"] = float(net_amount)
+
+            else:
+                # Exclusive: entered amount is already net.
+                net_amount = amount
+                vat_amount = money(amount * rate / Decimal("100"))
+
+            # Original source line remains in the journal.
+            result.append(line)
+
+            if vat_amount <= 0:
+                continue
+
+            # Purchase = input VAT debit.
+            # Sale = output VAT credit.
+            if debit > 0:
+                vat_account = get_vat_account("VAT Input")
+
+                vat_line = {
+                    "account_code": vat_account,
+                    "debit": float(vat_amount),
+                    "credit": 0.0,
+                    "description": (
+                        (line.get("description") or "Journal transaction")
+                        + " - VAT Input"
+                    ),
+                    "auto_vat": True,
+                    "vat_amount": float(vat_amount),
+                }
+
+            else:
+                vat_account = get_vat_account("VAT Output")
+
+                vat_line = {
+                    "account_code": vat_account,
+                    "debit": 0.0,
+                    "credit": float(vat_amount),
+                    "description": (
+                        (line.get("description") or "Journal transaction")
+                        + " - VAT Output"
+                    ),
+                    "auto_vat": True,
+                    "vat_amount": float(vat_amount),
+                }
+
+            result.append(vat_line)
+            vat_total += vat_amount
+
+        # Return generated and original lines for normal posting.
+        return result
+
+    def post_journal(
+        self,
+        company_id: int,
+        entry: Dict[str, Any],
+        *,
+        cur=None,
+        conn=None
+    ) -> int:
+        from decimal import Decimal, ROUND_HALF_UP
+
         schema = self.company_schema(company_id)
 
         je_date = entry.get("date") or date.today().isoformat()
         ref = (entry.get("ref") or "").strip() or None
         desc = entry.get("description") or ""
 
-        lines = entry.get("lines") or []
-        if not isinstance(lines, list) or not lines:
+        raw_lines = entry.get("lines") or []
+
+        if not isinstance(raw_lines, list) or not raw_lines:
             raise ValueError("Journal must include at least one line")
 
-        if hasattr(self, "_rewrite_lines_guarding_ar"):
-            entry["lines"] = self._rewrite_lines_guarding_ar(company_id, lines)
-            lines = entry["lines"]
+        # Work with copies so the caller's original line objects are not
+        # unexpectedly modified by the VAT and account-rewriting pipeline.
+        raw_lines = [
+            dict(line) for line in raw_lines
+            if isinstance(line, dict)
+        ]
 
-        total_debit = 0.0
-        total_credit = 0.0
-        for line in lines:
-            total_debit += float(line.get("debit") or 0.0)
-            total_credit += float(line.get("credit") or 0.0)
+        if not raw_lines:
+            raise ValueError("Journal must include valid journal lines")
 
-        if round(total_debit, 2) != round(total_credit, 2):
-            raise ValueError(
-                f"Unbalanced journal: debits={total_debit:.2f} credits={total_credit:.2f} ref={ref or ''}"
-            )
-
-        entry_source = entry.get("source")
-        entry_source_id = entry.get("source_id")
+        def money(value):
+            try:
+                return Decimal(str(value or 0)).quantize(
+                    Decimal("0.01"),
+                    rounding=ROUND_HALF_UP
+                )
+            except Exception:
+                raise ValueError(
+                    f"Invalid journal amount: {value}"
+                )
 
         def _run(cursor):
+
+            # ------------------------------------------------------------
+            # 1. Duplicate journal reference check
+            # ------------------------------------------------------------
             if ref:
-                existing = self.fetch_one(f"""
-                    SELECT j.id
-                    FROM {schema}.journal j
-                    WHERE LOWER(TRIM(j.ref)) = LOWER(TRIM(%s))
-                    AND COALESCE(j.reversal_of_journal_id, 0) = 0
-                    AND NOT EXISTS (
-                        SELECT 1
-                        FROM {schema}.journal r
-                        WHERE r.reversal_of_journal_id = j.id
-                    )
-                    LIMIT 1
-                """, (ref,), cur=cursor)
+                existing = self.fetch_one(
+                    f"""
+                        SELECT j.id
+                        FROM {schema}.journal j
+                        WHERE LOWER(TRIM(j.ref)) = LOWER(TRIM(%s))
+                        AND COALESCE(j.reversal_of_journal_id, 0) = 0
+                        AND NOT EXISTS (
+                            SELECT 1
+                            FROM {schema}.journal r
+                            WHERE r.reversal_of_journal_id = j.id
+                        )
+                        LIMIT 1
+                    """,
+                    (ref,),
+                    cur=cursor
+                )
 
                 if existing:
-                    raise ValueError(f"DUPLICATE_JOURNAL_REF|{ref}|journal_id={existing.get('id')}")
+                    raise ValueError(
+                        f"DUPLICATE_JOURNAL_REF|{ref}|"
+                        f"journal_id={existing.get('id')}"
+                    )
 
-            journal_id = self.insert_journal(company_id, entry, cur=cursor)
-            line_no = 1
-            for line in lines:
+            # ------------------------------------------------------------
+            # 2. Existing AR/AP account rewriting
+            # ------------------------------------------------------------
+            lines = raw_lines
+
+            if hasattr(self, "_rewrite_lines_guarding_ar"):
+                lines = self._rewrite_lines_guarding_ar(
+                    company_id,
+                    lines
+                )
+
+            if not isinstance(lines, list) or not lines:
+                raise ValueError(
+                    "Journal must include at least one valid line"
+                )
+
+            # ------------------------------------------------------------
+            # 3. Server-side VAT calculation
+            # ------------------------------------------------------------
+            if not hasattr(self, "_apply_journal_vat") or not callable(
+                getattr(self, "_apply_journal_vat")
+            ):
+                raise RuntimeError(
+                    "VAT posting is not configured. "
+                    "Implement _apply_journal_vat() before enabling "
+                    "server-side VAT journal posting."
+                )
+
+            lines = self._apply_journal_vat(
+                company_id,
+                lines,
+                cur=cursor
+            )
+
+            if not isinstance(lines, list) or not lines:
+                raise ValueError(
+                    "VAT processing returned no valid journal lines"
+                )
+
+            # ------------------------------------------------------------
+            # 4. Validate final posting lines
+            # ------------------------------------------------------------
+            total_debit = Decimal("0.00")
+            total_credit = Decimal("0.00")
+            vat_total = Decimal("0.00")
+
+            for line_no, line in enumerate(lines, start=1):
+
+                if not isinstance(line, dict):
+                    raise ValueError(
+                        f"Invalid journal line at position {line_no}"
+                    )
+
+                account_code = (
+                    line.get("account_code")
+                    or line.get("account")
+                    or ""
+                )
+
+                if not str(account_code).strip():
+                    raise ValueError(
+                        f"Account is required on journal line {line_no}"
+                    )
+
+                debit = money(line.get("debit"))
+                credit = money(line.get("credit"))
+
+                if debit < 0 or credit < 0:
+                    raise ValueError(
+                        f"Negative amounts are not allowed on "
+                        f"journal line {line_no}"
+                    )
+
+                if debit > 0 and credit > 0:
+                    raise ValueError(
+                        f"Journal line {line_no} cannot contain "
+                        f"both debit and credit amounts"
+                    )
+
+                if debit == 0 and credit == 0:
+                    raise ValueError(
+                        f"Journal line {line_no} has no posting amount"
+                    )
+
+                # Normalize amounts before persistence.
+                line["debit"] = float(debit)
+                line["credit"] = float(credit)
+
+                total_debit += debit
+                total_credit += credit
+
+                # VAT helper contract:
+                # Generated VAT lines must be marked auto_vat or autoVat
+                # and carry their calculated VAT amount in vat_amount.
+                if line.get("auto_vat") or line.get("autoVat"):
+                    vat_total += money(line.get("vat_amount"))
+
+            total_debit = money(total_debit)
+            total_credit = money(total_credit)
+            vat_total = money(vat_total)
+
+            # ------------------------------------------------------------
+            # 5. Final balance validation, after VAT generation
+            # ------------------------------------------------------------
+            if total_debit != total_credit:
+                raise ValueError(
+                    f"Unbalanced journal: "
+                    f"debits={total_debit:.2f} "
+                    f"credits={total_credit:.2f} "
+                    f"ref={ref or ''}"
+                )
+
+            # Pass the fully calculated posting lines to the insert methods.
+            entry["lines"] = lines
+
+            # Keep the VAT total available for journal header persistence.
+            entry["vat_amount"] = float(vat_total)
+
+            entry_source = entry.get("source")
+            entry_source_id = entry.get("source_id")
+
+            # ------------------------------------------------------------
+            # 6. Insert journal header
+            # ------------------------------------------------------------
+            journal_id = self.insert_journal(
+                company_id,
+                entry,
+                cur=cursor
+            )
+
+            # ------------------------------------------------------------
+            # 7. Insert journal lines, ledger and trial balance
+            # ------------------------------------------------------------
+            for line_no, line in enumerate(lines, start=1):
+
                 self.insert_journal_line(
                     company_id,
                     journal_id,
@@ -70233,7 +70607,7 @@ class DatabaseService:
                     line,
                     source=entry_source,
                     source_id=entry_source_id,
-                    cur=cursor,
+                    cur=cursor
                 )
 
                 self.insert_ledger(
@@ -70244,64 +70618,116 @@ class DatabaseService:
                     ref=ref,
                     source=entry_source,
                     source_id=entry_source_id,
-                    cur=cursor,
+                    cur=cursor
                 )
 
-                self.update_trial_balance(company_id, line, cur=cursor)
+                self.update_trial_balance(
+                    company_id,
+                    line,
+                    cur=cursor
+                )
 
-                if hasattr(self, "requires_notes") and callable(getattr(self, "requires_notes")):
-                    acct = (line.get("account_code") or line.get("account") or "").strip()
+                # --------------------------------------------------------
+                # 8. Existing account note requirements
+                # --------------------------------------------------------
+                if (
+                    hasattr(self, "requires_notes")
+                    and callable(getattr(self, "requires_notes"))
+                ):
+                    acct = str(
+                        line.get("account_code")
+                        or line.get("account")
+                        or ""
+                    ).strip()
+
                     if acct and self.requires_notes(acct):
-                        if hasattr(self, "insert_note") and callable(getattr(self, "insert_note")):
+                        if (
+                            hasattr(self, "insert_note")
+                            and callable(getattr(self, "insert_note"))
+                        ):
                             try:
-                                self.insert_note(company_id, journal_id, acct, desc, cur=cursor)
+                                self.insert_note(
+                                    company_id,
+                                    journal_id,
+                                    acct,
+                                    desc,
+                                    cur=cursor
+                                )
                             except TypeError:
-                                self.insert_note(company_id, journal_id, acct, desc)
+                                self.insert_note(
+                                    company_id,
+                                    journal_id,
+                                    acct,
+                                    desc
+                                )
 
-                line_no += 1
-
-            # publish engagement posting activity only when this journal is engagement-linked
-            engagement_company_id = entry.get("engagement_company_id")
+            # ------------------------------------------------------------
+            # 9. Engagement posting activity
+            # ------------------------------------------------------------
+            engagement_company_id = entry.get(
+                "engagement_company_id"
+            )
             engagement_id = entry.get("engagement_id")
 
             if engagement_company_id and engagement_id:
-                gross_amount = entry.get("gross_amount")
-                if gross_amount is None:
-                    total_debits = 0.0
-                    for ln in lines:
-                        try:
-                            total_debits += float(ln.get("debit") or 0.0)
-                        except Exception:
-                            pass
-                    gross_amount = total_debits
 
-                currency_code = (entry.get("currency") or "USD").strip() or "USD"
+                gross_amount = entry.get("gross_amount")
+
+                if gross_amount is None:
+                    gross_amount = float(total_debit)
+
+                currency_code = (
+                    entry.get("currency") or "USD"
+                ).strip() or "USD"
 
                 self.upsert_engagement_posting_activity(
                     cursor,
                     company_id=int(engagement_company_id),
                     engagement_id=int(engagement_id),
                     posting_date=je_date,
-                    module_name=entry.get("module_name") or "journal_entries",
+                    module_name=(
+                        entry.get("module_name")
+                        or "journal_entries"
+                    ),
                     event_type="posted",
                     reference_no=ref,
-                    description=desc or f"Journal {ref or journal_id}",
-                    prepared_by_user_id=entry.get("prepared_by_user_id"),
-                    reviewer_user_id=entry.get("reviewer_user_id"),
+                    description=(
+                        desc or f"Journal {ref or journal_id}"
+                    ),
+                    prepared_by_user_id=entry.get(
+                        "prepared_by_user_id"
+                    ),
+                    reviewer_user_id=entry.get(
+                        "reviewer_user_id"
+                    ),
                     status="posted",
                     amount=gross_amount,
                     currency_code=currency_code,
                     source_table="journal",
                     source_id=int(journal_id),
-                    notes=f"Journal posted from source={entry_source or 'manual'} source_id={entry_source_id}",
-                    created_by_user_id=entry.get("created_by_user_id"),
-                    updated_by_user_id=entry.get("updated_by_user_id"),
+                    notes=(
+                        f"Journal posted from source="
+                        f"{entry_source or 'manual'} "
+                        f"source_id={entry_source_id}"
+                    ),
+                    created_by_user_id=entry.get(
+                        "created_by_user_id"
+                    ),
+                    updated_by_user_id=entry.get(
+                        "updated_by_user_id"
+                    )
                 )
 
-                print("[post_journal] engagement activity recorded", flush=True)
+                print(
+                    "[post_journal] engagement activity recorded",
+                    flush=True
+                )
 
             return int(journal_id)
 
+        # ------------------------------------------------------------
+        # 10. Existing transaction management
+        # ------------------------------------------------------------
         if cur is not None:
             return _run(cur)
 
@@ -70310,6 +70736,7 @@ class DatabaseService:
                 jid = _run(cur2)
                 conn2.commit()
                 return int(jid)
+
             except Exception:
                 conn2.rollback()
                 raise

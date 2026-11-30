@@ -18714,7 +18714,9 @@ body{
                   <div style="margin-top:16px">
                     <div class="flex flex-wrap items-center justify-between gap-2" style="margin-bottom:8px">
                       <div class="jv2-label" style="margin-bottom:0">Batch lines</div>
-                      <span class="text-[10.5px] text-slate-400 font-medium">Grouped by date + reference · VAT lines sort automatically</span>
+                      <span class="text-[10.5px] text-slate-400 font-medium">
+                        Add debit and credit lines separately. The complete voucher must balance before posting.
+                      </span>
                     </div>
                     <div id="jrnlTable" class="overflow-auto"></div>
                   </div>
@@ -40974,7 +40976,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261108a", { module: true });
 
-    loadScript("/dashboard.js?v=20261130a");
+    loadScript("/dashboard.js?v=20261130b");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================
