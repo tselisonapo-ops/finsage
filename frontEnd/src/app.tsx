@@ -239,69 +239,46 @@ function App() {
       "127.0.0.1",
     ].includes(window.location.hostname);
 
-    const productionOrigin =
-      "https://finspheresolutions.com";
-
     // The frontend (dashboard / signin) is served from a different
     // subdomain than the API. Redirects to HTML pages MUST go to the
     // frontend origin, not the API origin.
     const frontendOrigin =
       "https://finsage.finspheresolutions.com";
 
-    // ✅ Security hardening: async IIFE to check in-memory token
-    // and try /api/auth/refresh before redirecting.
-    (async () => {
-    let token = getToken();
+    const signinUrl = isLocal
+      ? "http://127.0.0.1:5500/signin.html"
+      : `${frontendOrigin}/signin.html`;
 
-    if (!token) {
-      // Try to refresh via the HTTP-only cookie
-      try {
-        const refreshUrl = isLocal
-          ? "http://localhost:5000/api/auth/refresh"
-          : `${productionOrigin}/api/auth/refresh`;
-        const refreshRes = await fetch(refreshUrl, {
-          method: "POST",
-          credentials: "include",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({}),
-        });
-        if (refreshRes.ok) {
-          const refreshData = await refreshRes.json();
-          if (refreshData.token) {
-            setToken(refreshData.token);
-            token = refreshData.token;
-          }
-        }
-      } catch {
-        // Refresh failed — will redirect below
-      }
-    }
-
-    const redirectUrl = !token
-      ? isLocal
-        ? "http://127.0.0.1:5500/signin.html"
-        : `${frontendOrigin}/signin.html`
-      : isLocal
-        ? "http://127.0.0.1:5500/dashboard.html"
-        : `${frontendOrigin}/dashboard.html`;
-
+    // The wizard is always embedded in dashboard.html via an iframe.
+    // The PARENT dashboard owns the auth session (token_manager.js
+    // bootstrapSession + auto-refresh) and sends the access token to
+    // the wizard via postMessage. The wizard must NOT call
+    // /api/auth/refresh itself — that causes CORS preflight failures
+    // on cross-subdomain setups and races with the parent's
+    // postMessage.
+    //
+    // Strategy: wait up to 5 seconds for the parent to send the
+    // token + companyId. If they arrive, cancel the redirect. If
+    // they don't, redirect to the frontend signin page.
     redirectScheduledRef.current = true;
 
     const timeoutId = window.setTimeout(
       () => {
-        window.location.replace(
-          redirectUrl
-        );
+        // Re-check at the last moment: the parent may have sent
+        // the context while we were waiting.
+        if (getToken() || getWizardCompanyId()) {
+          redirectScheduledRef.current = false;
+          return;
+        }
+
+        window.location.replace(signinUrl);
       },
-      3000
+      5000
     );
 
-    // Return cleanup inside the async IIFE — the outer useEffect
-    // returns undefined, but the timeout is cleared here.
     return () => {
       window.clearTimeout(timeoutId);
     };
-    })(); // close async IIFE
   }, [companyId]);
 
   if (!companyId) {
