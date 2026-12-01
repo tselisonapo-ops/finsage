@@ -84186,9 +84186,9 @@ class DatabaseService:
         and carries forward invoice / receipt / posting / journal
         metadata.
         """
-
+        schema = f"company_{int(company_id)}"
         cur.execute(
-            """
+            f"""
             SELECT *
             FROM {schema}.lessor_leases
             WHERE company_id = %s
@@ -84240,9 +84240,9 @@ class DatabaseService:
             target_opening = self._money_decimal(fair_value + net_idc)
 
         cur.execute(
-            """
+            f"""
             SELECT *
-            FROM lessor_lease_schedule
+            FROM {schema}.lessor_lease_schedule
             WHERE company_id = %s
             AND lessor_lease_id = %s
             AND COALESCE(is_active, TRUE) = TRUE
