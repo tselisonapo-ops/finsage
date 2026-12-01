@@ -3943,6 +3943,7 @@ def _finalize_signin_session(
     origins=[
         "https://finspheresolutions.com",
         "https://www.finspheresolutions.com",
+        "https://finsage.finspheresolutions.com",
         "http://127.0.0.1:5500",
         "http://localhost:5500",
     ],
@@ -4419,6 +4420,7 @@ def api_auth_signin():
     origins=[
         "https://finspheresolutions.com",
         "https://www.finspheresolutions.com",
+        "https://finsage.finspheresolutions.com",
         "http://127.0.0.1:5500",
         "http://localhost:5500",
     ],
@@ -5327,6 +5329,7 @@ def pos_auth_me(company_id):
     origins=[
         "https://finspheresolutions.com",
         "https://www.finspheresolutions.com",
+        "https://finsage.finspheresolutions.com",
         "http://127.0.0.1:5500",
         "http://localhost:5500",
     ],
@@ -5408,6 +5411,7 @@ def api_auth_refresh():
     origins=[
         "https://finspheresolutions.com",
         "https://www.finspheresolutions.com",
+        "https://finsage.finspheresolutions.com",
         "http://127.0.0.1:5500",
         "http://localhost:5500",
     ],
@@ -5800,6 +5804,7 @@ def change_password():
     origins=[
         "https://finspheresolutions.com",
         "https://www.finspheresolutions.com",
+        "https://finsage.finspheresolutions.com",
         "http://127.0.0.1:5500",
         "http://localhost:5500",
     ],
