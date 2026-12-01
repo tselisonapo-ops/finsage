@@ -75614,14 +75614,28 @@ class DatabaseService:
                         f"""
                         UPDATE {schema}.lessor_leases
                         SET
-                            direct_cost_capture_status = %s,
-                            direct_cost_capture_journal_id = %s,
-                            direct_cost_capture_bank_account_id = %s,
+                            initial_direct_costs_recognised = %s,
+                            initial_direct_costs_status = %s,
+                            initial_direct_costs_journal_id = %s,
+                            initial_direct_costs_recognised_at = NOW(),
                             updated_at = NOW()
-                        WHERE id = %s
+                        WHERE company_id = %s
+                        AND id = %s
                         """,
-                        ("paid", journal_id, bank_account_id, lessor_lease_id),
+                        (
+                            float(net),
+                            "recognised",
+                            journal_id,
+                            int(company_id),
+                            int(lessor_lease_id),
+                        ),
                     )
+
+                    if cur.rowcount != 1:
+                        raise RuntimeError(
+                            f"Failed to update initial direct costs for "
+                            f"lessor lease {lessor_lease_id}"
+                        )
                 except Exception:
                     # columns may not exist yet on older schemas
                     pass
@@ -87383,11 +87397,13 @@ class DatabaseService:
             cur.execute(
                 f"""
                 SELECT
-                is_active,
-                track_stock,
-                inventory_account,
-                cogs_account,
-                valuation_method
+                    name,
+                    sku,
+                    is_active,
+                    track_stock,
+                    inventory_account,
+                    cogs_account,
+                    valuation_method
                 FROM {schema}.inventory_items
                 WHERE company_id=%s AND id=%s
                 LIMIT 1
@@ -87395,6 +87411,8 @@ class DatabaseService:
                 (int(company_id), int(item_id)),
             )
             it = cur.fetchone() or {}
+            item_name = str(it.get("name") or f"Item {item_id}")
+            item_sku = str(it.get("sku") or "")
             if not it:
                 raise ValueError(f"INVENTORY_ITEM_NOT_FOUND|item_id={item_id}")
             if it.get("is_active") is False:
@@ -87461,25 +87479,13 @@ class DatabaseService:
                     cur=cur,
                 ))
                 if total_cost <= 0:
-                    raise ValueError(
-                        f"Cannot determine inventory cost for {item.name} "
-                        f"({item.sku}). Please check that this item has been "
-                        "received into inventory and that sufficient stock with "
-                        "a valid cost is available. Record an inventory receipt "
-                        "before issuing this item to the project."
-                    )
+                    raise ValueError(f"MISSING_COST|item_id={item_id}|name={item_name}")
 
             else:
                 # ✅ AVG: compute cost and write ONE stock-out layer
                 unit_cost = money(_avg_cost(item_id))
                 if unit_cost <= 0:
-                    raise ValueError(
-                        f"Cannot determine inventory cost for {item.name} "
-                        f"({item.sku}). Please check that this item has been "
-                        "received into inventory and that sufficient stock with "
-                        "a valid cost is available. Record an inventory receipt "
-                        "before issuing this item to the project."
-                    )
+                    raise ValueError(f"MISSING_COST|item_id={item_id}|name={item_name}")
 
                 total_cost = money(qty * unit_cost)
                 if total_cost <= 0:
@@ -100317,6 +100323,14 @@ class DatabaseService:
                     material.get("item_id") or 0
                 )
 
+                item_name = str(
+                    material.get("item_name") or f"Item {item_id}"
+                ).strip()
+
+                item_sku = str(
+                    material.get("item_sku") or ""
+                ).strip()
+
                 if item_id <= 0:
                     raise ValueError(
                         f"INVALID_MATERIAL_ITEM|material_id={material_id}"
@@ -100485,13 +100499,14 @@ class DatabaseService:
                             )
 
                     if unit_cost <= 0:
-                        raise ValueError(
-                            f"Cannot determine inventory cost for {item.name} "
-                            f"({item.sku}). Please check that this item has been "
-                            "received into inventory and that sufficient stock with "
-                            "a valid cost is available. Record an inventory receipt "
-                            "before issuing this item to the project."
-                        )
+                        if unit_cost <= 0:
+                            raise ValueError(
+                                f"Cannot determine inventory cost for {item_name} "
+                                f"({item_sku or item_id}). Please check that this item has been "
+                                "received into inventory and that sufficient stock with "
+                                "a valid cost is available. Record an inventory receipt "
+                                "before issuing this item to production."
+                            )
 
                     line_cost = money(
                         actual_qty * Decimal(str(unit_cost))

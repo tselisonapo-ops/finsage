@@ -2085,15 +2085,26 @@ def lessor_subsequent_measurement(company_id, lease_id):
         # have not yet been recognised (no journal, no AP bill),
         # surface a blocking warning so the UI can disable
         # period posting until the IDC is cleared.
+        # ── IDC enforcement ──────────────────────────────────
         lease = workspace.get("lease") or {}
-        idc_incurred = float(lease.get("initial_direct_costs") or 0)
-        idc_recognised = float(lease.get("initial_direct_costs_recognised") or 0)
-        has_idc_journal = bool(lease.get("direct_cost_capture_journal_id"))
-        has_idc_bill = bool(lease.get("initial_direct_costs_bill_id"))
 
+        idc_incurred = float(
+            lease.get("initial_direct_costs") or 0
+        )
+
+        # Use the canonical database fields.
+        has_idc_journal = bool(
+            lease.get("initial_direct_costs_journal_id")
+        )
+        has_idc_bill = bool(
+            lease.get("initial_direct_costs_bill_id")
+        )
+
+        # A posted journal or AP bill clears the posting block.
+        # Do not compare gross incurred costs with net recognised
+        # costs: recoverable VAT is not capitalised IDC.
         idc_pending = (
             idc_incurred > 0
-            and idc_recognised < idc_incurred
             and not has_idc_journal
             and not has_idc_bill
         )
@@ -2109,7 +2120,9 @@ def lessor_subsequent_measurement(company_id, lease_id):
                 ),
                 "lessor_lease_id": int(lease_id),
                 "idc_amount": idc_incurred,
-                "idc_recognised": idc_recognised,
+                "idc_recognised": float(
+                    lease.get("initial_direct_costs_recognised") or 0
+                ),
             })
             workspace["blocking_warnings"] = warnings
             workspace["can_post_periods"] = False
