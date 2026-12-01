@@ -75475,31 +75475,54 @@ class DatabaseService:
                     )
                 )
 
-                # 2) Resolve the Dr account per IFRS 16 classification
-                resolved_asset_account = (asset_account or "").strip()
-
-                if not resolved_asset_account:
-                    if classification == "finance":
-                        if manufacturer_dealer:
-                            resolved_asset_account = (
-                                (
-                                    lease.get("initial_direct_cost_expense_account_code")
-                                    if isinstance(lease, dict)
-                                    else lease[7]
-                                )
-                                or "PL_COS_5000"
+                # 2) Resolve the Dr account per IFRS 16 classification.
+                #
+                # For an ordinary finance lessor, IFRS 16 §81B requires
+                # IDC to be CAPITALISED INTO THE NET INVESTMENT. The Dr
+                # account is therefore ALWAYS net_investment_noncurrent_account_code,
+                # regardless of any caller-supplied `asset_account`
+                # override. Allowing the override here is what caused
+                # the IDC journal to Dr BS_NCA_1101 (underlying asset,
+                # which had already been derecognised at commencement)
+                # instead of BS_NCA_1720 (net investment non-current),
+                # so the GL never received the +IDC to net investment.
+                #
+                # For a manufacturer/dealer lessor, IDC is expensed
+                # immediately (Dr cost of sales / IDC expense account).
+                # The override is also ignored — the lease's configured
+                # expense account is used.
+                #
+                # For an operating lease, IDC is deferred in the
+                # underlying asset (Dr underlying_asset_account_code
+                # or initial_direct_cost_asset_account_code). The
+                # override IS honoured here, for backwards
+                # compatibility with manual IDC postings to a
+                # specific deferred-cost account.
+                if classification == "finance":
+                    if manufacturer_dealer:
+                        resolved_asset_account = (
+                            (
+                                lease.get("initial_direct_cost_expense_account_code")
+                                if isinstance(lease, dict)
+                                else lease[7]
                             )
-                        else:
-                            resolved_asset_account = (
-                                (
-                                    lease.get("net_investment_noncurrent_account_code")
-                                    if isinstance(lease, dict)
-                                    else lease[4]
-                                )
-                                or "BS_NCA_1640"
+                            or "PL_COS_5000"
+                        )
+                    else:
+                        resolved_asset_account = (
+                            (
+                                lease.get("net_investment_noncurrent_account_code")
+                                if isinstance(lease, dict)
+                                else lease[4]
                             )
+                            or "BS_NCA_1640"
+                        )
 
-                    elif classification == "operating":
+                elif classification == "operating":
+                    # Honour the override only for operating leases.
+                    resolved_asset_account = (asset_account or "").strip()
+
+                    if not resolved_asset_account:
                         resolved_asset_account = (
                             (
                                 lease.get("underlying_asset_account_code")
@@ -75512,11 +75535,11 @@ class DatabaseService:
                             or "BS_NCA_1500"
                         )
 
-                    else:
-                        raise ValueError(
-                            "Lessor lease must be classified (finance or "
-                            "operating) before posting initial direct costs"
-                        )
+                else:
+                    raise ValueError(
+                        "Lessor lease must be classified (finance or "
+                        "operating) before posting initial direct costs"
+                    )
 
                 if not resolved_asset_account:
                     raise ValueError(
@@ -75645,6 +75668,14 @@ class DatabaseService:
                         f"Failed to update initial direct costs status for "
                         f"lessor lease {lessor_lease_id}; affected rows: {cur.rowcount}"
                     )
+
+                # Reconcile the finance lessor schedule using NET IDC.
+                # Recoverable VAT is excluded. This does not create another journal.
+                self._sync_lessor_finance_net_investment_schedule(
+                    cur=cur,
+                    company_id=company_id,
+                    lessor_lease_id=lessor_lease_id,
+                )
 
                 conn.commit()
 
@@ -82097,6 +82128,28 @@ class DatabaseService:
             # ---------------------------------------------------------
 
             if classification == "finance":
+                # -------------------------------------------------
+                # Re-base the schedule so its opening net investment
+                # is the single source of truth owned by
+                # _sync_lessor_finance_net_investment_schedule.
+                #
+                # That function sets:
+                #   - ordinary finance lessor:  FV + net IDC
+                #   - manufacturer/dealer:      FV only
+                #
+                # We then read schedule[0].opening_net_investment
+                # verbatim — no further adjustment here. This makes
+                # _sync_lessor_finance_net_investment_schedule the
+                # SOLE owner of the net-investment figure; the
+                # previous "subtract unrecognised IDC" logic in this
+                # function fought with the sync and is removed.
+                # -------------------------------------------------
+                self._sync_lessor_finance_net_investment_schedule(
+                    cur=cur,
+                    company_id=company_id,
+                    lessor_lease_id=lessor_lease_id,
+                )
+
                 schedule = self.list_lessor_accounting_schedule(
                     company_id,
                     lessor_lease_id,
@@ -82110,7 +82163,7 @@ class DatabaseService:
 
                 first = schedule[0]
 
-                scheduled_net_investment = round(float(
+                net_investment = round(float(
                     first.get("opening_net_investment")
                     or lease.get("net_investment")
                     or 0
@@ -82141,20 +82194,10 @@ class DatabaseService:
                         "the original initial direct costs"
                     )
 
-                if manufacturer_dealer:
-                    net_investment = scheduled_net_investment
-                else:
-                    unrecognised_direct_costs = round(
-                        initial_direct_costs
-                        - initial_direct_costs_recognised,
-                        2,
-                    )
-
-                    net_investment = round(
-                        scheduled_net_investment
-                        - unrecognised_direct_costs,
-                        2,
-                    )
+                # net_investment is taken verbatim from the schedule
+                # opening (now the single source of truth). The
+                # previous manufacturer_dealer / unrecognised_direct_costs
+                # branches that recomputed it here have been removed.
 
                 if net_investment <= 0:
                     raise ValueError(
@@ -82177,10 +82220,10 @@ class DatabaseService:
 
                 if scheduled_portions_total <= 0:
                     current_portion = 0.00
-                    noncurrent_portion = scheduled_net_investment
+                    noncurrent_portion = net_investment
 
                 elif round(
-                    scheduled_portions_total - scheduled_net_investment,
+                    scheduled_portions_total - net_investment,
                     2,
                 ) != 0:
                     raise ValueError(
@@ -82189,22 +82232,14 @@ class DatabaseService:
                         "net investment"
                     )
 
-                # Adjust both classifications proportionately when
-                # some initial direct costs remain unrecognised.
-                if scheduled_net_investment > 0:
-                    adjustment_ratio = (
-                        net_investment / scheduled_net_investment
-                    )
-
-                    current_portion = round(
-                        current_portion * adjustment_ratio,
-                        2,
-                    )
-
-                    noncurrent_portion = round(
-                        noncurrent_portion * adjustment_ratio,
-                        2,
-                    )
+                # The previous proportional adjustment block
+                # (which adjusted current/noncurrent when
+                # scheduled_net_investment differed from
+                # net_investment due to unrecognised IDC) is
+                # removed: _sync_lessor_finance_net_investment_schedule
+                # now owns the net-investment figure, so the
+                # schedule's current/noncurrent portions are
+                # already consistent with the opening.
 
                 # Allocate any rounding difference once to the
                 # non-current portion.
@@ -82308,10 +82343,9 @@ class DatabaseService:
                 print("\nLESSOR FINANCE RECONCILIATION")
                 print("Classification:", classification)
                 print("Manufacturer/dealer:", manufacturer_dealer)
-                print("Scheduled net investment:", scheduled_net_investment)
+                print("Net investment (from schedule opening):", net_investment)
                 print("Initial direct costs:", initial_direct_costs)
                 print("Recognised direct costs:", initial_direct_costs_recognised)
-                print("Calculated net investment:", net_investment)
                 print("Current portion:", current_portion)
                 print("Non-current portion:", noncurrent_portion)
                 print("Fair value:", fair_value)
@@ -84090,6 +84124,256 @@ class DatabaseService:
 
         return saved
 
+    def _sync_lessor_finance_net_investment_schedule(
+        self,
+        *,
+        cur,
+        company_id: int,
+        lessor_lease_id: int,
+    ) -> None:
+        """
+        Sole owner of the lessor finance-lease net-investment figure.
+
+        Re-bases the active schedule rows so that the opening net
+        investment equals:
+
+            - ordinary finance lessor:
+                  fair_value + initial_direct_costs_recognised (net IDC)
+                  (IFRS 16 §81B — IDC capitalised into net investment;
+                   recoverable VAT excluded)
+
+            - manufacturer/dealer finance lessor:
+                  fair_value
+                  (IFRS 16 §81B — IDC expensed immediately, never
+                   capitalised into net investment)
+
+        The gross IDC that the lease engine bakes into the schedule
+        opening (FV + gross IDC, including recoverable VAT) is treated
+        as a draft figure that this method corrects.
+
+        Posted schedule rows (rows with a recognition_journal_id or
+        status='posted') are preserved; the correction is applied
+        prospectively from the first unposted row, using the last
+        posted closing as the new starting point.
+
+        No journal is created by this method. The schedule is saved
+        via save_lessor_accounting_schedule() which versions the rows
+        and carries forward invoice / receipt / posting / journal
+        metadata.
+        """
+
+        cur.execute(
+            """
+            SELECT *
+            FROM lessor_leases
+            WHERE company_id = %s
+            AND id = %s
+            FOR UPDATE
+            """,
+            (company_id, lessor_lease_id),
+        )
+        lease_row = cur.fetchone()
+
+        if not lease_row:
+            raise ValueError(
+                f"Lessor lease {lessor_lease_id} was not found."
+            )
+
+        lease_columns = [d[0] for d in cur.description]
+        lease = dict(zip(lease_columns, lease_row))
+
+        # The lessor_leases table uses lease_classification,
+        # not classification. Accept both for safety.
+        classification = str(
+            lease.get("lease_classification")
+            or lease.get("classification")
+            or ""
+        ).strip().lower()
+
+        is_manufacturer_dealer = bool(
+            lease.get("manufacturer_dealer_lessor")
+        )
+
+        # Operating leases do not have a net investment.
+        if classification != "finance":
+            return
+
+        fair_value = self._decimal(lease.get("fair_value") or 0)
+
+        if is_manufacturer_dealer:
+            # Manufacturer/dealer lessor: IDC is expensed immediately
+            # per IFRS 16 §81B. Net investment = FV only.
+            target_opening = self._money_decimal(fair_value)
+        else:
+            # Ordinary finance lessor: IDC is capitalised into the
+            # net investment per IFRS 16 §81B. Use NET IDC (excl.
+            # recoverable VAT) — i.e. initial_direct_costs_recognised,
+            # NOT initial_direct_costs (which is gross, incl. VAT).
+            net_idc = self._decimal(
+                lease.get("initial_direct_costs_recognised") or 0
+            )
+            target_opening = self._money_decimal(fair_value + net_idc)
+
+        cur.execute(
+            """
+            SELECT *
+            FROM lessor_lease_schedule
+            WHERE company_id = %s
+            AND lessor_lease_id = %s
+            AND COALESCE(is_active, TRUE) = TRUE
+            ORDER BY period_no
+            """,
+            (company_id, lessor_lease_id),
+        )
+        schedule_result = cur.fetchall()
+
+        if not schedule_result:
+            return
+
+        schedule_columns = [d[0] for d in cur.description]
+        rows = [
+            dict(zip(schedule_columns, record))
+            for record in schedule_result
+        ]
+
+        first_opening = self._decimal(
+            rows[0].get("opening_net_investment") or 0
+        )
+
+        delta = self._money_decimal(target_opening - first_opening)
+
+        if delta == 0:
+            return
+
+        # Never change posted rows or their recognition journal references.
+        posted_indexes = [
+            i for i, row in enumerate(rows)
+            if (
+                row.get("recognition_journal_id")
+                or str(row.get("status") or "").lower() == "posted"
+            )
+        ]
+
+        if posted_indexes:
+            last_posted_index = max(posted_indexes)
+
+            # Apply the correction prospectively from the first unposted row.
+            first_unposted_index = last_posted_index + 1
+
+            if first_unposted_index >= len(rows):
+                return
+
+            previous_closing = self._decimal(
+                rows[last_posted_index].get("closing_net_investment") or 0
+            )
+
+            opening = self._money_decimal(previous_closing + delta)
+        else:
+            first_unposted_index = 0
+            opening = target_opening
+
+        annual_rate = self._annual_rate(
+            lease.get("interest_rate_implicit")
+            or lease.get("implicit_interest_rate")
+            or lease.get("discount_rate")
+            or 0
+        )
+
+        frequency = str(
+            lease.get("billing_frequency") or "monthly"
+        ).strip().lower()
+
+        periods_per_year = self._periods_per_year(frequency)
+        periodic_rate = (
+            annual_rate / Decimal(str(periods_per_year))
+            if periods_per_year
+            else Decimal("0")
+        )
+
+        for index in range(first_unposted_index, len(rows)):
+            row = rows[index]
+
+            # Preserve the existing contractual cash flow.
+            old_finance_income = self._decimal(
+                row.get("finance_income") or 0
+            )
+            old_principal = self._decimal(
+                row.get("principal_recovery") or 0
+            )
+            payment = self._money_decimal(
+                old_finance_income + old_principal
+            )
+
+            finance_income = self._money_decimal(
+                opening * periodic_rate
+            )
+
+            closing = self._money_decimal(
+                opening + finance_income - payment
+            )
+
+            row["opening_net_investment"] = float(opening)
+            row["finance_income"] = float(finance_income)
+            row["principal_recovery"] = float(
+                self._money_decimal(payment - finance_income)
+            )
+            row["closing_net_investment"] = float(closing)
+
+            opening = closing
+
+        # -----------------------------------------------------------
+        # Recompute current / non-current portions on the re-based
+        # rows. current_portion for a given period = sum of
+        # principal_recovery for the next 12 periods (or fewer if
+        # the schedule ends sooner); noncurrent_portion =
+        # opening_net_investment - current_portion. The final
+        # period's noncurrent_portion equals its closing (the
+        # residual / unguaranteed residual value).
+        # -----------------------------------------------------------
+        periods_per_year_int = (
+            int(periods_per_year) if periods_per_year else 12
+        )
+        look_ahead = periods_per_year_int
+
+        for index, row in enumerate(rows):
+            opening_ni = self._decimal(
+                row.get("opening_net_investment") or 0
+            )
+
+            # Sum principal_recovery over the next `look_ahead`
+            # periods (including this one), capped at the end of
+            # the schedule.
+            end = min(index + look_ahead, len(rows))
+            current_portion = Decimal("0")
+            for j in range(index, end):
+                current_portion += self._decimal(
+                    rows[j].get("principal_recovery") or 0
+                )
+            current_portion = self._money_decimal(current_portion)
+
+            # Non-current is what's left of the opening balance.
+            noncurrent_portion = self._money_decimal(
+                opening_ni - current_portion
+            )
+
+            row["current_portion"] = float(current_portion)
+            row["noncurrent_portion"] = float(noncurrent_portion)
+
+        # -----------------------------------------------------------
+        # Save through the versioning method. It carries forward
+        # existing invoice, receipt, posting and journal metadata.
+        #
+        # NOTE: save_lessor_accounting_schedule() requires
+        # classification as a positional arg and uses rows= (not
+        # schedule=) as the kwarg for the row list.
+        # -----------------------------------------------------------
+        self.save_lessor_accounting_schedule(
+            company_id,
+            lessor_lease_id,
+            classification,
+            rows,
+            cur=cur,
+        )
 
     def list_lessor_accounting_schedule(
         self,
