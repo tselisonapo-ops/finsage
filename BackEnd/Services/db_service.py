@@ -82232,8 +82232,7 @@ class DatabaseService:
 
                 if net_investment <= 0:
                     raise ValueError(
-                        "Opening net investment after initial direct cost "
-                        "recognition must be greater than zero"
+                        "Fair value must be greater than zero"
                     )
 
                 # Day 1 journal portions exclude capitalised IDC.
@@ -82246,10 +82245,6 @@ class DatabaseService:
 
                 schedule_current = round(float(
                     first.get("current_portion") or 0
-                ), 2)
-
-                schedule_noncurrent = round(float(
-                    first.get("noncurrent_portion") or 0
                 ), 2)
 
                 if schedule_opening <= 0:
@@ -82266,37 +82261,6 @@ class DatabaseService:
 
                 noncurrent_portion = round(
                     net_investment - current_portion,
-                    2,
-                )
-                    scheduled_portions_total - net_investment,
-                    2,
-                ) != 0:
-                    raise ValueError(
-                        "The schedule current and non-current portions "
-                        "do not reconcile to the scheduled opening "
-                        "net investment"
-                    )
-
-                # The previous proportional adjustment block
-                # (which adjusted current/noncurrent when
-                # scheduled_net_investment differed from
-                # net_investment due to unrecognised IDC) is
-                # removed: _sync_lessor_finance_net_investment_schedule
-                # now owns the net-investment figure, so the
-                # schedule's current/noncurrent portions are
-                # already consistent with the opening.
-
-                # Allocate any rounding difference once to the
-                # non-current portion.
-                difference = round(
-                    net_investment
-                    - current_portion
-                    - noncurrent_portion,
-                    2,
-                )
-
-                noncurrent_portion = round(
-                    noncurrent_portion + difference,
                     2,
                 )
 
@@ -82374,16 +82338,10 @@ class DatabaseService:
                     2,
                 )
 
-                if manufacturer_dealer:
-                    gain_loss = round(
-                        net_investment - carrying_amount,
-                        2,
-                    )
-                else:
-                    gain_loss = round(
-                        fair_value - carrying_amount,
-                        2,
-                    )
+                gain_loss = round(
+                    fair_value - carrying_amount,
+                    2,
+                )
 
                 print("\nLESSOR FINANCE RECONCILIATION")
                 print("Classification:", classification)
@@ -82494,28 +82452,9 @@ class DatabaseService:
                         "before automatic Day 1 posting."
                     )
 
-                # -----------------------------------------------------
-                # Three deposit treatment branches (resolved by the
-                # patched preview_security_deposit_terms):
-                #
-                #   1. tenant_beneficial_statutory
-                #      Liability at full cash amount. Interest accrues
-                #      as a payable to the lessee (not lessor income).
-                #      No discounting. No Day-1 gain. Posts as
-                #      Bank Dr / Deposit liability Cr for the full cash.
-                #
-                #   2. contractual_interest_bearing
-                #      Liability at full cash amount. Interest accretes
-                #      as a finance cost over the lease term. No Day-1
-                #      gain. Posts as Bank Dr / Deposit liability Cr.
-                #
-                #   3. interest_free_refundable
-                #      Liability fair-valued under IFRS 9. If
-                #      requires_substance_classification is True, the
-                #      cash-vs-PV difference must be classified by an
-                #      accountant (lease consideration / financing /
-                #      deferred credit) before posting. Refuse to post.
-                # -----------------------------------------------------
+                # Re-base the schedule first. The schedule retains
+                # capitalised net IDC, while the Day 1 journal
+                # recognises the fair-value-based net investment.
                 if deposit_preview.get(
                     "requires_substance_classification"
                 ):
