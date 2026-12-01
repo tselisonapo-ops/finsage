@@ -2205,21 +2205,25 @@ def post_lessor_schedule_period(
 
     try:
         # ── IDC enforcement gate ─────────────────────────────
-        # Refuse to post any subsequent measurement period
-        # until initial direct costs are recognised.
         lease = db_service.get_lessor_lease(company_id, lease_id)
 
         if not lease:
             return _json_error("Lessor lease not found", 404)
 
-        idc_incurred = float(lease.get("initial_direct_costs") or 0)
-        idc_recognised = float(lease.get("initial_direct_costs_recognised") or 0)
-        has_idc_journal = bool(lease.get("direct_cost_capture_journal_id"))
-        has_idc_bill = bool(lease.get("initial_direct_costs_bill_id"))
+        idc_incurred = float(
+            lease.get("initial_direct_costs") or 0
+        )
+
+        has_idc_journal = bool(
+            lease.get("initial_direct_costs_journal_id")
+        )
+
+        has_idc_bill = bool(
+            lease.get("initial_direct_costs_bill_id")
+        )
 
         idc_pending = (
             idc_incurred > 0
-            and idc_recognised < idc_incurred
             and not has_idc_journal
             and not has_idc_bill
         )
