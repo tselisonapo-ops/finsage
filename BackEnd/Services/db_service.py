@@ -80612,35 +80612,79 @@ class DatabaseService:
                         FALSE
                     ) AS manufacturer_dealer_lessor,
 
-                    CASE
-                        WHEN COALESCE(
-                            l.lease_classification,
-                            'operating'
-                        ) = 'finance'
-                        AND COALESCE(
-                            l.manufacturer_dealer_lessor,
-                            FALSE
-                        )
-                        THEN COALESCE(
-                            l.initial_direct_cost_expense_account_code,
-                            'PL_COS_5000'
-                        )
+                    COALESCE(
+                        (
+                            SELECT jl.account_code
+                            FROM {schema}.journal j
+                            JOIN {schema}.journal_lines jl
+                              ON jl.journal_id = j.id
+                             AND jl.company_id = j.company_id
+                            WHERE j.company_id = l.company_id
+                              AND j.source = 'lessor_lease_direct_cost_paid'
+                              AND j.source_id = l.id
+                              AND j.date <= %s
+                              AND COALESCE(jl.debit, 0)
+                                  > COALESCE(jl.credit, 0)
+                              AND ABS(
+                                  (
+                                      COALESCE(jl.debit, 0)
+                                      - COALESCE(jl.credit, 0)
+                                  )
+                                  -
+                                  COALESCE(
+                                      NULLIF(
+                                          l.initial_direct_costs_recognised,
+                                          0
+                                      ),
+                                      CASE
+                                          WHEN COALESCE(l.vat_rate, 0) > 0
+                                          THEN
+                                              COALESCE(l.initial_direct_costs, 0)
+                                              / (
+                                                  1
+                                                  + COALESCE(l.vat_rate, 0)
+                                              )
+                                          ELSE COALESCE(
+                                              l.initial_direct_costs,
+                                              0
+                                          )
+                                      END
+                                  )
+                              ) < 0.02
+                            ORDER BY j.date, j.id, jl.line_no
+                            LIMIT 1
+                        ),
 
-                        WHEN COALESCE(
-                            l.lease_classification,
-                            'operating'
-                        ) = 'finance'
-                        THEN COALESCE(
-                            l.net_investment_noncurrent_account_code,
-                            'BS_NCA_1640'
-                        )
+                        CASE
+                            WHEN COALESCE(
+                                l.lease_classification,
+                                'operating'
+                            ) = 'finance'
+                            AND COALESCE(
+                                l.manufacturer_dealer_lessor,
+                                FALSE
+                            )
+                            THEN COALESCE(
+                                l.initial_direct_cost_expense_account_code,
+                                'PL_COS_5000'
+                            )
 
-                        ELSE COALESCE(
-                            l.underlying_asset_account_code,
-                            l.initial_direct_cost_asset_account_code,
-                            'BS_NCA_1500'
-                        )
-                    END AS idc_account_code
+                            WHEN COALESCE(
+                                l.lease_classification,
+                                'operating'
+                            ) = 'finance'
+                            THEN COALESCE(
+                                l.net_investment_noncurrent_account_code,
+                                'BS_NCA_1640'
+                            )
+
+                            ELSE COALESCE(
+                                l.underlying_asset_account_code,
+                                l.initial_direct_cost_asset_account_code,
+                                'BS_NCA_1500'
+                            )
+                        END
+                    ) AS idc_account_code
 
                 FROM {schema}.lessor_leases l
                 WHERE l.company_id = %s
@@ -80742,6 +80786,7 @@ class DatabaseService:
             (
                 company_id,
                 to_date,
+                as_of,
                 company_id,
                 as_of,
                 company_id,

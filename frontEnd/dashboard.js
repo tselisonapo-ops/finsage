@@ -1,4 +1,4 @@
-(function hardTraceRedirects() {
+﻿(function hardTraceRedirects() {
   const logState = (label, extra = {}) => {
     try {
       console.error(label, {
@@ -34796,6 +34796,8 @@ function renderIFRS16LessorDisclosureHTML(d) {
   const classes = d?.classifications || {};
   const operatingMat = d?.operating_maturity_analysis || {};
   const financeMat = d?.finance_maturity_analysis || {};
+  const idc = d?.initial_direct_costs || {};
+  const idcRows = Array.isArray(idc.leases) ? idc.leases : [];
   const operatingRows = Array.isArray(operatingMat.rows) ? operatingMat.rows : [];
   const financeRows = Array.isArray(financeMat.rows) ? financeMat.rows : [];
   const incomeRows = Array.isArray(d?.lease_income_by_contract)
@@ -34896,6 +34898,90 @@ function renderIFRS16LessorDisclosureHTML(d) {
               <b>${fmtMoney(cashflow.lease_receipts_gross ?? 0)}</b>
             </div>
           </div>
+        </div>
+      </div>
+
+      <!-- Initial Direct Costs -->
+      <div class="border rounded-lg p-3">
+        <div class="flex items-center justify-between gap-3 mb-3">
+          <div class="font-semibold text-slate-800">
+            Initial direct costs
+          </div>
+          <div class="text-xs text-slate-500">
+            As of ${escHtml(idc.as_of || d?.as_of || "")}
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mb-3">
+          <div class="bg-slate-50 rounded p-3">
+            <div class="text-xs text-slate-500">
+              Total net posted IDC
+            </div>
+            <div class="text-lg font-semibold">
+              ${fmtMoney(idc.total_net_posted ?? 0)}
+            </div>
+          </div>
+
+          <div class="bg-slate-50 rounded p-3">
+            <div class="text-xs text-slate-500">
+              Manufacturer/dealer IDC expense in period
+            </div>
+            <div class="text-lg font-semibold">
+              ${fmtMoney(idc.manufacturer_dealer_expense_in_period ?? 0)}
+            </div>
+          </div>
+        </div>
+
+        ${
+          idcRows.length
+            ? `
+              <div class="overflow-auto">
+                <table class="min-w-[700px] w-full text-xs border">
+                  <thead>
+                    <tr class="bg-slate-50">
+                      <th class="p-2 border text-left">Contract</th>
+                      <th class="p-2 border text-left">Classification</th>
+                      <th class="p-2 border text-left">Ledger account</th>
+                      <th class="p-2 border text-right">Net IDC posted</th>
+                      <th class="p-2 border text-right">Period movement</th>
+                      <th class="p-2 border text-right">Journals</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    ${idcRows.map(r => `
+                      <tr>
+                        <td class="p-2 border">
+                          ${escHtml(r.contract_name || "")}
+                          <div class="text-slate-500">
+                            ${escHtml(r.contract_no || "")}
+                          </div>
+                        </td>
+                        <td class="p-2 border">
+                          ${escHtml(classificationLabel(r.lease_classification))}
+                        </td>
+                        <td class="p-2 border">
+                          ${escHtml(r.ledger_account_code || "—")}
+                        </td>
+                        <td class="p-2 border text-right">
+                          ${fmtMoney(r.ledger_posted_amount ?? 0)}
+                        </td>
+                        <td class="p-2 border text-right">
+                          ${fmtMoney(r.period_posted_amount ?? 0)}
+                        </td>
+                        <td class="p-2 border text-right">
+                          ${Number(r.journal_count || 0)}
+                        </td>
+                      </tr>
+                    `).join("")}
+                  </tbody>
+                </table>
+              </div>
+            `
+            : `<div class="text-xs text-slate-500">No posted initial direct costs found.</div>`
+        }
+
+        <div class="text-xs text-slate-500 mt-2">
+          ${escHtml(idc.basis || "Based on posted IDC journal entries, net of reversals.")}
         </div>
       </div>
 
@@ -35160,6 +35246,7 @@ function renderIFRS16LessorDisclosureHTML(d) {
                       <th class="p-2 border text-right">Operating income</th>
                       <th class="p-2 border text-right">Finance income</th>
                       <th class="p-2 border text-right">Principal recovery</th>
+                      <th class="p-2 border text-right">Initial direct costs</th>
                       <th class="p-2 border text-right">Contractual net</th>
                       <th class="p-2 border text-right">VAT</th>
                       <th class="p-2 border text-right">Contractual gross</th>
@@ -35187,6 +35274,9 @@ function renderIFRS16LessorDisclosureHTML(d) {
                         </td>
                         <td class="p-2 border text-right">
                           ${fmtMoney(r.principal_recovery ?? 0)}
+                        </td>
+                        <td class="p-2 border text-right">
+                          ${fmtMoney(r.initial_direct_costs?.ledger_posted_amount ?? 0)}
                         </td>
                         <td class="p-2 border text-right">
                           ${fmtMoney(r.contractual_net ?? 0)}
