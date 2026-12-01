@@ -15152,6 +15152,32 @@ const wizardMap = {
 function openLeaseWizard(ctx = {}) {
   const pending = window.__LEASE_WIZARD_PENDING_CONTEXT__ || {};
 
+  // Keep the IFRS 16 iframe authenticated whenever the
+  // dashboard receives a refreshed access token.
+  if (!window.__LEASE_WIZARD_TOKEN_LISTENER__) {
+    window.__LEASE_WIZARD_TOKEN_LISTENER__ = true;
+
+    window.FS_TOKEN_EVENTS?.addEventListener(
+      "tokenrefreshed",
+      () => {
+        const frame = document.getElementById("leaseWizardFrame");
+        const payload = window.__LEASE_WIZARD_ACTIVE_CONTEXT__;
+
+        if (!frame?.contentWindow || !payload) return;
+
+        const token = window.getToken?.();
+        if (!token) return;
+
+        // Directly update the React wizard's in-memory token.
+        frame.contentWindow.__setWizardToken?.(token);
+
+        console.log("[LEASE HOST] iframe token refreshed");
+
+        console.log("[LEASE HOST] iframe token refreshed and synchronized");
+      }
+    );
+  }
+
   ctx = {
     ...pending,
     ...ctx,
@@ -44929,6 +44955,41 @@ window.postTerm = async function postTerm() {
     }
   });
 })();
+
+
+/**
+ * Push refreshed authentication context to the IFRS 16 iframe.
+ * The dashboard remains the sole owner of authentication.
+ */
+window.syncLeaseWizardAuth = function (refreshedToken) {
+  const frame = document.getElementById("leaseWizardFrame");
+
+  if (!frame?.contentWindow) return;
+
+  const payload = window.__LEASE_WIZARD_ACTIVE_CONTEXT__;
+
+  if (!payload) return;
+
+  // Always use the newly refreshed token.
+  payload.token =
+    refreshedToken ||
+    window.getToken?.() ||
+    sessionStorage.getItem("fs_user_token") ||
+    localStorage.getItem("fs_user_token");
+
+  payload.companyId = Number(
+    window.getActiveCompanyId?.() ||
+    localStorage.getItem("company_id")
+  );
+
+  frame.contentWindow.postMessage(
+    payload,
+    window.location.origin
+  );
+
+  console.log("[LEASE HOST] refreshed authentication sent to iframe");
+};
+
 
 (() => {
   const state = {

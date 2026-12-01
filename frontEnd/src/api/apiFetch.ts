@@ -1,7 +1,7 @@
 
-// frontEnd/src/api/apiFetch.ts
+// frontEnd/control-app/src/api/apiFetch.ts
 
-import { AUTH_HEADER, setToken } from "./authHeader";
+import { AUTH_HEADER, getToken } from "./authHeader";
 
 const IS_LOCAL =
   window.location.hostname === "localhost" ||
@@ -10,79 +10,6 @@ const IS_LOCAL =
 const BASE_URL = IS_LOCAL
   ? "http://localhost:5000"
   : window.location.origin;
-
-// ── Shared refresh request ────────────────────────────────────
-
-let refreshPromise: Promise<string> | null = null;
-
-async function performTokenRefresh(): Promise<string> {
-  const res = await fetch(`${BASE_URL}/api/auth/refresh`, {
-    method: "POST",
-    credentials: "include",
-    headers: {
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({}),
-  });
-
-  if (!res.ok) {
-    throw new Error("Unable to refresh token");
-  }
-
-  const data: unknown = await res.json();
-
-  if (
-    typeof data !== "object" ||
-    data === null ||
-    !("token" in data) ||
-    typeof data.token !== "string" ||
-    !data.token
-  ) {
-    throw new Error("Refresh response did not contain a valid token");
-  }
-
-  setToken(data.token);
-
-  return data.token;
-}
-
-async function refreshToken(): Promise<string> {
-  if (!refreshPromise) {
-    refreshPromise = performTokenRefresh().finally(() => {
-      refreshPromise = null;
-    });
-  }
-
-  return refreshPromise;
-}
-
-// ── Automatic token refresh ───────────────────────────────────
-
-let autoRefreshStarted = false;
-
-const AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;
-
-function startAutoRefresh(): void {
-  if (autoRefreshStarted) return;
-
-  autoRefreshStarted = true;
-
-  window.setInterval(async () => {
-    try {
-      await refreshToken();
-    } catch (error: unknown) {
-      console.warn("[apiFetch] Automatic token refresh failed:", error);
-    }
-  }, AUTO_REFRESH_INTERVAL_MS);
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      refreshToken().catch(() => {
-        // A failed background refresh is handled by the next API request.
-      });
-    }
-  });
-}
 
 // ── Error message extraction ──────────────────────────────────
 
@@ -114,11 +41,9 @@ export async function apiFetch(
   path: string,
   options: RequestInit = {}
 ): Promise<unknown> {
-  startAutoRefresh();
-
-  const url = path.startsWith("http")
+  const url = /^https?:\/\//i.test(path)
     ? path
-    : `${BASE_URL}${path}`;
+    : `${BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 
   const headers = new Headers(options.headers);
 
@@ -129,38 +54,35 @@ export async function apiFetch(
     headers.set("Content-Type", "application/json");
   }
 
-  const sendRequest = async (): Promise<Response> => {
-    const requestHeaders = new Headers(headers);
+  const token = getToken();
 
-    const auth = AUTH_HEADER();
-
-    Object.entries(auth).forEach(([key, value]) => {
-      requestHeaders.set(key, value);
-    });
-
-    return fetch(url, {
-      ...options,
-      headers: requestHeaders,
-      credentials: "include",
-    });
-  };
-
-  let res = await sendRequest();
-
-  // ── 401: refresh and retry once ─────────────────────────────
-
-  if (res.status === 401) {
-    try {
-      await refreshToken();
-      res = await sendRequest();
-    } catch {
-      throw new Error(
-        "Session expired. Your refresh cookie is invalid or missing. Please sign in again."
-      );
-    }
+  if (!token) {
+    throw new Error(
+      "No authentication token available. Please wait for the dashboard to initialize your session."
+    );
   }
 
-  // ── Parse response ──────────────────────────────────────────
+  const auth = AUTH_HEADER();
+
+  Object.entries(auth).forEach(([key, value]) => {
+    headers.set(key, value);
+  });
+
+  const res = await fetch(url, {
+    ...options,
+    headers,
+    credentials: "include",
+  });
+
+  // The dashboard owns token refresh.
+  // Never independently call /api/auth/refresh here.
+  if (res.status === 401) {
+    throw new Error(
+      "Authentication expired or was rejected. The dashboard must refresh the session before retrying."
+    );
+  }
+
+  // ── Parse response ─────────────────────────────────────────
 
   const contentType = res.headers.get("Content-Type") || "";
 
