@@ -15179,7 +15179,7 @@ function openLeaseWizard(ctx = {}) {
 
   const url = isLocal
     ? "http://localhost:5173/lease-wizard.html"
-    : `${location.origin}/app/dist/lease-wizard.html?v=20260814b`;
+    : `${location.origin}/app/dist/lease-wizard.html?v=20261201a`;
 
   const origin = isLocal
     ? "http://localhost:5173"
