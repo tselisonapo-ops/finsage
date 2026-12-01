@@ -242,6 +242,12 @@ function App() {
     const productionOrigin =
       "https://finspheresolutions.com";
 
+    // The frontend (dashboard / signin) is served from a different
+    // subdomain than the API. Redirects to HTML pages MUST go to the
+    // frontend origin, not the API origin.
+    const frontendOrigin =
+      "https://finsage.finspheresolutions.com";
+
     // ✅ Security hardening: async IIFE to check in-memory token
     // and try /api/auth/refresh before redirecting.
     (async () => {
@@ -274,10 +280,10 @@ function App() {
     const redirectUrl = !token
       ? isLocal
         ? "http://127.0.0.1:5500/signin.html"
-        : `${productionOrigin}/signin.html`
+        : `${frontendOrigin}/signin.html`
       : isLocal
         ? "http://127.0.0.1:5500/dashboard.html"
-        : `${productionOrigin}/dashboard.html`;
+        : `${frontendOrigin}/dashboard.html`;
 
     redirectScheduledRef.current = true;
 
