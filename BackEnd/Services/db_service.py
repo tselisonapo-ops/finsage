@@ -80784,16 +80784,16 @@ class DatabaseService:
             ORDER BY la.lessor_lease_id
             """,
             (
-                company_id,
-                to_date,
-                as_of,
-                company_id,
-                as_of,
-                company_id,
-                as_of,
-                from_date,
-                to_date,
-                company_id,
+                as_of,       # 1. Historical IDC lookup: j.date <= as_of
+                company_id,  # 2. Lease company_id
+                to_date,     # 3. Lease commencement cutoff
+                company_id,  # 4. Original journal company_id
+                as_of,       # 5. Original journal date cutoff
+                company_id,  # 6. Reversal journal company_id
+                as_of,       # 7. Reversal journal date cutoff
+                from_date,   # 8. Reporting period start
+                to_date,     # 9. Reporting period end
+                company_id,  # 10. Final journal join company_id
             ),
         )
 
