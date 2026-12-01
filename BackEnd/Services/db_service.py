@@ -82188,11 +82188,17 @@ class DatabaseService:
 
                 first = schedule[0]
 
-                net_investment = round(float(
-                    first.get("opening_net_investment")
-                    or lease.get("net_investment")
+                # Day 1 journal recognition excludes capitalised IDC.
+                # The net IDC remains stored on the lease master and is
+                # included in the subsequent net-investment schedule.
+
+                fair_value = round(float(
+                    lease.get("fair_value")
+                    or lease.get("fair_value_of_underlying_asset")
                     or 0
                 ), 2)
+
+                net_investment = fair_value
 
                 initial_direct_costs = round(float(
                     lease.get("initial_direct_costs") or 0
@@ -82230,24 +82236,38 @@ class DatabaseService:
                         "recognition must be greater than zero"
                     )
 
-                current_portion = round(float(
+                # Day 1 journal portions exclude capitalised IDC.
+                # Allocate the fair-value-based recognition using the
+                # schedule's existing current/non-current proportions.
+
+                schedule_opening = round(float(
+                    first.get("opening_net_investment") or 0
+                ), 2)
+
+                schedule_current = round(float(
                     first.get("current_portion") or 0
                 ), 2)
 
-                noncurrent_portion = round(float(
+                schedule_noncurrent = round(float(
                     first.get("noncurrent_portion") or 0
                 ), 2)
 
-                scheduled_portions_total = round(
-                    current_portion + noncurrent_portion,
+                if schedule_opening <= 0:
+                    raise ValueError(
+                        "Schedule opening net investment must be positive"
+                    )
+
+                current_ratio = schedule_current / schedule_opening
+
+                current_portion = round(
+                    net_investment * current_ratio,
                     2,
                 )
 
-                if scheduled_portions_total <= 0:
-                    current_portion = 0.00
-                    noncurrent_portion = net_investment
-
-                elif round(
+                noncurrent_portion = round(
+                    net_investment - current_portion,
+                    2,
+                )
                     scheduled_portions_total - net_investment,
                     2,
                 ) != 0:
