@@ -42367,19 +42367,29 @@ class DatabaseService:
         ALTER COLUMN currency SET NOT NULL;
 
         -- ==================================================
-        -- Uniqueness: prevent duplicate journal creation
+        -- Uniqueness: prevent duplicate active journal creation
         -- ==================================================
 
-        -- All existing journal sources retain strict uniqueness.
-        -- Makro is excluded because one remittance payment reference
+        -- Reversed originals no longer reserve their source key.
+        -- A replacement journal can therefore use the same source/source_id.
+        -- Makro remains excluded because one remittance payment reference
         -- can legitimately generate multiple journals.
+
         DROP INDEX IF EXISTS {schema}.uq_journal_source_company;
 
         CREATE UNIQUE INDEX uq_journal_source_company
         ON {schema}.journal(company_id, source, source_id)
         WHERE source IS NOT NULL
           AND source_id IS NOT NULL
-          AND source <> 'makro_marketplace';
+          AND source <> 'makro_marketplace'
+          AND reversed_by_journal_id IS NULL;
+
+        -- Makro: retain its separate uniqueness rule.
+        CREATE UNIQUE INDEX IF NOT EXISTS uq_journal_makro_source_company
+        ON {schema}.journal(company_id, source, source_id, ref)
+        WHERE source = 'makro_marketplace'
+          AND source_id IS NOT NULL
+          AND ref IS NOT NULL;
 
         -- Makro: allow multiple journals under one payment reference,
         -- but prevent duplicate journals for the same reference/order.
@@ -75608,37 +75618,33 @@ class DatabaseService:
 
                 journal_id = self.post_journal_with_overdraft(company_id, entry)
 
-                # Write capture status back onto the lessor lease row
-                try:
-                    cur.execute(
-                        f"""
-                        UPDATE {schema}.lessor_leases
-                        SET
-                            initial_direct_costs_recognised = %s,
-                            initial_direct_costs_status = %s,
-                            initial_direct_costs_journal_id = %s,
-                            initial_direct_costs_recognised_at = NOW(),
-                            updated_at = NOW()
-                        WHERE company_id = %s
-                        AND id = %s
-                        """,
-                        (
-                            float(net),
-                            "recognised",
-                            journal_id,
-                            int(company_id),
-                            int(lessor_lease_id),
-                        ),
-                    )
+                # Write capture status back onto the lessor lease row.
+                cur.execute(
+                    f"""
+                    UPDATE {schema}.lessor_leases
+                    SET
+                        initial_direct_costs_recognised = %s,
+                        initial_direct_costs_status = %s,
+                        initial_direct_costs_journal_id = %s,
+                        initial_direct_costs_recognised_at = NOW(),
+                        updated_at = NOW()
+                    WHERE company_id = %s
+                      AND id = %s
+                    """,
+                    (
+                        float(net),
+                        "paid",
+                        int(journal_id),
+                        int(company_id),
+                        int(lessor_lease_id),
+                    ),
+                )
 
-                    if cur.rowcount != 1:
-                        raise RuntimeError(
-                            f"Failed to update initial direct costs for "
-                            f"lessor lease {lessor_lease_id}"
-                        )
-                except Exception:
-                    # columns may not exist yet on older schemas
-                    pass
+                if cur.rowcount != 1:
+                    raise RuntimeError(
+                        f"Failed to update initial direct costs status for "
+                        f"lessor lease {lessor_lease_id}; affected rows: {cur.rowcount}"
+                    )
 
                 conn.commit()
 
@@ -80583,6 +80589,207 @@ class DatabaseService:
             (from_date, to_date, company_id, to_date),
         )
 
+        # Initial direct costs: derive posted amounts from the ledger,
+        # not from the lease-master capture fields.
+        #
+        # Original journals and their reversals are included according
+        # to their posting dates. Only the resolved IDC account is used:
+        # VAT and bank entries are deliberately excluded.
+
+        idc_ledger_rows = all_rows(
+            f"""
+            WITH lease_accounts AS (
+                SELECT
+                    l.id AS lessor_lease_id,
+                    l.contract_no,
+                    l.contract_name,
+                    COALESCE(
+                        l.lease_classification,
+                        'operating'
+                    ) AS lease_classification,
+                    COALESCE(
+                        l.manufacturer_dealer_lessor,
+                        FALSE
+                    ) AS manufacturer_dealer_lessor,
+
+                    CASE
+                        WHEN COALESCE(
+                            l.lease_classification,
+                            'operating'
+                        ) = 'finance'
+                        AND COALESCE(
+                            l.manufacturer_dealer_lessor,
+                            FALSE
+                        )
+                        THEN COALESCE(
+                            l.initial_direct_cost_expense_account_code,
+                            'PL_COS_5000'
+                        )
+
+                        WHEN COALESCE(
+                            l.lease_classification,
+                            'operating'
+                        ) = 'finance'
+                        THEN COALESCE(
+                            l.net_investment_noncurrent_account_code,
+                            'BS_NCA_1640'
+                        )
+
+                        ELSE COALESCE(
+                            l.underlying_asset_account_code,
+                            l.initial_direct_cost_asset_account_code,
+                            'BS_NCA_1500'
+                        )
+                    END AS idc_account_code
+
+                FROM {schema}.lessor_leases l
+                WHERE l.company_id = %s
+                  AND COALESCE(
+                      l.commencement_date,
+                      l.start_date
+                  ) <= %s
+                  {status_sql}
+            ),
+
+            original_journals AS (
+                SELECT
+                    la.lessor_lease_id,
+                    j.id AS original_journal_id,
+                    j.id AS journal_id
+                FROM lease_accounts la
+                JOIN {schema}.journal j
+                  ON j.company_id = %s
+                 AND j.source = 'lessor_lease_direct_cost_paid'
+                 AND j.source_id = la.lessor_lease_id
+                 AND j.date <= %s
+            ),
+
+            related_journals AS (
+                SELECT
+                    lessor_lease_id,
+                    original_journal_id,
+                    journal_id
+                FROM original_journals
+
+                UNION
+
+                SELECT
+                    o.lessor_lease_id,
+                    o.original_journal_id,
+                    r.id AS journal_id
+                FROM original_journals o
+                JOIN {schema}.journal r
+                  ON r.company_id = %s
+                 AND r.reversal_of_journal_id = o.original_journal_id
+                 AND r.date <= %s
+            )
+
+            SELECT
+                la.lessor_lease_id,
+                la.contract_no,
+                la.contract_name,
+                la.lease_classification,
+                la.manufacturer_dealer_lessor,
+                la.idc_account_code,
+
+                COALESCE(
+                    SUM(
+                        COALESCE(jl.debit, 0)
+                        - COALESCE(jl.credit, 0)
+                    ),
+                    0
+                ) AS ledger_posted_amount,
+
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN j.date BETWEEN %s AND %s
+                            THEN COALESCE(jl.debit, 0)
+                                 - COALESCE(jl.credit, 0)
+                            ELSE 0
+                        END
+                    ),
+                    0
+                ) AS period_posted_amount,
+
+                COUNT(DISTINCT rj.original_journal_id)
+                    AS journal_count
+
+            FROM lease_accounts la
+
+            LEFT JOIN related_journals rj
+              ON rj.lessor_lease_id = la.lessor_lease_id
+
+            LEFT JOIN {schema}.journal j
+              ON j.id = rj.journal_id
+             AND j.company_id = %s
+
+            LEFT JOIN {schema}.journal_lines jl
+              ON jl.journal_id = j.id
+             AND jl.company_id = j.company_id
+             AND jl.account_code = la.idc_account_code
+
+            GROUP BY
+                la.lessor_lease_id,
+                la.contract_no,
+                la.contract_name,
+                la.lease_classification,
+                la.manufacturer_dealer_lessor,
+                la.idc_account_code
+
+            ORDER BY la.lessor_lease_id
+            """,
+            (
+                company_id,
+                to_date,
+                company_id,
+                as_of,
+                company_id,
+                as_of,
+                from_date,
+                to_date,
+                company_id,
+            ),
+        )
+
+        idc_by_lease = {
+            int(r.get("lessor_lease_id") or 0): r
+            for r in idc_ledger_rows
+        }
+
+        def idc_for(lessor_lease_id):
+            row = idc_by_lease.get(int(lessor_lease_id or 0), {})
+            return {
+                "ledger_account_code": row.get("idc_account_code"),
+                "ledger_posted_amount": money(
+                    row.get("ledger_posted_amount")
+                ),
+                "journal_count": int(row.get("journal_count") or 0),
+            }
+
+        idc_total = money(
+            sum(
+                float(r.get("ledger_posted_amount") or 0)
+                for r in idc_ledger_rows
+            )
+        )
+
+        # Manufacturer/dealer finance lessor IDC is expensed immediately.
+        # Include its posted ledger movement in the reporting-period P&L.
+        manufacturer_dealer_idc_expense = money(
+            sum(
+                float(r.get("period_posted_amount") or 0)
+                for r in idc_ledger_rows
+                if r.get("lease_classification") == "finance"
+                and r.get("manufacturer_dealer_lessor")
+            )
+        )
+
+        total_idc_expense = money(
+            money(pnl.get("initial_direct_cost_expense"))
+            + manufacturer_dealer_idc_expense
+        )
+
         opening = money(opening_finance.get("opening_net_investment"))
         additions = money(finance_additions.get("additions"))
         finance_income = money(pnl.get("finance_income"))
@@ -80622,7 +80829,8 @@ class DatabaseService:
             "pnl": {
                 "operating_lease_income": money(pnl.get("operating_lease_income")),
                 "finance_income": finance_income,
-                "initial_direct_cost_expense": money(pnl.get("initial_direct_cost_expense")),
+                "initial_direct_cost_expense": total_idc_expense,
+                "manufacturer_dealer_initial_direct_cost_expense": manufacturer_dealer_idc_expense,
                 "operating_contractual_income": money(pnl.get("operating_contractual_income")),
                 "gain_loss_on_modifications": money(modifications.get("gain_loss")),
                 "gain_loss_on_terminations": money(terminations.get("gain_loss")),
@@ -80641,6 +80849,37 @@ class DatabaseService:
                 "closing_net_investment": closing_schedule,
                 "current_portion": money(closing_finance.get("current_portion")),
                 "noncurrent_portion": money(closing_finance.get("noncurrent_portion")),
+            },
+            "initial_direct_costs": {
+                "basis": (
+                    "Posted lessor IDC journal lines on the resolved IDC account, "
+                    "net of reversals, excluding recoverable VAT and bank movements"
+                ),
+                "as_of": as_of.isoformat(),
+                "total_net_posted": idc_total,
+                "manufacturer_dealer_expense_in_period": (
+                    manufacturer_dealer_idc_expense
+                ),
+                "leases": [
+                    {
+                        "lessor_lease_id": int(r.get("lessor_lease_id") or 0),
+                        "contract_no": r.get("contract_no"),
+                        "contract_name": r.get("contract_name") or "",
+                        "lease_classification": r.get("lease_classification"),
+                        "manufacturer_dealer_lessor": bool(
+                            r.get("manufacturer_dealer_lessor")
+                        ),
+                        "ledger_account_code": r.get("idc_account_code"),
+                        "ledger_posted_amount": money(
+                            r.get("ledger_posted_amount")
+                        ),
+                        "period_posted_amount": money(
+                            r.get("period_posted_amount")
+                        ),
+                        "journal_count": int(r.get("journal_count") or 0),
+                    }
+                    for r in idc_ledger_rows
+                ],
             },
             "net_investment_reconciliation": {
                 "opening_net_investment": opening,
@@ -80707,6 +80946,9 @@ class DatabaseService:
                 "contract_no": r.get("contract_no"),
                 "contract_name": r.get("contract_name") or "",
                 "lease_classification": r.get("lease_classification") or "operating",
+                "initial_direct_costs": idc_for(
+                    r.get("lessor_lease_id")
+                ),
                 "operating_lease_income": money(r.get("operating_lease_income")),
                 "finance_income": money(r.get("finance_income")),
                 "principal_recovery": money(r.get("principal_recovery")),
