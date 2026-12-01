@@ -84190,7 +84190,7 @@ class DatabaseService:
         cur.execute(
             """
             SELECT *
-            FROM lessor_leases
+            FROM {schema}.lessor_leases
             WHERE company_id = %s
             AND id = %s
             FOR UPDATE
