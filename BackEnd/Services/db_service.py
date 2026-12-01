@@ -71399,12 +71399,17 @@ class DatabaseService:
                     UPDATE {schema}.invoices
                     SET
                         status = 'reversed',
+                        reversed_journal_id = %s,
+                        reversed_at = NOW(),
+                        reversal_reason = %s,
                         updated_at = NOW()
                     WHERE company_id = %s
                       AND id = %s
                       AND posted_journal_id = %s
                     """,
                     (
+                        int(reversal_journal_id),
+                        reason,
                         int(company_id),
                         invoice_id,
                         int(journal_id),
@@ -71427,6 +71432,26 @@ class DatabaseService:
                     reversal_date=rev_date,
                     cur=cur,
                 )
+                # --------------------------------------------------
+                # 3. Reverse linked IFRS 16 lessor billing record
+                # --------------------------------------------------
+
+                # Reverse linked lessor bill when its invoice is reversed.
+                cur.execute(
+                    f"""
+                    UPDATE {schema}.lessor_lease_bills
+                    SET
+                        status = 'void',
+                        posted_journal_id = NULL,
+                        posted_at = NULL,
+                        updated_at = NOW()
+                    WHERE company_id = %s
+                    AND invoice_id = %s
+                    AND status = 'posted'
+                    """,
+                    (int(company_id), invoice_id),
+                )
+                
             # ==================================================
             # IFRS 16 LESSEE — INCEPTION REVERSAL
             # ==================================================
