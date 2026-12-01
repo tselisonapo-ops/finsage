@@ -80737,6 +80737,11 @@ class DatabaseService:
                 la.idc_account_code,
 
                 COALESCE(
+                    NULLIF(coa.name, ''),
+                    la.idc_account_code
+                ) AS idc_account_name,
+
+                COALESCE(
                     SUM(
                         COALESCE(jl.debit, 0)
                         - COALESCE(jl.credit, 0)
@@ -80769,9 +80774,12 @@ class DatabaseService:
              AND j.company_id = %s
 
             LEFT JOIN {schema}.journal_lines jl
-              ON jl.journal_id = j.id
-             AND jl.company_id = j.company_id
-             AND jl.account_code = la.idc_account_code
+            ON jl.journal_id = j.id
+            AND jl.company_id = j.company_id
+            AND jl.account_code = la.idc_account_code
+
+            LEFT JOIN {schema}.coa coa
+            ON coa.code = la.idc_account_code
 
             GROUP BY
                 la.lessor_lease_id,
@@ -80779,7 +80787,8 @@ class DatabaseService:
                 la.contract_name,
                 la.lease_classification,
                 la.manufacturer_dealer_lessor,
-                la.idc_account_code
+                la.idc_account_code,
+                coa.name
 
             ORDER BY la.lessor_lease_id
             """,
@@ -80796,21 +80805,6 @@ class DatabaseService:
                 company_id,  # 10. Final journal join company_id
             ),
         )
-
-        idc_by_lease = {
-            int(r.get("lessor_lease_id") or 0): r
-            for r in idc_ledger_rows
-        }
-
-        def idc_for(lessor_lease_id):
-            row = idc_by_lease.get(int(lessor_lease_id or 0), {})
-            return {
-                "ledger_account_code": row.get("idc_account_code"),
-                "ledger_posted_amount": money(
-                    row.get("ledger_posted_amount")
-                ),
-                "journal_count": int(row.get("journal_count") or 0),
-            }
 
         idc_total = money(
             sum(
@@ -80915,6 +80909,7 @@ class DatabaseService:
                             r.get("manufacturer_dealer_lessor")
                         ),
                         "ledger_account_code": r.get("idc_account_code"),
+                        "ledger_account_name": r.get("idc_account_name"),
                         "ledger_posted_amount": money(
                             r.get("ledger_posted_amount")
                         ),
@@ -80991,9 +80986,6 @@ class DatabaseService:
                 "contract_no": r.get("contract_no"),
                 "contract_name": r.get("contract_name") or "",
                 "lease_classification": r.get("lease_classification") or "operating",
-                "initial_direct_costs": idc_for(
-                    r.get("lessor_lease_id")
-                ),
                 "operating_lease_income": money(r.get("operating_lease_income")),
                 "finance_income": money(r.get("finance_income")),
                 "principal_recovery": money(r.get("principal_recovery")),
