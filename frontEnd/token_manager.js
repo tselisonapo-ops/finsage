@@ -51,16 +51,22 @@
   window.__FS_TOKEN_MANAGER_LOADED__ = true;
 
   // ── Configuration ──────────────────────────────────────────────
-  var API_BASE =
-    (window.APP_CONFIG && window.APP_CONFIG.API_BASE) ||
-    (window.location.hostname === "127.0.0.1" ||
-     window.location.hostname === "localhost"
-      ? "http://127.0.0.1:5000"
-      : "");
+  var IS_LOCAL =
+    window.location.hostname === "127.0.0.1" ||
+    window.location.hostname === "localhost";
 
-  var REFRESH_ENDPOINT = API_BASE + "/api/auth/refresh";
-  var LOGOUT_ENDPOINT = API_BASE + "/api/auth/logout";
+  var API_BASE = IS_LOCAL
+    ? "http://127.0.0.1:5000"
+    : window.location.origin;
 
+  var AUTH_BASE =
+    window.location.hostname === "127.0.0.1" ||
+    window.location.hostname === "localhost"
+      ? API_BASE
+      : window.location.origin;
+
+  var REFRESH_ENDPOINT = AUTH_BASE + "/api/auth/refresh";
+  var LOGOUT_ENDPOINT = AUTH_BASE + "/api/auth/logout";
   // Refresh every 10 minutes (access token lives 15 min, so this
   // gives a 5-minute safety margin).
   var AUTO_REFRESH_INTERVAL_MS = 10 * 60 * 1000;

@@ -15157,31 +15157,27 @@ function openLeaseWizard(ctx = {}) {
   if (!window.__LEASE_WIZARD_TOKEN_LISTENER__) {
     window.__LEASE_WIZARD_TOKEN_LISTENER__ = true;
 
-    window.FS_TOKEN_EVENTS?.addEventListener(
-      "tokenrefreshed",
-      () => {
-        const frame = document.getElementById("leaseWizardFrame");
-        const payload = window.__LEASE_WIZARD_ACTIVE_CONTEXT__;
+    window.FS_TOKEN_EVENTS?.addEventListener("tokenrefreshed", () => {
+      const frame = document.getElementById("leaseWizardFrame");
+      const payload = window.__LEASE_WIZARD_ACTIVE_CONTEXT__;
 
-        if (!frame?.contentWindow || !payload) return;
+      if (!frame?.contentWindow || !payload) return;
 
-        const token = window.getToken?.();
-        if (!token) return;
+      const token = window.getToken?.();
+      if (!token) return;
 
-        // Directly update the React wizard's in-memory token.
-        frame.contentWindow.postMessage(
-          {
-            type: "lease_wizard_token",
-            token
-          },
-          new URL(frame.src, window.location.href).origin
-        );
+      const wizardOrigin = new URL(
+        frame.src,
+        window.location.href
+      ).origin;
 
-        console.log("[LEASE HOST] iframe token refreshed");
+      frame.contentWindow.postMessage(
+        { type: "lease_wizard_token", token },
+        wizardOrigin
+      );
 
-        console.log("[LEASE HOST] iframe token refreshed and synchronized");
-      }
-    );
+      console.log("[LEASE HOST] refreshed token sent to wizard");
+    });
   }
 
   ctx = {
