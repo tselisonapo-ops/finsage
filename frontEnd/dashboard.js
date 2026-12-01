@@ -15169,7 +15169,13 @@ function openLeaseWizard(ctx = {}) {
         if (!token) return;
 
         // Directly update the React wizard's in-memory token.
-        frame.contentWindow.__setWizardToken?.(token);
+        frame.contentWindow.postMessage(
+          {
+            type: "lease_wizard_token",
+            token
+          },
+          new URL(frame.src, window.location.href).origin
+        );
 
         console.log("[LEASE HOST] iframe token refreshed");
 
@@ -15205,7 +15211,7 @@ function openLeaseWizard(ctx = {}) {
 
   const url = isLocal
     ? "http://localhost:5173/lease-wizard.html"
-    : `${location.origin}/app/dist/lease-wizard.html?v=20261201a`;
+    : `${location.origin}/app/dist/lease-wizard.html?v=20261201b`;
 
   const origin = isLocal
     ? "http://localhost:5173"

@@ -59,7 +59,10 @@ function App() {
           "http://localhost:5173",
           "http://127.0.0.1:5173",
         ]
-      : [productionOrigin];
+      : [
+          productionOrigin,
+          "https://finsage.finspheresolutions.com",
+        ];
 
     let intervalId: number | null = null;
 
@@ -95,6 +98,17 @@ function App() {
           ? (event.data as LeaseWizardMessage)
           : {};
 
+      // Handle access-token refresh from the parent dashboard.
+      if (
+        data.type === "lease_wizard_token" &&
+        typeof data.token === "string"
+      ) {
+        setToken(data.token);
+        console.log("[APP] refreshed wizard token received");
+        return;
+      }
+
+      // Handle initial wizard context.
       if (
         data.type !== "lease_wizard_context"
       ) {
