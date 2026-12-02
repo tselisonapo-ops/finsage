@@ -38,7 +38,13 @@ ai_copilot_bp = Blueprint("ai_copilot", __name__)
 
 def _parse_chat_payload(
     body: Dict[str, Any],
-) -> tuple[str, Optional[str], Optional[str], Optional[Dict[str, Any]]]:
+) -> tuple[
+    str,
+    Optional[str],
+    Optional[str],
+    Optional[Dict[str, Any]],
+    list[Dict[str, Any]],
+]:
     message = str(body.get("message") or "").strip()
     previous_interaction_id = (
         str(body.get("previous_interaction_id") or "").strip() or None
@@ -49,8 +55,25 @@ def _parse_chat_payload(
     if not isinstance(attachment, dict):
         attachment = None
 
-    return message, previous_interaction_id, screen_context, attachment
+    conversation_history = body.get("conversation_history") or []
 
+    if not isinstance(conversation_history, list):
+        conversation_history = []
+
+    conversation_history = [
+        item for item in conversation_history[-12:]
+        if isinstance(item, dict)
+        and item.get("role") in ("user", "assistant")
+        and isinstance(item.get("text"), str)
+    ]
+
+    return (
+        message,
+        previous_interaction_id,
+        screen_context,
+        attachment,
+        conversation_history,
+    )
 
 @ai_copilot_bp.route(
     "/api/companies/<int:company_id>/ai-copilot/status",
@@ -75,9 +98,13 @@ def ai_copilot_chat(company_id: int):
             "error": "Invalid request body",
         }), 400
 
-    message, previous_interaction_id, screen_context, attachment = (
-        _parse_chat_payload(body)
-    )
+    (
+        message,
+        previous_interaction_id,
+        screen_context,
+        attachment,
+        conversation_history,
+    ) = _parse_chat_payload(body)
 
     if not message:
         return jsonify({
@@ -93,18 +120,19 @@ def ai_copilot_chat(company_id: int):
             previous_interaction_id=previous_interaction_id,
             screen_context=screen_context,
             attachment=attachment,
+            conversation_history=conversation_history,
         )
         return jsonify(result), 200
 
     except RuntimeError:
         current_app.logger.exception(
-            "[AI_COPILOT] Gemini configuration/runtime failure for company_id=%s",
+            "[AI_COPILOT] AI provider configuration/runtime failure for company_id=%s",
             company_id,
         )
         return jsonify({
             "ok": False,
-            "error": "AI Copilot is not currently available. Check the Gemini service configuration.",
-            "code": "GEMINI_NOT_CONFIGURED",
+            "error": "AI Copilot is not currently available. Check the AI provider configuration.",
+            "code": "AI_PROVIDER_NOT_CONFIGURED",
         }), 503
 
     except ValueError as exc:
@@ -138,9 +166,13 @@ def ai_copilot_chat_stream(company_id: int):
             "error": "Invalid request body",
         }), 400
 
-    message, previous_interaction_id, screen_context, attachment = (
-        _parse_chat_payload(body)
-    )
+    (
+        message,
+        previous_interaction_id,
+        screen_context,
+        attachment,
+        conversation_history,
+    ) = _parse_chat_payload(body)
 
     if not message:
         return jsonify({
@@ -157,9 +189,9 @@ def ai_copilot_chat_stream(company_id: int):
                 previous_interaction_id=previous_interaction_id,
                 screen_context=screen_context,
                 attachment=attachment,
+                conversation_history=conversation_history,
             ):
                 yield f"data: {json.dumps(item, default=str)}\n\n"
-
         except RuntimeError:
             current_app.logger.exception(
                 "[AI_COPILOT] Stream configuration/runtime failure for company_id=%s",
@@ -170,7 +202,7 @@ def ai_copilot_chat_stream(company_id: int):
                 + json.dumps({
                     "type": "error",
                     "error": "AI Copilot is not currently available.",
-                    "code": "GEMINI_NOT_CONFIGURED",
+                    "code": "AI_PROVIDER_NOT_CONFIGURED",
                 })
                 + "\n\n"
             )
@@ -254,7 +286,7 @@ def ai_copilot_brief(company_id: int):
         return jsonify({
             "ok": False,
             "error": "Executive brief generation is not currently available.",
-            "code": "GEMINI_NOT_CONFIGURED",
+            "code": "AI_PROVIDER_NOT_CONFIGURED",
         }), 503
 
     except ValueError as exc:

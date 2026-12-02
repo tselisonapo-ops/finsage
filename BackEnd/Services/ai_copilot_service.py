@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import requests
 import logging
 from datetime import date, datetime
 from decimal import Decimal
@@ -31,6 +32,306 @@ DEFAULT_GEMINI_FALLBACK_MODELS = [
     "gemini-3.8-flash",
     "gemini-3.7-flash",
 ]
+
+# Provider priority: NVIDIA -> Gemini -> Groq
+DEFAULT_NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
+
+NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
+
+PROVIDER_TIMEOUT = (15, 120)
+
+
+def get_nvidia_api_key() -> str:
+    return (os.getenv("NVIDIA_API_KEY") or "").strip()
+
+
+def get_groq_api_key() -> str:
+    return (os.getenv("GROQ_API_KEY") or "").strip()
+
+
+def get_nvidia_model() -> str:
+    return (
+        os.getenv("FS_NVIDIA_MODEL") or DEFAULT_NVIDIA_MODEL
+    ).strip()
+
+
+def get_groq_model() -> str:
+    return (
+        os.getenv("FS_GROQ_MODEL") or DEFAULT_GROQ_MODEL
+    ).strip()
+
+
+def _provider_order(attachment=None) -> List[Dict[str, str]]:
+    """Return configured providers in priority order.
+
+    PDFs are routed through Gemini because the OpenAI-compatible
+    providers do not share Gemini's document input format.
+    """
+    providers = []
+
+    if attachment:
+        mime = str(attachment.get("mime_type") or "").lower()
+        if mime == "application/pdf":
+            if get_gemini_api_key() and is_sdk_available():
+                return [{"name": "gemini", "model": get_gemini_model()}]
+            raise RuntimeError(
+                "PDF analysis requires a configured Gemini provider."
+            )
+
+    if get_nvidia_api_key():
+        providers.append({
+            "name": "nvidia",
+            "model": get_nvidia_model(),
+        })
+
+    if get_gemini_api_key() and is_sdk_available():
+        providers.append({
+            "name": "gemini",
+            "model": get_gemini_model(),
+        })
+
+    if get_groq_api_key():
+        providers.append({
+            "name": "groq",
+            "model": get_groq_model(),
+        })
+
+    if not providers:
+        raise RuntimeError(
+            "No AI provider is configured. Configure NVIDIA_API_KEY, "
+            "GEMINI_API_KEY, or GROQ_API_KEY."
+        )
+
+    return providers
+
+
+def _openai_tools() -> List[Dict[str, Any]]:
+    """Convert the existing Gemini function definitions to OpenAI format."""
+    return [
+        {
+            "type": "function",
+            "function": {
+                "name": tool["name"],
+                "description": tool["description"],
+                "parameters": tool["parameters"],
+            },
+        }
+        for tool in COPILOT_TOOLS
+    ]
+
+
+def _openai_messages(
+    message: str,
+    screen_context: Optional[str] = None,
+    attachment: Optional[Dict[str, Any]] = None,
+    conversation_history: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[str, Any]]:
+    """Build OpenAI-compatible messages without sending old attachments."""
+    messages = [{"role": "system", "content": _COPILOT_SYSTEM_PROMPT}]
+
+    for item in (conversation_history or [])[-12:]:
+        role = item.get("role")
+        content = item.get("text")
+
+        if role in ("user", "assistant") and isinstance(content, str) and content.strip():
+            messages.append({"role": role, "content": content[:12000]})
+
+    prompt = message.strip()
+    if screen_context:
+        prompt = f"[Active FinSage Screen: {screen_context.strip()}]\n{prompt}"
+
+    if attachment:
+        mime = str(attachment.get("mime_type") or "").lower()
+        if mime == "image/jpg":
+            mime = "image/jpeg"
+
+        if mime not in ("image/png", "image/jpeg", "image/webp"):
+            raise ValueError(
+                "This provider supports image attachments only. "
+                "Use Gemini for PDF documents."
+            )
+
+        data = str(attachment.get("data_base64") or "").strip()
+        if not data:
+            raise ValueError("The attachment is empty.")
+
+        raw = base64.b64decode(data, validate=True)
+        if len(raw) > MAX_ATTACHMENT_BYTES:
+            raise ValueError("Attachment exceeds 10 MB limit")
+
+        messages.append({
+            "role": "user",
+            "content": [
+                {"type": "text", "text": prompt},
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:{mime};base64,{data}"
+                    },
+                },
+            ],
+        })
+    else:
+        messages.append({"role": "user", "content": prompt})
+
+    return messages
+
+
+def _openai_request(
+    provider: str,
+    model: str,
+    messages: List[Dict[str, Any]],
+    *,
+    stream: bool = False,
+    use_tools: bool = True,
+):
+    if provider == "nvidia":
+        url = NVIDIA_API_URL
+        key = get_nvidia_api_key()
+    elif provider == "groq":
+        url = GROQ_API_URL
+        key = get_groq_api_key()
+    else:
+        raise ValueError(
+            f"Unsupported OpenAI-compatible provider: {provider}"
+        )
+
+    if not key:
+        raise RuntimeError(
+            f"{provider.upper()} API key is not configured."
+        )
+
+    payload = {
+        "model": model,
+        "messages": messages,
+        "stream": stream,
+        "max_tokens": 4096,
+    }
+
+    if use_tools:
+        payload["tools"] = _openai_tools()
+        payload["tool_choice"] = "auto"
+
+    if provider == "nvidia":
+        payload["chat_template_kwargs"] = {
+            "enable_thinking": False
+        }
+
+    response = requests.post(
+        url,
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+        },
+        json=payload,
+        timeout=PROVIDER_TIMEOUT,
+        stream=stream,
+    )
+
+    if not response.ok:
+        error = RuntimeError(
+            f"{provider.upper()} API returned HTTP "
+            f"{response.status_code}: {response.text[:500]}"
+        )
+        error.status_code = response.status_code
+        raise error
+
+    return response
+
+def _openai_usage(data: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    usage = data.get("usage") or {}
+    result = {}
+
+    if usage.get("prompt_tokens") is not None:
+        result["total_input_tokens"] = int(usage["prompt_tokens"])
+
+    if usage.get("completion_tokens") is not None:
+        result["total_output_tokens"] = int(usage["completion_tokens"])
+
+    if usage.get("total_tokens") is not None:
+        result["total_tokens"] = int(usage["total_tokens"])
+
+    return result or None
+
+def _run_openai_chat(
+    provider: str,
+    db_service: Any,
+    company_id: int,
+    message: str,
+    *,
+    screen_context=None,
+    attachment=None,
+    conversation_history=None,
+) -> Dict[str, Any]:
+    messages = _openai_messages(
+        message,
+        screen_context,
+        attachment,
+        conversation_history,
+    )
+    tool_trace = []
+    last_usage = None
+
+    for _ in range(MAX_TOOL_ROUNDS):
+        response = _openai_request(
+            provider,
+            _provider_model(provider) if provider in ("nvidia", "groq")
+            else get_nvidia_model(),
+            messages,
+        )
+        data = response.json()
+        last_usage = _openai_usage(data) or last_usage
+
+        choices = data.get("choices") or []
+        if not choices:
+            raise RuntimeError(f"{provider} returned no completion choices.")
+
+        assistant = choices[0].get("message") or {}
+        messages.append(assistant)
+
+        tool_calls = assistant.get("tool_calls") or []
+        if not tool_calls:
+            return {
+                "ok": True,
+                "reply": assistant.get("content") or "",
+                "interaction_id": None,
+                "provider": provider,
+                "model": _provider_model(provider),
+                "tools_used": tool_trace,
+                "usage": last_usage,
+            }
+
+        for call in tool_calls:
+            function = call.get("function") or {}
+            name = function.get("name") or ""
+
+            try:
+                arguments = json.loads(function.get("arguments") or "{}")
+            except (TypeError, json.JSONDecodeError):
+                arguments = {}
+
+            result = _execute_tool(
+                db_service,
+                company_id,
+                name,
+                arguments,
+            )
+
+            tool_trace.append({
+                "name": name,
+                "label": _TOOL_LABELS.get(name, name),
+                "ok": "error" not in result,
+            })
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call.get("id"),
+                "content": json.dumps(result, default=_json_default),
+            })
+
+    raise RuntimeError("Maximum AI tool-call rounds exceeded.")
 
 logger = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 6
@@ -242,17 +543,51 @@ def is_sdk_available() -> bool:
 
 
 def get_copilot_status() -> Dict[str, Any]:
-    sdk_ok = is_sdk_available()
-    key_ok = bool(get_gemini_api_key())
+    gemini_ready = bool(get_gemini_api_key()) and is_sdk_available()
+    nvidia_ready = bool(get_nvidia_api_key())
+    groq_ready = bool(get_groq_api_key())
+
+    providers = []
+
+    if nvidia_ready:
+        providers.append({
+            "name": "nvidia",
+            "model": get_nvidia_model(),
+            "role": "primary",
+        })
+
+    if gemini_ready:
+        providers.append({
+            "name": "gemini",
+            "model": get_gemini_model(),
+            "role": "fallback",
+        })
+
+    if groq_ready:
+        providers.append({
+            "name": "groq",
+            "model": get_groq_model(),
+            "role": "fallback",
+        })
+
+    primary = providers[0] if providers else {}
+
     return {
         "ok": True,
-        "configured": sdk_ok and key_ok,
-        "sdk_installed": sdk_ok,
-        "api_key_configured": key_ok,
-        "model": get_gemini_model(),
+        "configured": bool(providers),
+        "provider": primary.get("name"),
+        "model": primary.get("model"),
+        "providers": providers,
+        "nvidia_configured": nvidia_ready,
+        "gemini_configured": gemini_ready,
+        "groq_configured": groq_ready,
+        "sdk_installed": is_sdk_available(),
+        "api_key_configured": bool(
+            nvidia_ready or gemini_ready or groq_ready
+        ),
+        # Retain these fields for existing frontend compatibility.
         "fallback_models": get_gemini_models()[1:],
     }
-
 
 def _create_client():
     api_key = get_gemini_api_key()
@@ -804,77 +1139,282 @@ def run_copilot_chat(
     previous_interaction_id: Optional[str] = None,
     screen_context: Optional[str] = None,
     attachment: Optional[Dict[str, Any]] = None,
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
-    """Non-streaming chat with automatic model failover and function calling."""
-    client = _create_client()
+    """Provider-neutral chat with company-scoped tools and automatic failover."""
 
-    current_input: Any = _build_user_input(message, screen_context, attachment)
-    prev_id = previous_interaction_id or None
-    tool_trace: List[Dict[str, Any]] = []
-    interaction = None
-    successful_model = get_gemini_model()
+    providers = _provider_order(attachment)
+    errors = []
 
-    for _ in range(MAX_TOOL_ROUNDS):
-        kwargs: Dict[str, Any] = {
-            "input": current_input,
-            "system_instruction": _COPILOT_SYSTEM_PROMPT,
-            "tools": COPILOT_TOOLS,
-        }
+    for provider_info in providers:
+        provider = provider_info["name"]
 
-        if prev_id:
-            kwargs["previous_interaction_id"] = prev_id
+        try:
+            if provider in ("nvidia", "groq"):
+                return _run_openai_chat(
+                    provider,
+                    db_service,
+                    company_id,
+                    message,
+                    screen_context=screen_context,
+                    attachment=attachment,
+                    conversation_history=conversation_history,
+                )
 
-        interaction, successful_model = _create_interaction_with_fallback(
-            client, kwargs
-        )
-        prev_id = interaction.id
+            # Gemini retains its Interactions API and native PDF support.
+            client = _create_client()
+            current_input = _build_user_input(
+                message, screen_context, attachment
+            )
+            prev_id = previous_interaction_id or None
+            tool_trace = []
+            interaction = None
+            successful_model = get_gemini_model()
 
-        steps = getattr(interaction, "steps", None) or []
-        fc_steps = [
-            step for step in steps
-            if getattr(step, "type", None) == "function_call"
-        ]
+            for _ in range(MAX_TOOL_ROUNDS):
+                kwargs = {
+                    "input": current_input,
+                    "system_instruction": _COPILOT_SYSTEM_PROMPT,
+                    "tools": COPILOT_TOOLS,
+                }
+                if prev_id:
+                    kwargs["previous_interaction_id"] = prev_id
 
-        if not fc_steps:
-            break
+                interaction, successful_model = (
+                    _create_interaction_with_fallback(client, kwargs)
+                )
+                prev_id = interaction.id
 
-        results_payload = []
+                function_steps = [
+                    step for step in (getattr(interaction, "steps", None) or [])
+                    if getattr(step, "type", None) == "function_call"
+                ]
 
-        for fc in fc_steps:
-            res = _execute_tool(
-                db_service,
-                company_id,
-                fc.name,
-                getattr(fc, "arguments", None),
+                if not function_steps:
+                    break
+
+                results_payload = []
+
+                for call in function_steps:
+                    name = call.name
+                    result = _execute_tool(
+                        db_service,
+                        company_id,
+                        name,
+                        getattr(call, "arguments", None),
+                    )
+
+                    tool_trace.append({
+                        "name": name,
+                        "label": _TOOL_LABELS.get(name, name),
+                        "ok": "error" not in result,
+                    })
+
+                    results_payload.append({
+                        "type": "function_result",
+                        "name": name,
+                        "call_id": call.id,
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": json.dumps(
+                                    result, default=_json_default
+                                ),
+                            }]
+                        },
+                    })
+
+                current_input = results_payload
+
+            return {
+                "ok": True,
+                "reply": (
+                    getattr(interaction, "output_text", None) or ""
+                ).strip(),
+                "interaction_id": getattr(interaction, "id", None),
+                "provider": "gemini",
+                "model": successful_model,
+                "tools_used": tool_trace,
+                "usage": _usage_to_dict(
+                    getattr(interaction, "usage", None)
+                ),
+            }
+
+        except Exception as exc:
+            errors.append(f"{provider}: {str(exc)[:250]}")
+
+            # Authentication, permissions and invalid requests must not
+            # silently switch to another provider.
+            if not _is_retryable_model_error(exc):
+                logger.exception(
+                    "Copilot provider request failed: provider=%s",
+                    provider,
+                )
+                raise
+
+            logger.warning(
+                "Copilot provider temporarily unavailable; "
+                "trying next provider: provider=%s status=%s",
+                provider,
+                _get_error_status(exc),
             )
 
-            tool_trace.append({
-                "name": fc.name,
-                "label": _TOOL_LABELS.get(fc.name, fc.name),
-                "ok": "error" not in res,
+    raise RuntimeError(
+        "All configured AI providers are temporarily unavailable. "
+        + " | ".join(errors)
+    )
+
+def _stream_openai_chat(
+    provider: str,
+    db_service: Any,
+    company_id: int,
+    message: str,
+    *,
+    screen_context=None,
+    attachment=None,
+    conversation_history=None,
+):
+    messages = _openai_messages(
+        message,
+        screen_context,
+        attachment,
+        conversation_history,
+    )
+
+    last_usage = None
+
+    for _ in range(MAX_TOOL_ROUNDS):
+        response = _openai_request(
+            provider,
+            _provider_model(provider),
+            messages,
+            stream=True,
+        )
+
+        content_parts = []
+        tool_calls = {}
+        stream_error = None
+
+        try:
+            for raw_line in response.iter_lines(decode_unicode=True):
+                if not raw_line:
+                    continue
+
+                if isinstance(raw_line, bytes):
+                    raw_line = raw_line.decode("utf-8", errors="replace")
+
+                if not raw_line.startswith("data:"):
+                    continue
+
+                payload = raw_line[5:].strip()
+                if payload == "[DONE]":
+                    break
+
+                try:
+                    chunk = json.loads(payload)
+                except json.JSONDecodeError:
+                    continue
+
+                if chunk.get("usage"):
+                    last_usage = _openai_usage(chunk) or last_usage
+
+                choices = chunk.get("choices") or []
+                if not choices:
+                    continue
+
+                delta = choices[0].get("delta") or {}
+
+                text_delta = delta.get("content")
+                if isinstance(text_delta, str) and text_delta:
+                    content_parts.append(text_delta)
+                    yield {"type": "delta", "text": text_delta}
+
+                for call in delta.get("tool_calls") or []:
+                    index = call.get("index", 0)
+                    current = tool_calls.setdefault(index, {
+                        "id": "",
+                        "name": "",
+                        "arguments": "",
+                    })
+
+                    if call.get("id"):
+                        current["id"] = call["id"]
+
+                    function = call.get("function") or {}
+                    current["name"] += function.get("name") or ""
+                    current["arguments"] += function.get("arguments") or ""
+
+        except Exception as exc:
+            stream_error = exc
+        finally:
+            response.close()
+
+        if stream_error:
+            raise stream_error
+
+        if not tool_calls:
+            yield {
+                "type": "done",
+                "interaction_id": None,
+                "provider": provider,
+                "model": _provider_model(provider),
+                "usage": last_usage,
+            }
+            return
+
+        assistant_message = {
+            "role": "assistant",
+            "content": "".join(content_parts) or None,
+            "tool_calls": [
+                {
+                    "id": item["id"],
+                    "type": "function",
+                    "function": {
+                        "name": item["name"],
+                        "arguments": item["arguments"] or "{}",
+                    },
+                }
+                for _, item in sorted(tool_calls.items())
+            ],
+        }
+        messages.append(assistant_message)
+
+        for _, call in sorted(tool_calls.items()):
+            name = call["name"]
+
+            try:
+                arguments = json.loads(call["arguments"] or "{}")
+            except json.JSONDecodeError:
+                arguments = {}
+
+            yield {
+                "type": "tool_call",
+                "name": name,
+                "label": _TOOL_LABELS.get(name, name),
+            }
+
+            result = _execute_tool(
+                db_service,
+                company_id,
+                name,
+                arguments,
+            )
+
+            yield {
+                "type": "tool_result",
+                "name": name,
+                "ok": "error" not in result,
+            }
+
+            messages.append({
+                "role": "tool",
+                "tool_call_id": call["id"],
+                "content": json.dumps(result, default=_json_default),
             })
 
-            results_payload.append({
-                "type": "function_result",
-                "name": fc.name,
-                "call_id": fc.id,
-                "result": {
-                    "content": [{
-                        "type": "text",
-                        "text": json.dumps(res, default=_json_default),
-                    }]
-                },
-            })
-
-        current_input = results_payload
-
-    return {
-        "ok": True,
-        "reply": (getattr(interaction, "output_text", None) or "").strip(),
-        "interaction_id": getattr(interaction, "id", None),
-        "model": successful_model,
-        "tools_used": tool_trace,
-        "usage": _usage_to_dict(getattr(interaction, "usage", None)),
+    yield {
+        "type": "error",
+        "error": "Maximum AI tool-call rounds exceeded.",
     }
 
 def stream_copilot_chat(
@@ -885,290 +1425,276 @@ def stream_copilot_chat(
     previous_interaction_id: Optional[str] = None,
     screen_context: Optional[str] = None,
     attachment: Optional[Dict[str, Any]] = None,
+    conversation_history: Optional[List[Dict[str, Any]]] = None,
 ) -> Generator[Dict[str, Any], None, None]:
-    """
-    Streaming chat with automatic model failover.
 
-    A fallback is allowed only before answer text has been delivered.
-    This prevents duplicate or conflicting answers in the browser.
-    """
-    client = _create_client()
+    providers = _provider_order(attachment)
+    errors = []
 
-    current_input: Any = _build_user_input(message, screen_context, attachment)
-    prev_id = previous_interaction_id or None
-    last_usage: Optional[Dict[str, int]] = None
-    successful_model = get_gemini_model()
+    for provider_info in providers:
+        provider = provider_info["name"]
+        text_started = False
 
-    for _ in range(MAX_TOOL_ROUNDS):
-        calls_by_index: Dict[int, Dict[str, Any]] = {}
-        call_order: List[int] = []
-        turn_interaction_id: Optional[str] = None
-        answer_text_sent = False
-        stream_completed = False
-        stream_error = None
-
-        models = get_gemini_models()
-
-        # Keep using the successful model throughout this conversation turn.
-        if successful_model in models:
-            models = [
-                successful_model,
-                *[m for m in models if m != successful_model],
-            ]
-
-        for model_index, model in enumerate(models):
-            calls_by_index = {}
-            call_order = []
-            turn_interaction_id = None
-            stream_error = None
-            stream_completed = False
-            answer_text_sent = False
-
-            kwargs: Dict[str, Any] = {
-                "model": model,
-                "input": current_input,
-                "system_instruction": _COPILOT_SYSTEM_PROMPT,
-                "tools": COPILOT_TOOLS,
-                "stream": True,
-            }
-
-            if prev_id:
-                kwargs["previous_interaction_id"] = prev_id
-
-            try:
-                stream = client.interactions.create(**kwargs)
-
-                for event in stream:
-                    ev_type = getattr(event, "event_type", "")
-
-                    if ev_type == "interaction.created":
-                        inter = getattr(event, "interaction", None)
-                        turn_interaction_id = (
-                            getattr(inter, "id", None) or turn_interaction_id
-                        )
-
-                        if turn_interaction_id:
-                            yield {
-                                "type": "meta",
-                                "interaction_id": turn_interaction_id,
-                                "model": model,
-                            }
-
-                    elif ev_type == "step.start":
-                        step = getattr(event, "step", None)
-
-                        if step and getattr(step, "type", None) == "function_call":
-                            idx = int(
-                                getattr(event, "index", len(call_order)) or 0
-                            )
-
-                            calls_by_index[idx] = {
-                                "id": getattr(step, "id", ""),
-                                "name": getattr(step, "name", ""),
-                                "args_raw": "",
-                                "args_obj": getattr(step, "arguments", None),
-                            }
-
-                            call_order.append(idx)
-
-                    elif ev_type == "step.delta":
-                        delta = getattr(event, "delta", None)
-
-                        if not delta:
-                            continue
-
-                        delta_type = getattr(delta, "type", "")
-
-                        if delta_type == "text":
-                            txt = getattr(delta, "text", "") or ""
-
-                            if txt:
-                                answer_text_sent = True
-                                yield {
-                                    "type": "delta",
-                                    "text": txt,
-                                }
-
-                        elif delta_type == "arguments_delta":
-                            idx = int(getattr(event, "index", 0) or 0)
-
-                            if idx in calls_by_index:
-                                calls_by_index[idx]["args_raw"] += (
-                                    getattr(delta, "arguments", "") or ""
-                                )
-
-                    elif ev_type == "interaction.completed":
-                        inter = getattr(event, "interaction", None)
-
-                        if inter:
-                            turn_interaction_id = (
-                                getattr(inter, "id", None)
-                                or turn_interaction_id
-                            )
-
-                            last_usage = (
-                                _usage_to_dict(getattr(inter, "usage", None))
-                                or last_usage
-                            )
-
-                        stream_completed = True
-
-                    elif ev_type == "error":
-                        err_obj = getattr(event, "error", None)
-
-                        err_code = (
-                            getattr(err_obj, "code", None)
-                            or "unknown_error"
-                        )
-                        err_msg = (
-                            getattr(err_obj, "message", None)
-                            or "Gemini stream error"
-                        )
-
-                        stream_error = RuntimeError(
-                            f"{err_code}: {err_msg}"
-                        )
-
-                        try:
-                            numeric_code = int(err_code)
-                            if 100 <= numeric_code <= 599:
-                                stream_error.status_code = numeric_code
-                        except (TypeError, ValueError):
-                            pass
-
-                        logger.warning(
-                            "Gemini streaming API error: model=%s code=%s message=%s",
-                            model,
-                            err_code,
-                            str(err_msg)[:500],
-                        )
-                        break
-
-                if stream_error is None and stream_completed:
-                    successful_model = model
-                    break
-
-                if stream_error is None:
-                    stream_error = RuntimeError(
-                        "Gemini stream ended without completing the interaction."
-                    )
-
-            except Exception as exc:
-                stream_error = exc
-
-            # Never restart a response after answer text has reached the user.
-            if answer_text_sent:
-                yield {
-                    "type": "error",
-                    "error": (
-                        "The AI connection was interrupted after the response "
-                        "started. Please send your message again."
-                    ),
-                }
+        try:
+            if provider in ("nvidia", "groq"):
+                for event in _stream_openai_chat(
+                    provider,
+                    db_service,
+                    company_id,
+                    message,
+                    screen_context=screen_context,
+                    attachment=attachment,
+                    conversation_history=conversation_history,
+                ):
+                    if event.get("type") == "delta":
+                        text_started = True
+                    yield event
                 return
 
-            # Do not switch for invalid requests, permissions or authentication.
-            if not _is_retryable_model_error(stream_error):
+            # Gemini: retain its native Interactions API streaming path.
+            client = _create_client()
+            current_input = _build_user_input(
+                message, screen_context, attachment
+            )
+            prev_id = previous_interaction_id or None
+            last_usage = None
+            successful_model = get_gemini_model()
+
+            for _ in range(MAX_TOOL_ROUNDS):
+                calls_by_index = {}
+                call_order = []
+                turn_id = None
+                completed = False
+                stream_error = None
+
+                models = get_gemini_models()
+                if successful_model in models:
+                    models = [
+                        successful_model,
+                        *[m for m in models if m != successful_model],
+                    ]
+
+                for model_index, model in enumerate(models):
+                    calls_by_index = {}
+                    call_order = []
+                    turn_id = None
+                    completed = False
+                    stream_error = None
+                    text_started = False
+
+                    kwargs = {
+                        "model": model,
+                        "input": current_input,
+                        "system_instruction": _COPILOT_SYSTEM_PROMPT,
+                        "tools": COPILOT_TOOLS,
+                        "stream": True,
+                    }
+                    if prev_id:
+                        kwargs["previous_interaction_id"] = prev_id
+
+                    try:
+                        stream = client.interactions.create(**kwargs)
+
+                        for event in stream:
+                            event_type = getattr(event, "event_type", "")
+
+                            if event_type == "interaction.created":
+                                interaction = getattr(event, "interaction", None)
+                                turn_id = (
+                                    getattr(interaction, "id", None) or turn_id
+                                )
+                                if turn_id:
+                                    yield {
+                                        "type": "meta",
+                                        "interaction_id": turn_id,
+                                        "provider": "gemini",
+                                        "model": model,
+                                    }
+
+                            elif event_type == "step.start":
+                                step = getattr(event, "step", None)
+                                if step and getattr(step, "type", None) == "function_call":
+                                    index = int(
+                                        getattr(event, "index", len(call_order)) or 0
+                                    )
+                                    calls_by_index[index] = {
+                                        "id": getattr(step, "id", ""),
+                                        "name": getattr(step, "name", ""),
+                                        "args_raw": "",
+                                        "args_obj": getattr(step, "arguments", None),
+                                    }
+                                    call_order.append(index)
+
+                            elif event_type == "step.delta":
+                                delta = getattr(event, "delta", None)
+                                if not delta:
+                                    continue
+
+                                delta_type = getattr(delta, "type", "")
+                                if delta_type == "text":
+                                    value = getattr(delta, "text", "") or ""
+                                    if value:
+                                        text_started = True
+                                        yield {"type": "delta", "text": value}
+
+                                elif delta_type == "arguments_delta":
+                                    index = int(getattr(event, "index", 0) or 0)
+                                    if index in calls_by_index:
+                                        calls_by_index[index]["args_raw"] += (
+                                            getattr(delta, "arguments", "") or ""
+                                        )
+
+                            elif event_type == "interaction.completed":
+                                interaction = getattr(event, "interaction", None)
+                                if interaction:
+                                    turn_id = (
+                                        getattr(interaction, "id", None) or turn_id
+                                    )
+                                    last_usage = (
+                                        _usage_to_dict(
+                                            getattr(interaction, "usage", None)
+                                        ) or last_usage
+                                    )
+                                completed = True
+
+                            elif event_type == "error":
+                                error_obj = getattr(event, "error", None)
+                                error_code = (
+                                    getattr(error_obj, "code", None)
+                                    or "unknown_error"
+                                )
+                                error_message = (
+                                    getattr(error_obj, "message", None)
+                                    or "Gemini stream error"
+                                )
+                                stream_error = RuntimeError(
+                                    f"{error_code}: {error_message}"
+                                )
+                                try:
+                                    stream_error.status_code = int(error_code)
+                                except (TypeError, ValueError):
+                                    pass
+                                break
+
+                        if completed and stream_error is None:
+                            successful_model = model
+                            break
+
+                        if stream_error is None:
+                            stream_error = RuntimeError(
+                                "Gemini stream ended before completion."
+                            )
+
+                    except Exception as exc:
+                        stream_error = exc
+
+                    if text_started:
+                        yield {
+                            "type": "error",
+                            "error": (
+                                "The AI connection was interrupted after the "
+                                "response started. Please send the message again."
+                            ),
+                        }
+                        return
+
+                    if not _is_retryable_model_error(stream_error):
+                        raise stream_error
+
+                    if model_index == len(models) - 1:
+                        raise stream_error
+
+                if not completed:
+                    raise RuntimeError("Gemini response was not completed.")
+
+                if not call_order:
+                    yield {
+                        "type": "done",
+                        "interaction_id": turn_id or prev_id,
+                        "provider": "gemini",
+                        "model": successful_model,
+                        "usage": last_usage,
+                    }
+                    return
+
+                prev_id = turn_id or prev_id
+                results = []
+
+                for index in call_order:
+                    call = calls_by_index[index]
+                    name = call["name"]
+                    raw_args = (
+                        call["args_raw"]
+                        if call["args_raw"].strip()
+                        else call["args_obj"]
+                    )
+
+                    yield {
+                        "type": "tool_call",
+                        "name": name,
+                        "label": _TOOL_LABELS.get(name, name),
+                    }
+
+                    result = _execute_tool(
+                        db_service, company_id, name, raw_args
+                    )
+
+                    yield {
+                        "type": "tool_result",
+                        "name": name,
+                        "ok": "error" not in result,
+                    }
+
+                    results.append({
+                        "type": "function_result",
+                        "name": name,
+                        "call_id": call["id"],
+                        "result": {
+                            "content": [{
+                                "type": "text",
+                                "text": json.dumps(
+                                    result, default=_json_default
+                                ),
+                            }]
+                        },
+                    })
+
+                current_input = results
+
+            yield {
+                "type": "error",
+                "error": "Maximum AI tool-call rounds exceeded.",
+            }
+            return
+
+        except Exception as exc:
+            errors.append(f"{provider}: {str(exc)[:250]}")
+
+            if text_started or not _is_retryable_model_error(exc):
                 logger.exception(
-                    "FinSage Copilot streaming error: model=%s error=%s",
-                    model,
-                    str(stream_error)[:500],
+                    "Copilot streaming provider failed: provider=%s",
+                    provider,
                 )
                 yield {
                     "type": "error",
-                    "error": "The AI service could not process this request.",
+                    "error": (
+                        "The AI service could not complete this request."
+                    ),
                 }
                 return
 
             logger.warning(
-                "FinSage streaming model failed; trying fallback: "
-                "model=%s status=%s error=%s",
-                model,
-                _get_error_status(stream_error),
-                str(stream_error)[:500],
+                "Streaming provider failed before text; trying fallback: %s",
+                provider,
             )
-
-            if model_index == len(models) - 1:
-                yield {
-                    "type": "error",
-                    "error": (
-                        "All configured AI models are temporarily unavailable. "
-                        "Please try again shortly."
-                    ),
-                }
-                return
-
-        if not stream_completed:
-            yield {
-                "type": "error",
-                "error": "The AI response could not be completed.",
-            }
-            return
-
-        if not call_order:
-            yield {
-                "type": "done",
-                "interaction_id": turn_interaction_id or prev_id,
-                "model": successful_model,
-                "usage": last_usage,
-            }
-            return
-
-        prev_id = turn_interaction_id or prev_id
-        results_payload = []
-
-        for idx in call_order:
-            call_info = calls_by_index[idx]
-            fn_name = call_info["name"]
-            call_id = call_info["id"]
-
-            raw_arg_input = (
-                call_info["args_raw"]
-                if call_info["args_raw"].strip()
-                else call_info["args_obj"]
-            )
-
-            yield {
-                "type": "tool_call",
-                "name": fn_name,
-                "label": _TOOL_LABELS.get(fn_name, fn_name),
-            }
-
-            res = _execute_tool(
-                db_service,
-                company_id,
-                fn_name,
-                raw_arg_input,
-            )
-
-            yield {
-                "type": "tool_result",
-                "name": fn_name,
-                "ok": "error" not in res,
-            }
-
-            results_payload.append({
-                "type": "function_result",
-                "name": fn_name,
-                "call_id": call_id,
-                "result": [
-                    {
-                        "type": "text",
-                        "text": json.dumps(res, default=_json_default),
-                    }
-                ],
-            })
-
-        current_input = results_payload
 
     yield {
-        "type": "done",
-        "interaction_id": prev_id,
-        "model": successful_model,
-        "usage": last_usage,
+        "type": "error",
+        "error": (
+            "All configured AI providers are temporarily unavailable. "
+            + " | ".join(errors)
+        ),
     }
-
-
 # ──────────────────────────────────────────────────────────────────────────────
 # Structured Executive Financial Brief
 # ──────────────────────────────────────────────────────────────────────────────
@@ -1214,12 +1740,15 @@ def generate_executive_brief(
     company_id: int,
     preset: str = "ytd",
 ) -> Dict[str, Any]:
-    """Generates a structured CFO-style executive brief grounded in live company financials."""
-    client = _create_client()
+    """Generate a structured CFO brief using the configured provider chain."""
 
     profile = _tool_get_company_profile(db_service, company_id, {})
-    pnl = _tool_get_profit_and_loss(db_service, company_id, {"preset": preset})
-    cash = _tool_get_cashflow_summary(db_service, company_id, {"preset": preset})
+    pnl = _tool_get_profit_and_loss(
+        db_service, company_id, {"preset": preset}
+    )
+    cash = _tool_get_cashflow_summary(
+        db_service, company_id, {"preset": preset}
+    )
     aging = _tool_get_ar_ap_aging(db_service, company_id, {})
 
     snapshot = {
@@ -1230,39 +1759,113 @@ def generate_executive_brief(
     }
 
     prompt = (
-        "Analyze this live company financial snapshot and produce a concise, factual CFO executive brief.\n"
-        "Use ONLY the numbers provided in the JSON below. Format currency values using the company's currency.\n"
-        "Provide 3 to 5 key_metrics, 2 to 4 risks_and_anomalies (e.g. overdue receivables/payables, low cash, margin pressure, or note if books have minimal activity), "
-        "and 2 to 4 concrete recommended_actions.\n\n"
+        "Analyze this live company financial snapshot and produce a concise, "
+        "factual CFO executive brief. Use ONLY the numbers provided. "
+        "Format currency values using the company's reporting currency. "
+        "Provide 3 to 5 key_metrics, 2 to 4 risks_and_anomalies, and "
+        "2 to 4 concrete recommended_actions.\n\n"
         f"Snapshot JSON:\n{json.dumps(snapshot, default=_json_default)}"
     )
 
-    interaction, model = _create_interaction_with_fallback(
-        client,
-        {
-            "input": prompt,
-            "system_instruction": (
-                "You are a precise CFO analyst. "
-                "Return only valid JSON matching the requested schema."
-            ),
-            "response_format": {
-                "type": "text",
-                "mime_type": "application/json",
-                "schema": _EXECUTIVE_BRIEF_SCHEMA,
-            },
-            "store": False,
-        },
+    errors = []
+
+    for provider_info in _provider_order():
+        provider = provider_info["name"]
+
+        try:
+            if provider == "gemini":
+                client = _create_client()
+                interaction, model = _create_interaction_with_fallback(
+                    client,
+                    {
+                        "input": prompt,
+                        "system_instruction": (
+                            "You are a precise CFO analyst. "
+                            "Return only valid JSON matching the requested schema."
+                        ),
+                        "response_format": {
+                            "type": "text",
+                            "mime_type": "application/json",
+                            "schema": _EXECUTIVE_BRIEF_SCHEMA,
+                        },
+                        "store": False,
+                    },
+                )
+
+                raw_text = (
+                    getattr(interaction, "output_text", None) or "{}"
+                ).strip()
+                usage = _usage_to_dict(
+                    getattr(interaction, "usage", None)
+                )
+
+            else:
+                messages = [
+                    {
+                        "role": "system",
+                        "content": (
+                            "You are a precise CFO analyst. "
+                            "Return only valid JSON matching this schema: "
+                            + json.dumps(_EXECUTIVE_BRIEF_SCHEMA)
+                        ),
+                    },
+                    {"role": "user", "content": prompt},
+                ]
+
+                response = _openai_request(
+                    provider,
+                    provider_info["model"],
+                    messages,
+                    use_tools=False,
+                )
+                data = response.json()
+                choices = data.get("choices") or []
+
+                if not choices:
+                    raise RuntimeError(
+                        f"{provider} returned no Executive Brief response."
+                    )
+
+                raw_text = (
+                    choices[0].get("message", {}).get("content") or "{}"
+                ).strip()
+                usage = _openai_usage(data)
+                model = provider_info["model"]
+
+            # Tolerate providers that wrap JSON in Markdown fences.
+            if raw_text.startswith("```"):
+                raw_text = raw_text.strip("`")
+                if raw_text.lower().startswith("json"):
+                    raw_text = raw_text[4:].strip()
+
+            brief = json.loads(raw_text)
+
+            return {
+                "ok": True,
+                "preset": preset,
+                "period": pnl.get("period"),
+                "currency": profile.get("currency") or "ZAR",
+                "provider": provider,
+                "model": model,
+                "brief": brief,
+                "usage": usage,
+            }
+
+        except Exception as exc:
+            errors.append(f"{provider}: {str(exc)[:250]}")
+
+            if not _is_retryable_model_error(exc):
+                logger.exception(
+                    "Executive Brief provider failed: %s", provider
+                )
+                raise
+
+            logger.warning(
+                "Executive Brief provider unavailable; trying fallback: %s",
+                provider,
+            )
+
+    raise RuntimeError(
+        "All configured AI providers are temporarily unavailable. "
+        + " | ".join(errors)
     )
-
-    raw_text = (getattr(interaction, "output_text", None) or "{}").strip()
-    brief = json.loads(raw_text)
-
-    return {
-        "ok": True,
-        "preset": preset,
-        "period": pnl.get("period"),
-        "currency": profile.get("currency") or "ZAR",
-        "model": model,
-        "brief": brief,
-        "usage": _usage_to_dict(getattr(interaction, "usage", None)),
-    }

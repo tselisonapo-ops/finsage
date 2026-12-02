@@ -677,8 +677,10 @@
     await submitPrompt(text);
   }
 
+
   async function submitPrompt(text) {
     if (state.busy) return;
+
     var cid = getCid();
     if (!cid) {
       alert("Please select a company first.");
@@ -693,17 +695,43 @@
       text: text,
       attachmentName: attach ? attach.name : null,
     });
+
     var assistantMsg = { role: "assistant", text: "", tools: [] };
     state.messages.push(assistantMsg);
+
     setBusy(true);
     renderMessages();
+
+    // Send recent text-only conversation history.
+    // The current user message is already sent separately as "message".
+    var conversationHistory = state.messages
+      .slice(0, -2)
+      .filter(function (item) {
+        return (
+          item &&
+          (item.role === "user" || item.role === "assistant") &&
+          typeof item.text === "string" &&
+          item.text.trim()
+        );
+      })
+      .slice(-12)
+      .map(function (item) {
+        return {
+          role: item.role,
+          text: item.text.slice(0, 12000),
+        };
+      });
 
     var payload = {
       message: text,
       previous_interaction_id: state.interactionId,
       screen_context: getActiveScreenName(),
+      conversation_history: conversationHistory,
       attachment: attach
-        ? { mime_type: attach.mime_type, data_base64: attach.data_base64 }
+        ? {
+            mime_type: attach.mime_type,
+            data_base64: attach.data_base64,
+          }
         : null,
     };
 
@@ -714,7 +742,9 @@
       );
 
       if (!res.ok) {
-        var errJson = await res.json().catch(function () { return {}; });
+        var errJson = await res.json().catch(function () {
+          return {};
+        });
         throw new Error(errJson.error || "HTTP " + res.status);
       }
 
@@ -725,6 +755,7 @@
       while (true) {
         var chunk = await reader.read();
         if (chunk.done) break;
+
         buffer += decoder.decode(chunk.value, { stream: true });
 
         var parts = buffer.split("\n\n");
@@ -733,20 +764,40 @@
         for (var i = 0; i < parts.length; i++) {
           var block = parts[i].trim();
           if (!block.startsWith("data:")) continue;
+
           var jsonStr = block.slice(5).trim();
           if (!jsonStr) continue;
 
           var ev;
-          try { ev = JSON.parse(jsonStr); } catch (_) { continue; }
+          try {
+            ev = JSON.parse(jsonStr);
+          } catch (_) {
+            continue;
+          }
 
-          if (ev.type === "meta" && ev.interaction_id) {
-            state.interactionId = ev.interaction_id;
+          if (ev.type === "meta") {
+            if (ev.interaction_id) {
+              state.interactionId = ev.interaction_id;
+            }
+            if (ev.provider) {
+              state.provider = ev.provider;
+            }
+            if (ev.model) {
+              state.model = ev.model;
+            }
           } else if (ev.type === "tool_call") {
-            assistantMsg.tools.push({ name: ev.name, label: ev.label, done: false });
+            assistantMsg.tools.push({
+              name: ev.name,
+              label: ev.label,
+              done: false,
+            });
             renderMessages();
           } else if (ev.type === "tool_result") {
             for (var j = assistantMsg.tools.length - 1; j >= 0; j--) {
-              if (assistantMsg.tools[j].name === ev.name && !assistantMsg.tools[j].done) {
+              if (
+                assistantMsg.tools[j].name === ev.name &&
+                !assistantMsg.tools[j].done
+              ) {
                 assistantMsg.tools[j].done = true;
                 break;
               }
@@ -756,7 +807,15 @@
             assistantMsg.text += ev.text;
             renderMessages();
           } else if (ev.type === "done") {
-            if (ev.interaction_id) state.interactionId = ev.interaction_id;
+            if (ev.interaction_id) {
+              state.interactionId = ev.interaction_id;
+            }
+            if (ev.provider) {
+              state.provider = ev.provider;
+            }
+            if (ev.model) {
+              state.model = ev.model;
+            }
           } else if (ev.type === "error") {
             throw new Error(ev.error || "AI Copilot streaming error");
           }
@@ -766,17 +825,27 @@
       if (!assistantMsg.text) {
         assistantMsg.text = "_No response returned._";
       }
+
       renderMessages();
     } catch (err) {
-      assistantMsg.text = "**Error:** " + (err && err.message ? err.message : "Request failed");
-      if (err && /GEMINI_API_KEY/i.test(err.message || "")) {
-        document.getElementById("fscSetupWarn").style.display = "block";
+      var errorMessage =
+        err && err.message ? err.message : "Request failed";
+
+      assistantMsg.text = "**Error:** " + errorMessage;
+
+      if (/API_KEY|provider.*not configured|not currently available/i.test(errorMessage)) {
+        var setupWarn = document.getElementById("fscSetupWarn");
+        if (setupWarn) {
+          setupWarn.style.display = "block";
+        }
       }
+
       renderMessages();
     } finally {
       setBusy(false);
     }
   }
+
 
   async function requestExecutiveBrief() {
     if (state.busy) return;
