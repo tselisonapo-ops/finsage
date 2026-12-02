@@ -273,8 +273,10 @@ class TestAICopilotRoutes(unittest.TestCase):
         ), patch(
             "BackEnd.Services.auth_middleware.db_service.get_user_context",
             side_effect=mock_user_context,
+        ), patch(
+            "BackEnd.Services.auth_middleware.db_service.fetch_one",
+            return_value=None,
         )
-
 
     def test_status_and_cross_company_guard(self):
         p1, p2, p3, p4 = self._with_mock_auth(10)
