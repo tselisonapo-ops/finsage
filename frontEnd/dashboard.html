@@ -13678,6 +13678,16 @@ label:has(#projectTeamUserSearch) {
 
 #screen-ap .ap3-formgrid{margin-top:14px}
 
+/* Force-hide the form grid when in list/controls view — !important overrides
+   any JS that might toggle .hidden or display on child elements */
+#screen-ap .ap3-formgrid.ap3-force-hide{display:none !important}
+
+/* Hide bill upload/scan sections by default on AP screen — only show when checkbox clicked */
+#screen-ap .ap-bill-upload-section,
+#screen-ap #apBillScanSection,
+#screen-ap #apReceiptScanMount,
+#screen-ap [data-ap-scan-section]{display:none !important}
+
 @media (max-width:640px){
   #screen-ap .ap3-lv-table{font-size:12px}
   #screen-ap .ap3-lv-table thead th,#screen-ap .ap3-lv-table tbody td{padding:8px 10px}
@@ -13858,6 +13868,10 @@ label:has(#projectTeamUserSearch) {
 }
 
 #screen-ar .ar3-formgrid{margin-top:14px}
+
+/* Force-hide the form grid when in list/controls view — !important overrides
+   any JS that might toggle .hidden or display on child elements */
+#screen-ar .ar3-formgrid.ar3-force-hide{display:none !important}
 
 @media (max-width:1100px){
   #screen-ar .ar3-kpis{grid-template-columns:repeat(2,1fr)}
@@ -23376,7 +23390,7 @@ body{
           <!-- =========================================================
               MAIN AR GRID (invoice form + quotes — hidden behind "New Invoice")
               ========================================================= -->
-          <div id="arGrid" class="grid grid-cols-1 gap-4 ar3-formgrid" style="display:none">
+          <div id="arGrid" class="grid grid-cols-1 gap-4 ar3-formgrid ar3-force-hide" style="display:none">
 
             <!-- =========================
                 INVOICE OVERLAY + PANES
@@ -25968,7 +25982,7 @@ body{
           <!-- =========================================================
               AP TOP ROW
               ========================================================= -->
-          <div id="apTopRow" class="flex items-center justify-between mb-2 ap3-formgrid" style="display:none">
+          <div id="apTopRow" class="flex items-center justify-between mb-2 ap3-formgrid ap3-force-hide" style="display:none">
             <div class="flex gap-2">
               <button id="btnToggleVendorsAP" type="button" class="btn">Vendors</button>
               <button id="btnToggleBillDrafts" type="button" class="btn">Draft bills</button>
@@ -25978,7 +25992,7 @@ body{
           <!-- =========================================================
               MAIN AP GRID (bill form — hidden behind "New Bill")
               ========================================================= -->
-          <div id="apGrid" class="grid grid-cols-1 gap-4 ap3-formgrid" style="display:none">
+          <div id="apGrid" class="grid grid-cols-1 gap-4 ap3-formgrid ap3-force-hide" style="display:none">
 
             <!-- Overlay -->
             <div id="apOverlay" class="hidden fixed inset-0 z-[80] bg-black/20"></div>

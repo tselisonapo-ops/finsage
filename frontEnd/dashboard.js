@@ -14549,6 +14549,28 @@ async function switchScreen(
           window.renderAP3BillList?.();
         }
 
+        // Safety net: re-hide form grid after a tick in case initPayablesScreen
+        // or bindAP asynchronously shows it after our showAP3Tab call
+        setTimeout(() => {
+          if (apControlTabMap[target]) {
+            window.showAP3Tab?.(apControlTabMap[target]);
+          } else if (target !== "ap-quotes" && !document.getElementById("apOpenExistingBillChk")?.checked) {
+            // Only re-hide if we're still on the list view (not the form)
+            const apGrid = document.getElementById("apGrid");
+            const listView = document.getElementById("ap3BillsListView");
+            if (apGrid && listView && listView.style.display !== "none") {
+              apGrid.classList.add("ap3-force-hide");
+              apGrid.style.display = "none";
+              const apTopRow = document.getElementById("apTopRow");
+              if (apTopRow) {
+                apTopRow.classList.add("ap3-force-hide");
+                apTopRow.style.display = "none";
+              }
+              hideAPBillUploadSections?.();
+            }
+          }
+        }, 300);
+
         const handoff = window.getNexusApHandoffFromUrl?.();
         if (handoff?.source === "nexus" && handoff?.bill_id) {
           if (handoff.action === "payment") {
@@ -14614,25 +14636,25 @@ async function switchScreen(
           "ar-statements": "statements",
           "ar-aging": "aging",
         };
+        const isQuotesRoute = (target === "ar-quotes");
+
         if (arControlTabMap[target]) {
           // Control screen → show the AR controls host with the right sub-tab
           window.showAR3Tab?.(arControlTabMap[target]);
-        } else if (target === "ar-quotes") {
-          // Quotes route → show the invoice form grid (existing behaviour)
-          window.showAR3Tab?.("invoices");
-          // The quotes segment is handled below
+        } else if (isQuotesRoute) {
+          // Quotes route → show the form grid directly
+          window.showAR3FormGrid?.();
+          window.showArPane?.("quotes");
+          try { await enterQuotesScreen?.(); } catch (e) { console.warn("[Quotes] enter failed", e); }
         } else {
           // Default AR entry → show invoice list (v3 default)
+          // Do NOT call showArPane — that would show the invoice form template below the list
           window.showAR3Tab?.("invoices");
-          // Render the invoice list + KPIs
           window.renderAR3InvoiceList?.();
           window.renderAR3Kpis?.();
         }
 
-        const isQuotesRoute = (target === "ar-quotes");
-        window.showArPane?.(isQuotesRoute ? "quotes" : "invoices");
-
-        if (!isQuotesRoute && window._PENDING_REVENUE_INVOICE_PREFILL) {
+        if (!isQuotesRoute && !arControlTabMap[target] && window._PENDING_REVENUE_INVOICE_PREFILL) {
           const payload = window._PENDING_REVENUE_INVOICE_PREFILL;
           window._PENDING_REVENUE_INVOICE_PREFILL = null;
 
@@ -14650,23 +14672,29 @@ async function switchScreen(
           if (!ready) {
             console.warn("❌ [switchScreen AR] invoice UI not ready; skipping revenue prefill");
           } else {
+            // Show the form grid for prefill
+            window.showAR3FormGrid?.();
+            window.showArPane?.("invoices");
             await window.prefillInvoiceFromRevenuePayload?.(payload);
           }
         }
 
-        if (isQuotesRoute) {
-          // When entering quotes, show the form grid (hide list view)
-          window.showAR3FormGrid?.();
-          try { await enterQuotesScreen?.(); } catch (e) { console.warn("[Quotes] enter failed", e); }
-        } else if (arControlTabMap[target]) {
-          // Control tab is already rendered by showAR3Tab above
-        } else {
-          // Default: invoice list view is shown; bind form wiring in background
+        // For the default list view, bind form wiring in background (without showing the form)
+        if (!isQuotesRoute && !arControlTabMap[target]) {
           try { wireInvoiceCustomerPicker?.(); } catch (e) {}
-          try { await openInvoiceFromApprovalHandoff?.(); } catch (e) { console.warn("[AR] approval handoff failed:", e); }
           if (typeof updateInvoiceActionButtons === "function") {
             updateInvoiceActionButtons();
           }
+          // Safety net: re-hide form grid after a tick in case initReceivablesScreen
+          // or bindAR asynchronously shows it after our showAR3Tab call
+          setTimeout(() => {
+            const arGrid = document.getElementById("arGrid");
+            const listView = document.getElementById("ar3InvoiceListView");
+            if (arGrid && listView && listView.style.display !== "none") {
+              arGrid.classList.add("ar3-force-hide");
+              arGrid.style.display = "none";
+            }
+          }, 300);
         }
 
         console.log("[switchScreen] early return at:", target, "base:", base);
@@ -165197,14 +165225,19 @@ async function bootstrapApp(currentUser) {
     }
     function money(v) {
       const n = Number(v || 0);
+      // Use companyCurrency() if available — falls back to resolveCurrency / CURRENT_CURRENCY / USD
+      const cur = (typeof window.companyCurrency === "function" ? window.companyCurrency() : "")
+        || window.CURRENT_CURRENCY || "USD";
       try {
         return new Intl.NumberFormat(undefined, {
           style: "currency",
-          currency: window.CURRENT_CURRENCY || "USD",
+          currency: cur,
           minimumFractionDigits: 2, maximumFractionDigits: 2,
         }).format(Number.isFinite(n) ? n : 0);
       } catch (_) {
-        return (Number.isFinite(n) ? n : 0).toFixed(2);
+        // If currency code is invalid, format as plain number with code suffix
+        const safe = Number.isFinite(n) ? n : 0;
+        return safe.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) + " " + cur;
       }
     }
     function num(v) { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; }
@@ -165246,8 +165279,11 @@ async function bootstrapApp(currentUser) {
       const controlsHost = document.getElementById("ar3ControlsHost");
       const arGrid = document.getElementById("arGrid");
 
-      // Hide form grid by default; show for invoice tab when user clicks New Invoice
-      if (arGrid) arGrid.style.display = "none";
+      // Force-hide form grid using !important CSS class (overrides any JS that shows it)
+      if (arGrid) {
+        arGrid.classList.add("ar3-force-hide");
+        arGrid.style.display = "none";
+      }
 
       if (tab === "invoices") {
         if (listView) listView.style.display = "";
@@ -165266,7 +165302,14 @@ async function bootstrapApp(currentUser) {
       const controlsHost = document.getElementById("ar3ControlsHost");
       if (listView) listView.style.display = "none";
       if (controlsHost) controlsHost.style.display = "none";
-      if (arGrid) arGrid.style.display = "";
+      // Remove force-hide class and show the grid
+      if (arGrid) {
+        arGrid.classList.remove("ar3-force-hide");
+        arGrid.style.display = "";
+      }
+      // Also show the invoice pane inside the grid
+      const invPane = document.getElementById("arInvoicePane");
+      if (invPane) invPane.classList.remove("hidden");
       // Activate the invoices sub-tab visually
       const tabs = document.querySelectorAll("#ar3SubTabs .ar3-subtab");
       tabs.forEach(t => t.classList.toggle("ar3-subtab--active", t.dataset.ar3Tab === "invoices"));
@@ -165512,16 +165555,17 @@ async function bootstrapApp(currentUser) {
         });
       }
       tbody.innerHTML = rows.map(inv => {
-        const no = esc(inv.number || inv.invoice_number || "—");
-        const cust = esc(inv.customer_name || inv.customer?.name || "—");
-        const amt = num(inv.total || inv.amount || inv.balance || 0);
-        const invDate = esc((inv.date || inv.invoice_date || "").slice(0, 10) || "—");
-        const dueDateRaw = inv.due_date || inv.dueDate || "";
+        const no = esc(inv.number || inv.invoice_number || inv.invoice_no || inv.reference || "—");
+        const cust = esc(inv.customer_name || inv.customer?.name || inv.customerName || inv.party_name || "—");
+        // Try multiple amount field names — invoices may store total as total_amount, grand_total, etc.
+        const amt = num(inv.total || inv.total_amount || inv.grand_total || inv.amount || inv.balance || inv.balance_due || inv.outstanding || 0);
+        const invDate = esc((inv.date || inv.invoice_date || inv.issue_date || inv.document_date || "").slice(0, 10) || "—");
+        const dueDateRaw = inv.due_date || inv.dueDate || inv.payment_due_date || "";
         const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
         const overdue = isOverdue(inv);
         const st = statusPill(inv.status);
         const stLabel = esc(String(inv.status || "draft").toLowerCase());
-        const id = inv.id || inv.invoice_id || "";
+        const id = inv.id || inv.invoice_id || inv.uuid || "";
         return `<tr data-inv-id="${esc(id)}">
           <td><span class="ar3-invno">${no}</span>${overdue ? '<div class="ar3-overdue">OVERDUE</div>' : ""}</td>
           <td>${cust}</td>
@@ -165780,8 +165824,14 @@ async function bootstrapApp(currentUser) {
       const controlsHost = document.getElementById("ap3ControlsHost");
       const apGrid = document.getElementById("apGrid");
       const apTopRow = document.getElementById("apTopRow");
-      if (apGrid) apGrid.style.display = "none";
+      // Force-hide form grid using !important CSS class
+      if (apGrid) {
+        apGrid.classList.add("ap3-force-hide");
+        apGrid.style.display = "none";
+      }
       if (apTopRow) apTopRow.style.display = "none";
+      // Also hide any bill upload/scan sections on the AP screen
+      hideAPBillUploadSections();
       if (tab === "bills") {
         if (listView) listView.style.display = "";
         if (controlsHost) controlsHost.style.display = "none";
@@ -165799,11 +165849,99 @@ async function bootstrapApp(currentUser) {
       const controlsHost = document.getElementById("ap3ControlsHost");
       if (listView) listView.style.display = "none";
       if (controlsHost) controlsHost.style.display = "none";
-      if (apGrid) apGrid.style.display = "";
-      if (apTopRow) apTopRow.style.display = "";
+      // Remove force-hide class and show the grid
+      if (apGrid) {
+        apGrid.classList.remove("ap3-force-hide");
+        apGrid.style.display = "";
+      }
+      if (apTopRow) {
+        apTopRow.classList.remove("ap3-force-hide");
+        apTopRow.style.display = "";
+      }
+      // Show the bill pane inside the grid (in case it was hidden by the upload checkbox view)
+      const billPane = document.getElementById("apBillPane");
+      if (billPane) {
+        billPane.classList.remove("hidden");
+        billPane.style.display = "";
+      }
+      // Uncheck the "Open existing bill" checkbox so the upload section stays hidden
+      const uploadChk = document.getElementById("apOpenExistingBillChk");
+      if (uploadChk) uploadChk.checked = false;
+      // Hide any upload/scan sections — form view only
+      hideAPBillUploadSections();
       const tabs = document.querySelectorAll("#ap3SubTabs .ap3-subtab");
       tabs.forEach(t => t.classList.toggle("ap3-subtab--active", t.dataset.ap3Tab === "bills"));
     };
+
+    // Hide any bill upload/scan sections that may be injected by receipt-journal.js or other scripts
+    function hideAPBillUploadSections() {
+      const apScreen = document.getElementById("screen-ap");
+      if (!apScreen) return;
+      // Hide known upload section IDs
+      const ids = ["apBillScanSection", "apReceiptScanMount", "receiptScanMount", "apScanMount"];
+      ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (el && apScreen.contains(el)) {
+          el.style.display = "none";
+          el.classList.add("hidden");
+        }
+      });
+      // Hide elements with data-ap-scan-section attribute
+      apScreen.querySelectorAll("[data-ap-scan-section], .ap-bill-upload-section").forEach(el => {
+        el.style.display = "none";
+        el.classList.add("hidden");
+      });
+      // Hide any receipt/bill scan toggle labels on the AP screen
+      apScreen.querySelectorAll("#receiptScanToggleLabel, #receiptScanToggle, #receiptScanMount").forEach(el => {
+        if (apScreen.contains(el)) {
+          el.style.display = "none";
+          el.classList.add("hidden");
+        }
+      });
+    }
+
+    // Show the bill upload/scan section as its own view (hides the bill form, shows only the upload area)
+    function showAPBillUploadView() {
+      const apScreen = document.getElementById("screen-ap");
+      if (!apScreen) return;
+      // First show the form grid container so the upload section inside it is visible
+      const apGrid = document.getElementById("apGrid");
+      const apTopRow = document.getElementById("apTopRow");
+      if (apGrid) {
+        apGrid.classList.remove("ap3-force-hide");
+        apGrid.style.display = "";
+      }
+      if (apTopRow) {
+        apTopRow.classList.remove("ap3-force-hide");
+        apTopRow.style.display = "";
+      }
+      // Hide the bill form pane itself — only show the upload section
+      const billPane = document.getElementById("apBillPane");
+      if (billPane) {
+        billPane.style.display = "none";
+        billPane.classList.add("hidden");
+      }
+      // Now unhide any upload/scan sections
+      const ids = ["apBillScanSection", "apReceiptScanMount", "receiptScanMount", "apScanMount"];
+      ids.forEach(id => {
+        const el = document.getElementById(id);
+        if (el && apScreen.contains(el)) {
+          el.style.display = "";
+          el.classList.remove("hidden");
+        }
+      });
+      apScreen.querySelectorAll("[data-ap-scan-section], .ap-bill-upload-section").forEach(el => {
+        el.style.display = "";
+        el.classList.remove("hidden");
+      });
+      // Also show receipt scan toggle if it exists on AP screen
+      apScreen.querySelectorAll("#receiptScanToggleLabel, #receiptScanToggle, #receiptScanMount").forEach(el => {
+        if (apScreen.contains(el)) {
+          el.style.display = "";
+          el.classList.remove("hidden");
+        }
+      });
+    }
 
     function renderAP3ControlTab(tab) {
       const host = document.getElementById("ap3ControlsHost");
@@ -165980,16 +166118,17 @@ async function bootstrapApp(currentUser) {
         });
       }
       tbody.innerHTML = rows.map(bill => {
-        const no = esc(bill.number || bill.bill_number || "—");
-        const vend = esc(bill.vendor_name || bill.vendor?.name || "—");
-        const amt = num(bill.total || bill.amount || bill.balance || 0);
-        const billDate = esc((bill.date || bill.bill_date || "").slice(0, 10) || "—");
-        const dueDateRaw = bill.due_date || bill.dueDate || "";
+        const no = esc(bill.number || bill.bill_number || bill.bill_no || bill.reference || "—");
+        const vend = esc(bill.vendor_name || bill.vendor?.name || bill.vendorName || bill.party_name || "—");
+        // Try multiple amount field names — bills may store total as total_amount, grand_total, etc.
+        const amt = num(bill.total || bill.total_amount || bill.grand_total || bill.amount || bill.balance || bill.balance_due || bill.outstanding || 0);
+        const billDate = esc((bill.date || bill.bill_date || bill.issue_date || bill.document_date || "").slice(0, 10) || "—");
+        const dueDateRaw = bill.due_date || bill.dueDate || bill.payment_due_date || "";
         const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
         const overdue = isOverdue(bill);
         const st = statusPill(bill.status);
         const stLabel = esc(String(bill.status || "draft").toLowerCase());
-        const id = bill.id || bill.bill_id || "";
+        const id = bill.id || bill.bill_id || bill.uuid || "";
         return `<tr data-bill-id="${esc(id)}">
           <td><span class="ap3-invno">${no}</span>${overdue ? '<div class="ap3-overdue">OVERDUE</div>' : ""}</td>
           <td>${vend}</td>
@@ -166147,6 +166286,21 @@ async function bootstrapApp(currentUser) {
         backBtn.addEventListener("click", () => {
           window.showAP3Tab?.("bills");
           window.renderAP3BillList?.();
+        });
+      }
+
+      // Wire the "Open existing vendor bill / invoice" checkbox to show the upload section
+      const uploadChk = document.getElementById("apOpenExistingBillChk");
+      if (uploadChk && uploadChk.dataset.ap3bound !== "1") {
+        uploadChk.dataset.ap3bound = "1";
+        uploadChk.addEventListener("change", () => {
+          if (uploadChk.checked) {
+            // Show the bill upload/scan section as its own view
+            showAPBillUploadView();
+          } else {
+            // Hide it again
+            hideAPBillUploadSections();
+          }
         });
       }
 
