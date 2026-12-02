@@ -117620,6 +117620,7 @@ class DatabaseService:
             b.id,
             b.company_id,
             b.vendor_id,
+            COALESCE(v.name, '')          AS vendor_name,
             b.number,
             b.bill_date,
             b.due_date,
@@ -117632,6 +117633,7 @@ class DatabaseService:
             COALESCE(b.notes,'')          AS notes,
             b.created_at
         FROM {schema}.bills b
+        LEFT JOIN {schema}.vendors v ON v.id = b.vendor_id
         WHERE {" AND ".join(where)}
         ORDER BY b.bill_date DESC NULLS LAST, b.id DESC
         LIMIT %s

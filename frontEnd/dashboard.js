@@ -16703,6 +16703,7 @@ async function loadCompanyProfile(companyId) {
     // -----------------------------
     window.CURRENT_COMPANY = { ...(window.CURRENT_COMPANY || {}), ...data };
     window.COMPANY_PROFILE = { ...(window.COMPANY_PROFILE || {}), ...data };
+    window.setCompanyCurrency?.(data.currency || data.functional_currency);
     setActiveCompanySlug(data);
     // ✅ also expose for non-window code (if you still use these globals)
     if (typeof CURRENT_COMPANY !== "undefined") CURRENT_COMPANY = window.CURRENT_COMPANY;
@@ -115757,7 +115758,7 @@ function resetInvoiceForm() {
   if ($("#invNumber")) $("#invNumber").value = "";
   if ($("#invDate")) $("#invDate").value = "";
   if ($("#invTerms")) $("#invTerms").value = "Due on receipt";
-  if ($("#invCurrency")) $("#invCurrency").value = "USD";
+  if ($("#invCurrency")) $("#invCurrency").value = resolveCurrency();
 
   if ($("#invoiceBankAccount")) $("#invoiceBankAccount").selectedIndex = 0;
 
@@ -165025,6 +165026,7 @@ async function bootstrapApp(currentUser) {
     };
 
   window.CURRENT_COMPANY = CURRENT_COMPANY;
+  window.setCompanyCurrency?.(CURRENT_COMPANY?.currency || CURRENT_COMPANY?.functional_currency);
 
   if (typeof setupNav === "function") setupNav();
 
@@ -165223,10 +165225,13 @@ async function bootstrapApp(currentUser) {
         .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
-    function money(v) {
+    function money(v, docCurrency) {
       const n = Number(v || 0);
-      // Use companyCurrency() if available — falls back to resolveCurrency / CURRENT_CURRENCY / USD
-      const cur = (typeof window.companyCurrency === "function" ? window.companyCurrency() : "")
+      const docCur = String(docCurrency || "").trim().toUpperCase();
+      const validDocCur = /^[A-Z]{3}$/.test(docCur) ? docCur : "";
+      // Use valid 3-letter doc currency, else companyCurrency() -> CURRENT_CURRENCY -> USD
+      const cur = validDocCur
+        || (typeof window.companyCurrency === "function" ? window.companyCurrency() : "")
         || window.CURRENT_CURRENCY || "USD";
       try {
         return new Intl.NumberFormat(undefined, {
@@ -165242,6 +165247,20 @@ async function bootstrapApp(currentUser) {
     }
     function num(v) { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; }
     function todayISO() { return new Date().toISOString().slice(0, 10); }
+    function fmtListDate(v) {
+      if (!v) return "—";
+      const s = String(v).trim();
+      if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+      const d = new Date(s);
+      if (Number.isNaN(d.getTime())) return s.slice(0, 10) || "—";
+      return d.toISOString().slice(0, 10);
+    }
+    function vendorNameById(vid) {
+      if (vid == null || vid === "") return "";
+      const list = (window.VENDORS_CACHE && window.VENDORS_CACHE.length ? window.VENDORS_CACHE : window.VENDORS) || [];
+      const found = list.find(v => String(v.id) === String(vid));
+      return found ? (found.name || found.vendor_name || "") : "";
+    }
     function daysBetween(a, b) {
       if (!a || !b) return 0;
       const d1 = new Date(a), d2 = new Date(b);
@@ -165251,8 +165270,10 @@ async function bootstrapApp(currentUser) {
       const due = inv.due_date || inv.dueDate;
       if (!due) return false;
       const status = String(inv.status || "").toLowerCase();
-      if (["paid", "void", "voided", "cancelled"].includes(status)) return false;
-      return new Date(due) < new Date() && num(inv.balance || inv.amount || 0) > 0;
+      const payStatus = String(inv.payment_status || inv.paymentStatus || "").toLowerCase();
+      if (["paid", "void", "voided", "cancelled", "written_off", "reversed", "draft"].includes(status) || payStatus === "paid") return false;
+      const outstanding = inv.outstanding_amount ?? inv.balance ?? inv.balance_due ?? inv.amount ?? inv.total_amount ?? inv.total ?? 0;
+      return new Date(due) < new Date() && num(outstanding) > 0;
     }
     function statusPill(st) {
       const s = String(st || "draft").toLowerCase();
@@ -165442,15 +165463,15 @@ async function bootstrapApp(currentUser) {
     }
 
     function renderReconHTML(data) {
-      const subledger = num(data?.subledger_balance);
-      const gl = num(data?.gl_balance);
-      const diff = num(data?.difference);
+      const subledger = num(data?.subledger_total ?? data?.subledger_balance);
+      const gl = num(data?.control_balance ?? data?.gl_balance);
+      const diff = num(data?.difference ?? (gl - subledger));
       const matched = Math.abs(diff) < 0.01;
       return `
         <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px">
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px"><div style="font-size:11px;color:#64748b;font-weight:700">Sub-ledger balance</div><div style="font-size:18px;font-weight:700;margin-top:4px">${subledger.toFixed(2)}</div></div>
-          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px"><div style="font-size:11px;color:#64748b;font-weight:700">GL control balance</div><div style="font-size:18px;font-weight:700;margin-top:4px">${gl.toFixed(2)}</div></div>
-          <div style="background:${matched ? "#ecfdf5" : "#fff1f2"};border:1px solid ${matched ? "#a7f3d0" : "#fecdd3"};border-radius:10px;padding:14px"><div style="font-size:11px;color:${matched ? "#047857" : "#be123c"};font-weight:700">Difference</div><div style="font-size:18px;font-weight:700;margin-top:4px;color:${matched ? "#047857" : "#be123c"}">${diff.toFixed(2)}</div></div>
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px"><div style="font-size:11px;color:#64748b;font-weight:700">Sub-ledger balance</div><div style="font-size:18px;font-weight:700;margin-top:4px">${money(subledger)}</div></div>
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px"><div style="font-size:11px;color:#64748b;font-weight:700">GL control balance</div><div style="font-size:18px;font-weight:700;margin-top:4px">${money(gl)}</div></div>
+          <div style="background:${matched ? "#ecfdf5" : "#fff1f2"};border:1px solid ${matched ? "#a7f3d0" : "#fecdd3"};border-radius:10px;padding:14px"><div style="font-size:11px;color:${matched ? "#047857" : "#be123c"};font-weight:700">Difference</div><div style="font-size:18px;font-weight:700;margin-top:4px;color:${matched ? "#047857" : "#be123c"}">${money(diff)}</div></div>
         </div>
         <div style="padding:12px;background:${matched ? "#ecfdf5" : "#fff1f2"};border-radius:8px;color:${matched ? "#047857" : "#be123c"};font-weight:600;font-size:13px">${matched ? "✓ Reconciled — sub-ledger matches GL control account." : "⚠ Out of balance — investigate unmatched items."}</div>
       `;
@@ -165488,18 +165509,19 @@ async function bootstrapApp(currentUser) {
     }
 
     function renderAgingHTML(data) {
-      const buckets = data?.buckets || data?.aging || {};
-      const rows = Object.keys(buckets).map(k => {
-        const v = num(buckets[k]);
-        return `<tr><td style="padding:8px 10px;font-weight:600">${esc(k.replace(/_/g, " "))}</td><td style="padding:8px 10px;text-align:right;font-variant-numeric:tabular-nums">${v.toFixed(2)}</td></tr>`;
+      const rawBuckets = data?.totals || data?.buckets || data?.aging || {};
+      const bucketKeys = Object.keys(rawBuckets).filter(k => k !== "total");
+      const rows = bucketKeys.map(k => {
+        const v = num(rawBuckets[k]);
+        return `<tr><td style="padding:8px 10px;font-weight:600">${esc(k.replace(/_/g, " "))}</td><td style="padding:8px 10px;text-align:right;font-variant-numeric:tabular-nums">${money(v)}</td></tr>`;
       }).join("");
-      const total = num(data?.total);
+      const total = num(data?.total ?? rawBuckets.total) || bucketKeys.reduce((s, k) => s + num(rawBuckets[k]), 0);
       return `
         <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px">
           <table style="width:100%;border-collapse:collapse;font-size:13px">
             <thead><tr style="background:#f1f5f9"><th style="padding:10px;text-align:left">Bucket</th><th style="padding:10px;text-align:right">Amount</th></tr></thead>
-            <tbody>${rows || '<tr><td colspan="2" style="padding:16px;text-align:center;color:#94a3b8">No outstanding receivables.</td></tr>'}</tbody>
-            <tfoot><tr style="background:#f8fafc;border-top:2px solid #e2e8f0"><td style="padding:10px;font-weight:700">Total outstanding</td><td style="padding:10px;text-align:right;font-weight:700;font-size:15px">${total.toFixed(2)}</td></tr></tfoot>
+            <tbody>${rows || '<tr><td colspan="2" style="padding:16px;text-align:center;color:#94a3b8">No outstanding balances.</td></tr>'}</tbody>
+            <tfoot><tr style="background:#f8fafc;border-top:2px solid #e2e8f0"><td style="padding:10px;font-weight:700">Total outstanding</td><td style="padding:10px;text-align:right;font-weight:700;font-size:15px">${money(total)}</td></tr></tfoot>
           </table>
         </div>
       `;
@@ -165575,19 +165597,21 @@ async function bootstrapApp(currentUser) {
         const cust = esc(inv.customer_name || inv.customer?.name || inv.customerName || inv.party_name || "—");
         // Use total_amount (the canonical DB field) with fallbacks
         const amt = num(inv.total_amount || inv.total || inv.grand_total || inv.amount || inv.outstanding_amount || inv.balance || 0);
-        const invDate = esc((inv.invoice_date || inv.date || inv.issue_date || inv.document_date || "").slice(0, 10) || "—");
-        const dueDateRaw = inv.due_date || inv.dueDate || inv.payment_due_date || "";
-        const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
+        const invDate = esc(fmtListDate(inv.invoice_date || inv.date || inv.issue_date || inv.document_date));
+        const dueDate = esc(fmtListDate(inv.due_date || inv.dueDate || inv.payment_due_date));
         const overdue = isOverdue(inv);
-        // Use payment_status for display if available, otherwise document status
-        const displayStatus = inv.payment_status || inv.paymentStatus || inv.status || "draft";
+        // Preserve terminal/draft document statuses (reversed, void, draft); otherwise show payment_status
+        const rawStatus = String(inv.status || "").toLowerCase();
+        const displayStatus = ["reversed", "void", "voided", "cancelled", "written_off", "draft"].includes(rawStatus)
+          ? rawStatus
+          : (inv.payment_status || inv.paymentStatus || inv.status || "draft");
         const st = statusPill(displayStatus);
         const stLabel = esc(String(displayStatus || "draft").toLowerCase());
         const id = inv.id || inv.invoice_id || inv.uuid || "";
         return `<tr data-inv-id="${esc(id)}">
           <td><span class="ar3-invno">${no}</span>${overdue ? '<div class="ar3-overdue">OVERDUE</div>' : ""}</td>
           <td>${cust}</td>
-          <td class="ar3-num">${money(amt)}</td>
+          <td class="ar3-num">${money(amt, inv.currency)}</td>
           <td>${invDate}</td>
           <td>${dueDate}</td>
           <td><span class="ar3-stpill" data-st="${st}">${stLabel}</span></td>
@@ -165600,7 +165624,7 @@ async function bootstrapApp(currentUser) {
     function ar3ActionMenuHTML(id, inv) {
       const st = String(inv.status || "").toLowerCase();
       const canEdit = ["draft"].includes(st);
-      const canAllocate = ["posted", "approved", "issued", "partial", "open"].includes(st) || num(inv.balance || inv.amount) > 0;
+      const canAllocate = ["posted", "approved", "issued", "partial", "open", "sent"].includes(st) || (num(inv.outstanding_amount ?? inv.balance ?? inv.amount ?? 0) > 0 && !["reversed", "void", "voided", "cancelled", "written_off", "paid", "draft"].includes(st));
       const canReverse = ["posted", "approved", "issued", "paid"].includes(st);
       const canVoid = !["void", "voided", "cancelled"].includes(st);
       return `
@@ -165751,9 +165775,12 @@ async function bootstrapApp(currentUser) {
         const asAt = todayISO();
         const agingRes = await apiFetch(ENDPOINTS.ar.aging(cid, asAt), { method: "GET" });
         const aging = agingRes?.data || agingRes || {};
-        const buckets = aging?.buckets || aging?.aging || {};
-        const outstanding = num(aging?.total) || Object.values(buckets).reduce((s, v) => s + num(v), 0);
-        const overdue = num(buckets["61_90"]) + num(buckets["91_120"]) + num(buckets["121_plus"]) + num(buckets["91_plus"]);
+        const buckets = aging?.totals || aging?.buckets || aging?.aging || {};
+        const outstanding = num(aging?.total ?? buckets.total)
+          || Object.entries(buckets).reduce((s, [k, v]) => s + (k === "total" ? 0 : num(v)), 0);
+        const overdue = Array.isArray(aging?.invoices)
+          ? aging.invoices.reduce((s, i) => s + (num(i.days_overdue) > 0 ? num(i.outstanding) : 0), 0)
+          : (num(buckets["31_60"]) + num(buckets["61_90"]) + num(buckets["91_120"]) + num(buckets["121_plus"]) + num(buckets["91_plus"]));
 
         setText("ar3KpiOutstanding", money(outstanding));
         setText("ar3KpiOverdue", money(overdue));
@@ -166161,11 +166188,12 @@ async function bootstrapApp(currentUser) {
       }
       const filter = (document.getElementById("ap3BillFilter")?.value) || "open";
       const search = (document.getElementById("ap3BillSearch")?.value || "").toLowerCase().trim();
+      const billVendorLabel = (b) => b.vendor_name || b.vendor?.name || b.vendorName || b.party_name || vendorNameById(b.vendor_id) || "—";
       let rows = bills;
       if (search) {
         rows = rows.filter(b =>
           String(b.number || b.bill_number || "").toLowerCase().includes(search) ||
-          String(b.vendor_name || b.vendor?.name || "").toLowerCase().includes(search)
+          String(billVendorLabel(b)).toLowerCase().includes(search)
         );
       }
       if (filter !== "all") {
@@ -166183,12 +166211,11 @@ async function bootstrapApp(currentUser) {
       }
       tbody.innerHTML = rows.map(bill => {
         const no = esc(bill.number || bill.bill_number || bill.bill_no || bill.reference || "—");
-        const vend = esc(bill.vendor_name || bill.vendor?.name || bill.vendorName || bill.party_name || "—");
+        const vend = esc(billVendorLabel(bill));
         // Use total_amount (the canonical DB field) with fallbacks
         const amt = num(bill.total_amount || bill.total || bill.grand_total || bill.amount || bill.outstanding_amount || bill.balance || 0);
-        const billDate = esc((bill.date || bill.bill_date || bill.issue_date || bill.document_date || "").slice(0, 10) || "—");
-        const dueDateRaw = bill.due_date || bill.dueDate || bill.payment_due_date || "";
-        const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
+        const billDate = esc(fmtListDate(bill.date || bill.bill_date || bill.issue_date || bill.document_date));
+        const dueDate = esc(fmtListDate(bill.due_date || bill.dueDate || bill.payment_due_date));
         const overdue = isOverdue(bill);
         const st = statusPill(bill.status);
         const stLabel = esc(String(bill.status || "draft").toLowerCase());
@@ -166196,7 +166223,7 @@ async function bootstrapApp(currentUser) {
         return `<tr data-bill-id="${esc(id)}">
           <td><span class="ap3-invno">${no}</span>${overdue ? '<div class="ap3-overdue">OVERDUE</div>' : ""}</td>
           <td>${vend}</td>
-          <td class="ap3-num">${money(amt)}</td>
+          <td class="ap3-num">${money(amt, bill.currency)}</td>
           <td>${billDate}</td>
           <td>${dueDate}</td>
           <td><span class="ap3-stpill" data-st="${st}">${stLabel}</span></td>
@@ -166209,7 +166236,7 @@ async function bootstrapApp(currentUser) {
     function ap3ActionMenuHTML(id, bill) {
       const st = String(bill.status || "").toLowerCase();
       const canEdit = ["draft"].includes(st);
-      const canAllocate = ["posted", "approved", "partial", "open"].includes(st) || num(bill.balance || bill.amount) > 0;
+      const canAllocate = ["posted", "approved", "partial", "open"].includes(st) || (num(bill.outstanding_amount ?? bill.balance ?? bill.amount ?? 0) > 0 && !["reversed", "void", "voided", "cancelled", "written_off", "paid", "draft"].includes(st));
       const canReverse = ["posted", "approved", "paid"].includes(st);
       const canVoid = !["void", "voided", "cancelled"].includes(st);
       return `
