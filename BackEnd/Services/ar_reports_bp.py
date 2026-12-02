@@ -152,6 +152,60 @@ def reverse_invoice_route(cid: int, invoice_id: int):
         current_app.logger.exception("reverse_invoice failed")
         return jsonify({"ok": False, "error": str(e)}), 400
 
+@ar_reports_bp.route("/api/companies/<int:cid>/invoices/<int:invoice_id>/void", methods=["POST", "OPTIONS"])
+@require_auth
+def void_invoice_route(cid: int, invoice_id: int):
+    if request.method == "OPTIONS":
+        return _corsify(make_response("", 204))
+
+    try:
+        company_id = int(cid)
+
+        payload = request.jwt_payload or {}
+        deny = _deny_if_wrong_company(
+            payload,
+            int(company_id),
+            db_service=db_service,
+        )
+        if deny:
+            return deny
+
+        user_id = payload.get("user_id") or payload.get("sub")
+        user_id = int(user_id) if user_id is not None else None
+
+        body = request.get_json(silent=True) or {}
+        reason = (body.get("reason") or "Manual void").strip()
+
+        data = db_service.void_invoice_after_manual_journal_reversal(
+            company_id,
+            int(invoice_id),
+            voided_by=user_id,
+            reason=reason,
+        )
+
+        try:
+            db_service.audit_log(
+                company_id,
+                actor_user_id=user_id,
+                module="ar",
+                action="void_invoice",
+                severity="warning",
+                entity_type="invoice",
+                entity_id=str(int(invoice_id)),
+                entity_ref=(data.get("number") or f"INV-{invoice_id}"),
+                after_json={"invoice": data},
+                message=f"Voided invoice {data.get('number') or invoice_id}",
+                source="api",
+            )
+        except Exception:
+            current_app.logger.exception("audit_log failed in void_invoice_route")
+
+        return jsonify({"ok": True, "data": data}), 200
+
+    except Exception as e:
+        current_app.logger.exception("void_invoice failed")
+        return jsonify({"ok": False, "error": str(e)}), 400
+
 @ar_reports_bp.route("/api/companies/<int:cid>/period-locks", methods=["GET"])
 @require_auth
 def list_period_locks(cid: int):

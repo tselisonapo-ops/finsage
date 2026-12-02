@@ -115843,7 +115843,25 @@ class DatabaseService:
 
         posted_journal_id = bill.get("posted_journal_id")
         if not posted_journal_id:
-            raise ValueError("Only posted bills can be voided")
+            alloc = self.fetch_one(f"""
+                SELECT COALESCE(SUM(amount), 0)::numeric(18,2) AS paid
+                FROM {schema}.vendor_payment_allocations
+                WHERE company_id = %s AND bill_id = %s
+            """, (company_id, bill_id)) or {}
+            if Decimal(str(alloc.get("paid") or "0")) > Decimal("0.00"):
+                raise ValueError("Cannot void bill with allocated payments")
+
+            updated = self.fetch_one(f"""
+                UPDATE {schema}.bills
+                SET status = 'void',
+                    reversed_at = NOW(),
+                    reversed_by = %s,
+                    reversal_reason = COALESCE(%s, reversal_reason),
+                    updated_at = NOW()
+                WHERE company_id = %s AND id = %s
+                RETURNING id, status, number, posted_journal_id, reversed_journal_id
+            """, (voided_by, reason, company_id, bill_id))
+            return updated
 
         reversal = self.fetch_one(f"""
             SELECT id
@@ -123828,6 +123846,81 @@ class DatabaseService:
             except Exception:
                 conn.rollback()
                 raise
+
+    def void_invoice_after_manual_journal_reversal(
+        self,
+        company_id: int,
+        invoice_id: int,
+        *,
+        voided_by: int | None = None,
+        reason: str | None = None,
+    ) -> dict:
+        schema = self.company_schema(company_id)
+
+        inv = self.fetch_one(f"""
+            SELECT id, status, posted_journal_id, reversed_journal_id, number
+            FROM {schema}.invoices
+            WHERE id = %s
+        """, (invoice_id,))
+
+        if not inv:
+            raise ValueError("Invoice not found")
+
+        if str(inv.get("status") or "").lower() in ("void", "reversed", "written_off"):
+            return inv
+
+        alloc = self.fetch_one(f"""
+            SELECT COALESCE(SUM(amount), 0)::numeric(18,2) AS paid
+            FROM {schema}.receipt_allocations
+            WHERE invoice_id = %s
+        """, (invoice_id,)) or {}
+        if Decimal(str(alloc.get("paid") or "0")) > Decimal("0.00"):
+            raise ValueError("Cannot void invoice with allocated receipts. Unallocate first.")
+
+        posted_journal_id = inv.get("posted_journal_id")
+        if not posted_journal_id:
+            updated = self.fetch_one(f"""
+                UPDATE {schema}.invoices
+                SET status = 'void',
+                    reversed_at = NOW(),
+                    reversed_by = %s,
+                    reversal_reason = COALESCE(%s, reversal_reason),
+                    updated_at = NOW()
+                WHERE id = %s
+                RETURNING id, status, number, posted_journal_id, reversed_journal_id
+            """, (voided_by, reason, invoice_id))
+            return updated
+
+        reversal = self.fetch_one(f"""
+            SELECT id
+            FROM {schema}.journal
+            WHERE company_id = %s
+              AND is_reversal = TRUE
+              AND reversal_of_journal_id = %s
+            ORDER BY id DESC
+            LIMIT 1
+        """, (company_id, posted_journal_id))
+
+        if not reversal:
+            raise ValueError("Cannot void this invoice because its posted journal has not been reversed yet. Use Reverse Invoice instead.")
+
+        updated = self.fetch_one(f"""
+            UPDATE {schema}.invoices
+            SET status = 'void',
+                reversed_journal_id = COALESCE(reversed_journal_id, %s),
+                reversed_at = NOW(),
+                reversed_by = %s,
+                reversal_reason = COALESCE(%s, reversal_reason),
+                updated_at = NOW()
+            WHERE id = %s
+            RETURNING id, status, number, posted_journal_id, reversed_journal_id
+        """, (
+            reversal["id"],
+            voided_by,
+            reason,
+            invoice_id,
+        ))
+        return updated
 
     def is_date_locked(
         self,

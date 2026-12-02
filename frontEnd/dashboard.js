@@ -4672,6 +4672,9 @@ const ENDPOINTS = {
     reverseInvoice: (companyId, invoiceId) =>
       `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/reverse`,
 
+    voidInvoice: (companyId, invoiceId) =>
+      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/void`,
+
     writeoffInvoice: (companyId, invoiceId) =>
       `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/invoices/${encodeURIComponent(invoiceId)}/writeoff`,
 
@@ -60531,9 +60534,11 @@ async function saveEditModal() {
 
   function companyCurrency() {
     return (
+      String(window.CURRENT_COMPANY?.currency || "").trim().toUpperCase() ||
+      String(window.COMPANY_PROFILE?.currency || "").trim().toUpperCase() ||
+      String(window.CURRENT_COMPANY?.functional_currency || "").trim().toUpperCase() ||
+      String(window.CURRENT_CURRENCY || "").trim().toUpperCase() ||
       window.resolveCurrency?.() ||
-      window.CURRENT_COMPANY?.currency ||
-      window.CURRENT_COMPANY?.functional_currency ||
       "USD"
     );
   }
@@ -114801,7 +114806,13 @@ function normalizeInvoiceFromApi(raw) {
     due_date:     toIsoDateOnly(inv.due_date ?? inv.dueDate),
 
     terms: inv.terms ?? "Due on receipt",
-    currency: inv.currency ?? "USD",
+    currency:
+      inv.currency ||
+      (typeof window.companyCurrency === "function" ? window.companyCurrency() : "") ||
+      window.CURRENT_COMPANY?.currency ||
+      window.COMPANY_PROFILE?.currency ||
+      window.CURRENT_CURRENCY ||
+      "USD",
 
     vat_enabled,
     default_vat_code: upper(inv.default_vat_code ?? inv.defaultVatCode, "STANDARD"),
@@ -165225,14 +165236,14 @@ async function bootstrapApp(currentUser) {
         .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
         .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
     }
-    function money(v, docCurrency) {
+    function money(v) {
       const n = Number(v || 0);
-      const docCur = String(docCurrency || "").trim().toUpperCase();
-      const validDocCur = /^[A-Z]{3}$/.test(docCur) ? docCur : "";
-      // Use valid 3-letter doc currency, else companyCurrency() -> CURRENT_CURRENCY -> USD
-      const cur = validDocCur
-        || (typeof window.companyCurrency === "function" ? window.companyCurrency() : "")
-        || window.CURRENT_CURRENCY || "USD";
+      const cur =
+        (typeof window.companyCurrency === "function" ? window.companyCurrency() : "") ||
+        String(window.CURRENT_COMPANY?.currency || "").trim().toUpperCase() ||
+        String(window.COMPANY_PROFILE?.currency || "").trim().toUpperCase() ||
+        String(window.CURRENT_CURRENCY || "").trim().toUpperCase() ||
+        "USD";
       try {
         return new Intl.NumberFormat(undefined, {
           style: "currency",
@@ -165611,7 +165622,7 @@ async function bootstrapApp(currentUser) {
         return `<tr data-inv-id="${esc(id)}">
           <td><span class="ar3-invno">${no}</span>${overdue ? '<div class="ar3-overdue">OVERDUE</div>' : ""}</td>
           <td>${cust}</td>
-          <td class="ar3-num">${money(amt, inv.currency)}</td>
+          <td class="ar3-num">${money(amt)}</td>
           <td>${invDate}</td>
           <td>${dueDate}</td>
           <td><span class="ar3-stpill" data-st="${st}">${stLabel}</span></td>
@@ -165626,7 +165637,7 @@ async function bootstrapApp(currentUser) {
       const canEdit = ["draft"].includes(st);
       const canAllocate = ["posted", "approved", "issued", "partial", "open", "sent"].includes(st) || (num(inv.outstanding_amount ?? inv.balance ?? inv.amount ?? 0) > 0 && !["reversed", "void", "voided", "cancelled", "written_off", "paid", "draft"].includes(st));
       const canReverse = ["posted", "approved", "issued", "paid"].includes(st);
-      const canVoid = !["void", "voided", "cancelled"].includes(st);
+      const canVoid = !["void", "voided", "cancelled", "reversed", "written_off"].includes(st);
       return `
         <div class="ar3-actwrap" style="position:relative;display:inline-block">
           <button type="button" class="ar3-actbtn" data-ar3-act-toggle="${esc(id)}">
@@ -165646,34 +165657,31 @@ async function bootstrapApp(currentUser) {
     }
 
     function bindAR3ActionMenus() {
-      // Toggle menus
-      document.querySelectorAll("[data-ar3-act-toggle]").forEach(btn => {
-        if (btn.dataset.ar3bound === "1") return;
-        btn.dataset.ar3bound = "1";
-        btn.addEventListener("click", (e) => {
+      const tbody = document.getElementById("ar3InvoiceListBody");
+      if (!tbody || tbody.dataset.ar3delegated === "1") return;
+      tbody.dataset.ar3delegated = "1";
+      tbody.addEventListener("click", async (e) => {
+        const toggleBtn = e.target.closest?.("[data-ar3-act-toggle]");
+        if (toggleBtn && tbody.contains(toggleBtn)) {
           e.stopPropagation();
-          const id = btn.dataset.ar3ActToggle;
-          const menu = document.querySelector(`[data-ar3-menu="${id}"]`);
+          const id = toggleBtn.dataset.ar3ActToggle;
+          const menu = tbody.querySelector(`[data-ar3-menu="${id}"]`);
           if (!menu) return;
-          // Close all other menus
           document.querySelectorAll(".ar3-actmenu.ar3-open").forEach(m => {
             if (m !== menu) m.classList.remove("ar3-open");
           });
           menu.classList.toggle("ar3-open");
-        });
-      });
-      // Action handlers
-      document.querySelectorAll("[data-ar3-act]").forEach(btn => {
-        if (btn.dataset.ar3actbound === "1") return;
-        btn.dataset.ar3actbound = "1";
-        btn.addEventListener("click", async (e) => {
+          return;
+        }
+        const actBtn = e.target.closest?.("[data-ar3-act]");
+        if (actBtn && tbody.contains(actBtn)) {
           e.stopPropagation();
-          const act = btn.dataset.ar3Act;
-          const invId = btn.dataset.invId;
-          // Close menu
+          if (actBtn.disabled) return;
+          const act = actBtn.dataset.ar3Act;
+          const invId = actBtn.dataset.invId;
           document.querySelectorAll(".ar3-actmenu.ar3-open").forEach(m => m.classList.remove("ar3-open"));
           await handleAR3Action(act, invId);
-        });
+        }
       });
     }
 
@@ -165688,8 +165696,8 @@ async function bootstrapApp(currentUser) {
       if (act === "view") {
         // Open the invoice viewer modal — openInvoiceViewer is a global function
         try {
-          if (typeof openInvoiceViewer === "function") openInvoiceViewer(invId);
-          else if (typeof window.openInvoiceViewer === "function") window.openInvoiceViewer(invId);
+          if (typeof openInvoiceViewer === "function") await openInvoiceViewer(invId);
+          else if (typeof window.openInvoiceViewer === "function") await window.openInvoiceViewer(invId);
           else { console.warn("[AR3] openInvoiceViewer not found"); alert("Invoice viewer not available."); }
         } catch (e) { console.warn("[AR3] view failed:", e); }
         return;
@@ -165711,32 +165719,41 @@ async function bootstrapApp(currentUser) {
         return;
       }
       if (act === "allocate") {
-        // Open the invoice viewer with payment panel visible
+        // Open the invoice viewer modal and trigger its Allocate payment panel
         try {
-          if (typeof openInvoiceViewer === "function") openInvoiceViewer(invId, { preserveOpen: true });
-          else if (typeof window.openInvoiceViewer === "function") window.openInvoiceViewer(invId, { preserveOpen: true });
-          else if (confirm("Allocate a customer payment against this invoice?")) {
-            const amount = prompt("Enter payment amount:");
-            if (amount && !isNaN(amount)) {
-              try {
-                await apiFetch(ENDPOINTS.invoiceAllocatePayment(cid, invId), {
-                  method: "POST",
-                  body: JSON.stringify({ amount: Number(amount) }),
-                });
-                alert("Payment allocated.");
-                window.renderAR3InvoiceList?.();
-              } catch (err) { alert("Allocation failed: " + (err.message || "")); }
+          const viewerFn = typeof openInvoiceViewer === "function"
+            ? openInvoiceViewer
+            : window.openInvoiceViewer;
+          if (typeof viewerFn === "function") {
+            await viewerFn(invId);
+            const btn = document.getElementById("invViewAllocatePayment");
+            if (btn && !btn.disabled) {
+              btn.click();
+            } else {
+              const panel = document.getElementById("invViewPayPanel");
+              if (panel) panel.classList.remove("hidden");
             }
+          } else {
+            alert("Invoice viewer not available.");
           }
         } catch (e) {
           console.warn("[AR3] allocate failed:", e);
+          alert("Failed to open payment allocation: " + (e.message || ""));
         }
         return;
       }
       if (act === "reverse") {
+        const reason = prompt("Reason for reversing this invoice (optional):", "Invoice reversed");
+        if (reason === null) return;
         if (!confirm("Reverse this invoice? This will create a reversing journal entry.")) return;
         try {
-          await apiFetch(ENDPOINTS.ar.reverseInvoice(cid, invId), { method: "POST" });
+          const url = window.ENDPOINTS?.ar?.reverseInvoice
+            ? window.ENDPOINTS.ar.reverseInvoice(cid, invId)
+            : `/api/companies/${encodeURIComponent(cid)}/invoices/${encodeURIComponent(invId)}/reverse`;
+          await apiFetch(url, {
+            method: "POST",
+            body: JSON.stringify({ reason: reason.trim(), date: todayISO() }),
+          });
           alert("Invoice reversed.");
           window.renderAR3InvoiceList?.();
           window.renderAR3Kpis?.();
@@ -165744,12 +165761,16 @@ async function bootstrapApp(currentUser) {
         return;
       }
       if (act === "void") {
-        const reason = prompt("Reason for voiding this invoice:") || "Manual void";
+        const reason = prompt("Reason for voiding this invoice:", "Manual void");
+        if (reason === null) return;
         if (!confirm("Void this invoice? This cannot be undone.")) return;
         try {
-          await apiFetch(ENDPOINTS.ar.writeoffInvoice(cid, invId), {
+          const url = window.ENDPOINTS?.ar?.voidInvoice
+            ? window.ENDPOINTS.ar.voidInvoice(cid, invId)
+            : `/api/companies/${encodeURIComponent(cid)}/invoices/${encodeURIComponent(invId)}/void`;
+          await apiFetch(url, {
             method: "POST",
-            body: JSON.stringify({ reason }),
+            body: JSON.stringify({ reason: reason.trim() || "Manual void" }),
           });
           alert("Invoice voided.");
           window.renderAR3InvoiceList?.();
@@ -166223,7 +166244,7 @@ async function bootstrapApp(currentUser) {
         return `<tr data-bill-id="${esc(id)}">
           <td><span class="ap3-invno">${no}</span>${overdue ? '<div class="ap3-overdue">OVERDUE</div>' : ""}</td>
           <td>${vend}</td>
-          <td class="ap3-num">${money(amt, bill.currency)}</td>
+          <td class="ap3-num">${money(amt)}</td>
           <td>${billDate}</td>
           <td>${dueDate}</td>
           <td><span class="ap3-stpill" data-st="${st}">${stLabel}</span></td>
@@ -166238,7 +166259,7 @@ async function bootstrapApp(currentUser) {
       const canEdit = ["draft"].includes(st);
       const canAllocate = ["posted", "approved", "partial", "open"].includes(st) || (num(bill.outstanding_amount ?? bill.balance ?? bill.amount ?? 0) > 0 && !["reversed", "void", "voided", "cancelled", "written_off", "paid", "draft"].includes(st));
       const canReverse = ["posted", "approved", "paid"].includes(st);
-      const canVoid = !["void", "voided", "cancelled"].includes(st);
+      const canVoid = !["void", "voided", "cancelled", "reversed", "written_off"].includes(st);
       return `
         <div class="ap3-actwrap" style="position:relative;display:inline-block">
           <button type="button" class="ap3-actbtn" data-ap3-act-toggle="${esc(id)}">
@@ -166258,30 +166279,31 @@ async function bootstrapApp(currentUser) {
     }
 
     function bindAP3ActionMenus() {
-      document.querySelectorAll("[data-ap3-act-toggle]").forEach(btn => {
-        if (btn.dataset.ap3bound === "1") return;
-        btn.dataset.ap3bound = "1";
-        btn.addEventListener("click", (e) => {
+      const tbody = document.getElementById("ap3BillListBody");
+      if (!tbody || tbody.dataset.ap3delegated === "1") return;
+      tbody.dataset.ap3delegated = "1";
+      tbody.addEventListener("click", async (e) => {
+        const toggleBtn = e.target.closest?.("[data-ap3-act-toggle]");
+        if (toggleBtn && tbody.contains(toggleBtn)) {
           e.stopPropagation();
-          const id = btn.dataset.ap3ActToggle;
-          const menu = document.querySelector(`[data-ap3-menu="${id}"]`);
+          const id = toggleBtn.dataset.ap3ActToggle;
+          const menu = tbody.querySelector(`[data-ap3-menu="${id}"]`);
           if (!menu) return;
           document.querySelectorAll(".ap3-actmenu.ap3-open").forEach(m => {
             if (m !== menu) m.classList.remove("ap3-open");
           });
           menu.classList.toggle("ap3-open");
-        });
-      });
-      document.querySelectorAll("[data-ap3-act]").forEach(btn => {
-        if (btn.dataset.ap3actbound === "1") return;
-        btn.dataset.ap3actbound = "1";
-        btn.addEventListener("click", async (e) => {
+          return;
+        }
+        const actBtn = e.target.closest?.("[data-ap3-act]");
+        if (actBtn && tbody.contains(actBtn)) {
           e.stopPropagation();
-          const act = btn.dataset.ap3Act;
-          const billId = btn.dataset.billId;
+          if (actBtn.disabled) return;
+          const act = actBtn.dataset.ap3Act;
+          const billId = actBtn.dataset.billId;
           document.querySelectorAll(".ap3-actmenu.ap3-open").forEach(m => m.classList.remove("ap3-open"));
           await handleAP3Action(act, billId);
-        });
+        }
       });
     }
 
@@ -166294,8 +166316,8 @@ async function bootstrapApp(currentUser) {
       if (!cid || !billId) return;
       if (act === "view") {
         try {
-          if (typeof openBillViewer === "function") openBillViewer(billId);
-          else if (typeof window.openBillViewer === "function") window.openBillViewer(billId);
+          if (typeof openBillViewer === "function") await openBillViewer(billId);
+          else if (typeof window.openBillViewer === "function") await window.openBillViewer(billId);
           else { console.warn("[AP3] openBillViewer not found"); alert("Bill viewer not available."); }
         } catch (e) { console.warn("[AP3] view failed:", e); }
         return;
@@ -166315,45 +166337,63 @@ async function bootstrapApp(currentUser) {
       }
       if (act === "allocate") {
         try {
-          if (typeof openBillViewer === "function") openBillViewer(billId, { preserveOpen: true });
-          else if (typeof window.openBillViewer === "function") window.openBillViewer(billId, { preserveOpen: true });
-          else if (confirm("Allocate a vendor payment against this bill?")) {
-            const amount = prompt("Enter payment amount:");
-            if (amount && !isNaN(amount)) {
-              try {
-                await apiFetch(ENDPOINTS.ap.billAllocatePayment(cid, billId), {
-                  method: "POST",
-                  body: JSON.stringify({ amount: Number(amount) }),
-                });
-                alert("Payment allocated.");
-                window.renderAP3BillList?.();
-              } catch (err) { alert("Allocation failed: " + (err.message || "")); }
+          const viewerFn = typeof openBillViewer === "function"
+            ? openBillViewer
+            : window.openBillViewer;
+          if (typeof viewerFn === "function") {
+            await viewerFn(billId);
+            // Let bindBillViewerModal's MutationObserver settle before opening the pay panel
+            await new Promise(r => setTimeout(r, 60));
+            const modal = document.getElementById("billViewerModal");
+            const btn = modal?.querySelector("#billViewAllocatePayment");
+            if (btn && !btn.disabled) {
+              btn.click();
+            } else {
+              const panel = modal?.querySelector("#billViewPayPanel");
+              if (panel) panel.classList.remove("hidden");
             }
+          } else {
+            alert("Bill viewer not available.");
           }
         } catch (e) {
           console.warn("[AP3] allocate failed:", e);
+          alert("Failed to open payment allocation: " + (e.message || ""));
         }
         return;
       }
       if (act === "reverse") {
+        const reason = prompt("Reason for reversing this bill (optional):", "Bill reversed");
+        if (reason === null) return;
         if (!confirm("Reverse this bill? This will create a reversing journal entry.")) return;
         try {
-          await apiFetch(ENDPOINTS.ap.reverseBill(cid, billId), { method: "POST" });
+          const url = window.ENDPOINTS?.ap?.reverseBill
+            ? window.ENDPOINTS.ap.reverseBill(cid, billId)
+            : `/api/companies/${encodeURIComponent(cid)}/ap/bills/${encodeURIComponent(billId)}/reverse`;
+          await apiFetch(url, {
+            method: "POST",
+            body: JSON.stringify({ reason: reason.trim(), date: todayISO() }),
+          });
           alert("Bill reversed.");
           window.renderAP3BillList?.();
+          window.ap2RefreshKpis?.();
         } catch (e) { alert("Reverse failed: " + (e.message || "")); }
         return;
       }
       if (act === "void") {
-        const reason = prompt("Reason for voiding this bill:") || "Manual void";
+        const reason = prompt("Reason for voiding this bill:", "Manual void");
+        if (reason === null) return;
         if (!confirm("Void this bill? This cannot be undone.")) return;
         try {
-          await apiFetch(ENDPOINTS.ap.voidBill(cid, billId), {
+          const url = window.ENDPOINTS?.ap?.voidBill
+            ? window.ENDPOINTS.ap.voidBill(cid, billId)
+            : `/api/companies/${encodeURIComponent(cid)}/ap/bills/${encodeURIComponent(billId)}/void`;
+          await apiFetch(url, {
             method: "POST",
-            body: JSON.stringify({ reason }),
+            body: JSON.stringify({ reason: reason.trim() || "Manual void" }),
           });
           alert("Bill voided.");
           window.renderAP3BillList?.();
+          window.ap2RefreshKpis?.();
         } catch (e) { alert("Void failed: " + (e.message || "")); }
         return;
       }

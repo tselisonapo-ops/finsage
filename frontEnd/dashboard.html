@@ -23826,8 +23826,10 @@ body{
 
             </div>
 
+          </div><!-- /arGrid -->
+
             <!-- =========================================================
-                MODALS (keep inside #screen-ar)
+                MODALS (outside #arGrid so they work in list view too)
                 ========================================================= -->
 
             <!-- Invoice viewer modal (unchanged) -->
@@ -23976,8 +23978,6 @@ body{
               </div>
               <div id="custQuoteList" class="space-y-2"></div>
             </aside>
-
-          </div><!-- /arGrid -->
         </section><!-- /screen-ar -->
 
         <section id="screen-revenue" class="screen hidden h-full">
@@ -26287,7 +26287,11 @@ body{
                 <div id="apActivity" class="mt-2 text-sm space-y-2"></div>
               </div>
 
-              <!-- AP Bill viewer modal -->
+            </div><!-- /apWidgetsWrap -->
+
+          </div><!-- /apGrid -->
+
+              <!-- AP Bill viewer modal (outside #apGrid so it works in list view too) -->
               <div id="billViewerModal"
                 data-bill-id=""
                 class="hidden fixed inset-0 z-[100] bg-black/40 items-center justify-center">
@@ -26513,7 +26517,6 @@ body{
                   </div>
                 </div>
               </div>
-          </div><!-- /apGrid -->
         <script id="ap2-micro">
 /*ap2-micro-start*/
 /* ═══════════ AP v2 micro (demo visual layer — no app code touched) ═══════════
@@ -41594,7 +41597,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261201a", { module: true });
 
-    loadScript("/dashboard.js?v=20261202a");
+    loadScript("/dashboard.js?v=20261202b");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================

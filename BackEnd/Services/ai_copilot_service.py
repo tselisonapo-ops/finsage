@@ -193,10 +193,6 @@ def _create_interaction_with_fallback(
         request_kwargs = dict(kwargs)
         request_kwargs["model"] = model
 
-        # Let this manager control failover instead of waiting through
-        # the SDK's long automatic retry sequence.
-        request_kwargs["retries"] = None
-
         try:
             interaction = client.interactions.create(**request_kwargs)
 
@@ -913,9 +909,8 @@ def stream_copilot_chat(
                 "system_instruction": _COPILOT_SYSTEM_PROMPT,
                 "tools": COPILOT_TOOLS,
                 "stream": True,
-                "retries": None,
             }
-
+            
             if prev_id:
                 kwargs["previous_interaction_id"] = prev_id
 
