@@ -86,7 +86,7 @@ def _create_client():
     api_key = get_gemini_api_key()
     if not api_key:
         raise RuntimeError(
-            "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in BackEnd/Services/.env to enable FinSage AI Copilot."
+            "GEMINI_API_KEY is not configured in the backend service environment."
         )
     try:
         from google import genai

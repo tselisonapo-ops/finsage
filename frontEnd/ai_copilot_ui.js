@@ -373,7 +373,7 @@
       '    <span class="fsc-screen-pill" id="fscScreenPill">Screen: dashboard</span>',
       "  </div>",
       '  <div class="fsc-setup-warn" id="fscSetupWarn" style="display:none;">',
-      '    <strong>Gemini API key not configured.</strong> Add <code>GEMINI_API_KEY=...</code> to <code>BackEnd/Services/.env</code> and restart the backend server to enable live AI analysis.',
+      '    <strong>Gemini API key not configured.</strong> Add <code>GEMINI_API_KEY=...</code> to the backend root <code>.env</code> file and restart the FinSage backend service.',
       "  </div>",
       '  <div class="fsc-messages" id="fscMessages"></div>',
       '  <div class="fsc-compose">',
