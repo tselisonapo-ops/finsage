@@ -82152,28 +82152,24 @@ class DatabaseService:
             # Operating leases retain the underlying asset.
             # ---------------------------------------------------------
 
+
             if classification == "finance":
-                # -------------------------------------------------
-                # Re-base the schedule so its opening net investment
-                # is the single source of truth owned by
-                # _sync_lessor_finance_net_investment_schedule.
+                # ---------------------------------------------------------
+                # FINANCE LESSOR — DAY 1 RECOGNITION
                 #
-                # That function sets:
-                #   - ordinary finance lessor:  FV + net IDC
-                #   - manufacturer/dealer:      FV only
+                # The accounting schedule is the single source of truth
+                # for net investment and its current/non-current split.
                 #
-                # We then read schedule[0].opening_net_investment
-                # verbatim — no further adjustment here. This makes
-                # _sync_lessor_finance_net_investment_schedule the
-                # SOLE owner of the net-investment figure; the
-                # previous "subtract unrecognised IDC" logic in this
-                # function fought with the sync and is removed.
-                # -------------------------------------------------
-                self._sync_lessor_finance_net_investment_schedule(
-                    cur=cur,
-                    company_id=company_id,
-                    lessor_lease_id=lessor_lease_id,
-                )
+                # Ordinary finance lessor:
+                #   Schedule opening = fair value + recognised net IDC
+                #
+                # Manufacturer/dealer lessor:
+                #   Schedule opening = fair value
+                #
+                # This builder must NOT synchronise or modify the schedule.
+                # Schedule synchronisation belongs in the schedule/IDC
+                # posting workflows, not in Day 1 journal construction.
+                # ---------------------------------------------------------
 
                 schedule = self.list_lessor_accounting_schedule(
                     company_id,
@@ -82188,17 +82184,11 @@ class DatabaseService:
 
                 first = schedule[0]
 
-                # Day 1 journal recognition excludes capitalised IDC.
-                # The net IDC remains stored on the lease master and is
-                # included in the subsequent net-investment schedule.
-
                 fair_value = round(float(
                     lease.get("fair_value")
                     or lease.get("fair_value_of_underlying_asset")
                     or 0
                 ), 2)
-
-                net_investment = fair_value
 
                 initial_direct_costs = round(float(
                     lease.get("initial_direct_costs") or 0
@@ -82214,6 +82204,11 @@ class DatabaseService:
                     or lease.get("manufacturer_dealer")
                 )
 
+                if fair_value <= 0:
+                    raise ValueError(
+                        "Fair value must be greater than zero"
+                    )
+
                 if initial_direct_costs_recognised < 0:
                     raise ValueError(
                         "Recognised initial direct costs cannot be negative"
@@ -82225,19 +82220,10 @@ class DatabaseService:
                         "the original initial direct costs"
                     )
 
-                # net_investment is taken verbatim from the schedule
-                # opening (now the single source of truth). The
-                # previous manufacturer_dealer / unrecognised_direct_costs
-                # branches that recomputed it here have been removed.
-
-                if net_investment <= 0:
-                    raise ValueError(
-                        "Fair value must be greater than zero"
-                    )
-
-                # Day 1 journal portions exclude capitalised IDC.
-                # Allocate the fair-value-based recognition using the
-                # schedule's existing current/non-current proportions.
+                # ---------------------------------------------------------
+                # Use the schedule's exact opening net investment.
+                # Do not independently add or subtract IDC here.
+                # ---------------------------------------------------------
 
                 schedule_opening = round(float(
                     first.get("opening_net_investment") or 0
@@ -82252,12 +82238,17 @@ class DatabaseService:
                         "Schedule opening net investment must be positive"
                     )
 
-                current_ratio = schedule_current / schedule_opening
+                if schedule_current < 0 or schedule_current > schedule_opening:
+                    raise ValueError(
+                        "Schedule current portion is invalid: "
+                        f"current={schedule_current:.2f}; "
+                        f"opening={schedule_opening:.2f}"
+                    )
 
-                current_portion = round(
-                    net_investment * current_ratio,
-                    2,
-                )
+                # The Day 1 journal must recognise exactly the schedule opening.
+                net_investment = schedule_opening
+
+                current_portion = schedule_current
 
                 noncurrent_portion = round(
                     net_investment - current_portion,
@@ -82316,27 +82307,15 @@ class DatabaseService:
                         "underlying_asset_account_code is required"
                     )
 
-                # -----------------------------------------------------
-                # IFRS 16 §81B — Lessor initial direct costs (IDC)
+                # ---------------------------------------------------------
+                # IFRS 16 — Finance lease commencement
                 #
-                # For an ordinary finance lessor, IDC is capitalised
-                # into the net investment (net_investment = FV + IDC).
-                # It must NOT inflate the disposal gain/loss.
+                # IDC affects the net investment where applicable, but
+                # does not inflate the disposal gain/loss.
                 #
-                # For a manufacturer/dealer lessor, the engine already
-                # excludes IDC from net_investment (net_investment = FV),
-                # so net_investment is safe to use directly.
-                #
-                # Genuine gain/loss = fair_value − carrying_amount.
-                # -----------------------------------------------------
-                fair_value = round(
-                    float(
-                        lease.get("fair_value")
-                        or lease.get("fair_value_of_underlying_asset")
-                        or 0
-                    ),
-                    2,
-                )
+                # Gain/loss is based on:
+                #   Fair value - underlying asset carrying amount
+                # ---------------------------------------------------------
 
                 gain_loss = round(
                     fair_value - carrying_amount,
@@ -82346,12 +82325,13 @@ class DatabaseService:
                 print("\nLESSOR FINANCE RECONCILIATION")
                 print("Classification:", classification)
                 print("Manufacturer/dealer:", manufacturer_dealer)
-                print("Net investment (from schedule opening):", net_investment)
+                print("Schedule opening net investment:", schedule_opening)
+                print("Journal net investment:", net_investment)
+                print("Fair value:", fair_value)
                 print("Initial direct costs:", initial_direct_costs)
                 print("Recognised direct costs:", initial_direct_costs_recognised)
                 print("Current portion:", current_portion)
                 print("Non-current portion:", noncurrent_portion)
-                print("Fair value:", fair_value)
                 print("Carrying amount:", carrying_amount)
                 print("Gain/loss:", gain_loss)
                 print(
