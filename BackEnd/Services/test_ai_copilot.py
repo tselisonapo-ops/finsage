@@ -279,8 +279,8 @@ class TestAICopilotRoutes(unittest.TestCase):
         )
 
     def test_status_and_cross_company_guard(self):
-        p1, p2, p3, p4 = self._with_mock_auth(10)
-        with p1, p2, p3, p4, patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
+        p1, p2, p3, p4, p5 = self._with_mock_auth(10)
+        with p1, p2, p3, p4, p5, patch.dict(os.environ, {"GEMINI_API_KEY": ""}, clear=False):
             r_ok = self.client.get(
                 "/api/companies/10/ai-copilot/status",
                 headers={"Authorization": "Bearer dummy"},
@@ -295,8 +295,8 @@ class TestAICopilotRoutes(unittest.TestCase):
             self.assertEqual(r_forbidden.status_code, 403)
 
     def test_chat_validation_and_503_when_unconfigured(self):
-        p1, p2, p3, p4 = self._with_mock_auth(10)
-        with p1, p2, p3, p4, patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
+        p1, p2, p3, p4, p5 = self._with_mock_auth(10)
+        with p1, p2, p3, p4, p5, patch.dict(os.environ, {"GEMINI_API_KEY": "", "GOOGLE_API_KEY": ""}, clear=False):
             r_empty = self.client.post(
                 "/api/companies/10/ai-copilot/chat",
                 headers={"Authorization": "Bearer dummy"},
@@ -313,7 +313,7 @@ class TestAICopilotRoutes(unittest.TestCase):
             self.assertEqual(r_unconf.get_json()["code"], "GEMINI_NOT_CONFIGURED")
 
     def test_stream_and_brief_routes(self):
-        p1, p2, p3, p4 = self._with_mock_auth(10)
+        p1, p2, p3, p4, p5 = self._with_mock_auth(10)
         fake_stream = iter([
             {"type": "meta", "interaction_id": "int_r1", "model": "gemini-4-hydrogen"},
             {"type": "delta", "text": "Hello "},
@@ -335,7 +335,7 @@ class TestAICopilotRoutes(unittest.TestCase):
             },
             "usage": None,
         }
-        with p1, p2, p3, p4, patch.object(
+        with p1, p2, p3, p4, p5, patch.object(
             routes_mod, "stream_copilot_chat", return_value=fake_stream
         ), patch.object(
             routes_mod, "generate_executive_brief", return_value=fake_brief
