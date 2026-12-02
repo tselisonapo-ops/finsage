@@ -13608,6 +13608,15 @@ label:has(#projectTeamUserSearch) {
 }
 #screen-ap .ap3-lv-newbtn:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,200,200,.4)}
 
+#screen-ap .ap3-lv-toolbtn{
+  display:inline-flex;align-items:center;gap:6px;
+  height:38px;padding:0 12px;border-radius:9px;
+  border:1px solid #cbd5e1;background:#fff;color:#334155;
+  font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+#screen-ap .ap3-lv-toolbtn:hover{border-color:#00a8a8;color:#0f172a;background:#f6fdfd}
+
 #screen-ap .ap3-lv-tablewrap{overflow-x:auto;max-height:calc(100vh - 380px);overflow-y:auto}
 #screen-ap .ap3-lv-table{width:100%;border-collapse:collapse;font-size:13px}
 #screen-ap .ap3-lv-table thead th{
@@ -13793,6 +13802,15 @@ label:has(#projectTeamUserSearch) {
   transition:transform .15s,box-shadow .15s;
 }
 #screen-ar .ar3-lv-newbtn:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,200,200,.4)}
+
+#screen-ar .ar3-lv-toolbtn{
+  display:inline-flex;align-items:center;gap:6px;
+  height:38px;padding:0 12px;border-radius:9px;
+  border:1px solid #cbd5e1;background:#fff;color:#334155;
+  font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+#screen-ar .ar3-lv-toolbtn:hover{border-color:#00a8a8;color:#0f172a;background:#f6fdfd}
 
 #screen-ar .ar3-lv-tablewrap{overflow-x:auto;max-height:calc(100vh - 380px);overflow-y:auto}
 #screen-ar .ar3-lv-table{width:100%;border-collapse:collapse;font-size:13px}
@@ -23354,6 +23372,14 @@ body{
                   <option value="posted">Posted</option>
                   <option value="paid">Paid</option>
                 </select>
+                <button type="button" id="ar3BtnCustomers" class="ar3-lv-toolbtn" title="Open customer picker">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+                  Customers
+                </button>
+                <button type="button" id="ar3BtnDrafts" class="ar3-lv-toolbtn" title="Open draft invoices">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                  Drafts
+                </button>
               </div>
               <button type="button" id="ar3NewInvoiceBtn" class="ar3-lv-newbtn">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -23388,54 +23414,54 @@ body{
           <input type="hidden" id="quoteId" value="">
 
           <!-- =========================================================
+              FLOATING PANES (outside arGrid so they work in list view too)
+              ========================================================= -->
+          <div id="arOverlay" class="hidden fixed inset-0 z-[80] bg-black/20"></div>
+
+          <aside id="arCustomerPane"
+            class="hidden fixed z-[90] top-24 left-4 w-[320px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold">Customers</h3>
+              <button id="btnCloseCustomers" type="button" class="btn">Close</button>
+            </div>
+            <div id="arCustomerList" class="space-y-1"></div>
+          </aside>
+
+          <aside id="arDraftPane"
+            class="hidden fixed z-[90] top-24 right-4 w-[360px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold">Draft invoices</h3>
+              <button id="btnCloseDrafts" type="button" class="btn">Close</button>
+            </div>
+            <div id="draftInvoiceList" class="space-y-2 text-sm"></div>
+          </aside>
+
+          <!-- ✅ Customer invoices pane -->
+          <aside id="arCustomerInvoicesPane"
+            class="hidden fixed z-[90] top-24 left-[360px] w-[360px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
+            <div class="flex items-center justify-between mb-2">
+              <div class="text-sm font-semibold">Customer invoices</div>
+              <button id="btnCloseCustInvoices" type="button" class="btn">Close</button>
+            </div>
+
+            <div class="ar2-filterrow">
+              <select id="custInvFilter" class="text-xs border rounded px-2 py-1">
+                <option value="open">Open</option>
+                <option value="all">All</option>
+                <option value="closed">Closed</option>
+              </select>
+
+              <input id="custInvSearch" placeholder="Search invoice #..."
+                class="text-xs border rounded px-2 py-1 flex-1"/>
+            </div>
+
+            <div id="custInvoiceList" class="space-y-2 max-h-[calc(70vh-100px)] overflow-y-auto pr-2"></div>
+          </aside>
+
+          <!-- =========================================================
               MAIN AR GRID (invoice form + quotes — hidden behind "New Invoice")
               ========================================================= -->
           <div id="arGrid" class="grid grid-cols-1 gap-4 ar3-formgrid ar3-force-hide" style="display:none">
-
-            <!-- =========================
-                INVOICE OVERLAY + PANES
-                ========================= -->
-            <div id="arOverlay" class="hidden fixed inset-0 z-[80] bg-black/20"></div>
-
-            <aside id="arCustomerPane"
-              class="hidden fixed z-[90] top-24 left-4 w-[320px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
-              <div class="flex items-center justify-between mb-2">
-                <h3 class="text-sm font-semibold">Customers</h3>
-                <button id="btnCloseCustomers" type="button" class="btn">Close</button>
-              </div>
-              <div id="arCustomerList" class="space-y-1"></div>
-            </aside>
-
-            <aside id="arDraftPane"
-              class="hidden fixed z-[90] top-24 right-4 w-[360px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
-              <div class="flex items-center justify-between mb-2">
-                <h3 class="text-sm font-semibold">Draft invoices</h3>
-                <button id="btnCloseDrafts" type="button" class="btn">Close</button>
-              </div>
-              <div id="draftInvoiceList" class="space-y-2 text-sm"></div>
-            </aside>
-
-            <!-- ✅ Customer invoices pane -->
-            <aside id="arCustomerInvoicesPane"
-              class="hidden fixed z-[90] top-24 left-[360px] w-[360px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
-              <div class="flex items-center justify-between mb-2">
-                <div class="text-sm font-semibold">Customer invoices</div>
-                <button id="btnCloseCustInvoices" type="button" class="btn">Close</button>
-              </div>
-
-              <div class="ar2-filterrow">
-                <select id="custInvFilter" class="text-xs border rounded px-2 py-1">
-                  <option value="open">Open</option>
-                  <option value="all">All</option>
-                  <option value="closed">Closed</option>
-                </select>
-
-                <input id="custInvSearch" placeholder="Search invoice #..."
-                  class="text-xs border rounded px-2 py-1 flex-1"/>
-              </div>
-
-              <div id="custInvoiceList" class="space-y-2 max-h-[calc(70vh-100px)] overflow-y-auto pr-2"></div>
-            </aside>
 
             <!-- =========================
                 INVOICE PANE
@@ -25943,6 +25969,14 @@ body{
                   <option value="posted">Posted</option>
                   <option value="paid">Paid</option>
                 </select>
+                <button type="button" id="ap3BtnVendors" class="ap3-lv-toolbtn" title="Open vendor picker">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/></svg>
+                  Vendors
+                </button>
+                <button type="button" id="ap3BtnDrafts" class="ap3-lv-toolbtn" title="Open draft bills">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+                  Drafts
+                </button>
               </div>
               <button type="button" id="ap3NewBillBtn" class="ap3-lv-newbtn">
                 <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
@@ -25990,68 +26024,70 @@ body{
           </div>
 
           <!-- =========================================================
+              FLOATING PANES (outside apGrid so they work in list view too)
+              ========================================================= -->
+          <div id="apOverlay" class="hidden fixed inset-0 z-[80] bg-black/20"></div>
+
+          <!-- Vendors pane (like AR customers pane) -->
+          <aside id="apVendorPane"
+            class="hidden fixed z-[90] top-24 left-4 w-[320px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
+            <div class="flex items-center justify-between mb-2">
+              <h3 class="text-sm font-semibold">Vendors</h3>
+              <button id="btnCloseVendorsAP" type="button" class="btn">Close</button>
+            </div>
+
+            <input id="apVendorSearch" class="w-full border rounded px-3 py-2 text-sm" placeholder="Search vendor...">
+
+            <div class="mt-2 flex gap-2">
+              <button id="apVendFilterActive" class="pill border bg-white">Active</button>
+              <button id="apVendFilterArchived" class="pill border bg-white">Archived</button>
+              <button id="apVendFilterAll" class="pill border bg-white">All</button>
+            </div>
+
+            <div id="apVendorList" class="mt-3 space-y-1"></div>
+          </aside>
+
+          <!-- Draft bills pane (now also contains GRNI tab) -->
+          <aside id="apDraftPane"
+            class="hidden fixed z-[90] top-24 right-4 w-[360px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
+
+            <div class="flex items-center justify-between mb-2">
+              <h3 id="apRightPaneTitle" class="text-sm font-semibold">Bills</h3>
+              <button id="btnCloseBillDrafts" type="button" class="btn">Close</button>
+            </div>
+
+            <!-- Tabs -->
+            <div class="flex gap-2 mb-2">
+              <button id="apTabBills" class="pill border bg-white text-xs px-2 py-1">Bills</button>
+              <button id="apTabGrni"  class="pill border bg-white text-xs px-2 py-1">GRN / GRNI</button>
+            </div>
+
+            <!-- Bills controls -->
+            <div id="apBillsControls" class="flex gap-2 mb-2">
+              <select id="apDraftFilter" class="text-xs border rounded px-2 py-1">
+                <option value="draft" selected>Draft</option>
+                <option value="all">All</option>
+                <option value="posted">Posted</option>
+              </select>
+
+              <input id="apDraftSearch" placeholder="Search bill #..."
+                class="text-xs border rounded px-2 py-1 flex-1"/>
+            </div>
+
+            <!-- GRNI controls -->
+            <div id="apGrniControls" class="hidden mb-2">
+              <input id="apGrniSearch" class="w-full border rounded px-2 py-1 text-xs" placeholder="Search ref / notes">
+            </div>
+
+            <!-- Mounts -->
+            <div id="draftBillList" class="space-y-2 text-sm"></div>
+            <div id="apGrniMount" class="hidden mt-2 text-xs text-slate-600"></div>
+          </aside>
+
+          <!-- =========================================================
               MAIN AP GRID (bill form — hidden behind "New Bill")
               ========================================================= -->
           <div id="apGrid" class="grid grid-cols-1 gap-4 ap3-formgrid ap3-force-hide" style="display:none">
-
-            <!-- Overlay -->
-            <div id="apOverlay" class="hidden fixed inset-0 z-[80] bg-black/20"></div>
-
-            <!-- Vendors pane (like AR customers pane) -->
-            <aside id="apVendorPane"
-              class="hidden fixed z-[90] top-24 left-4 w-[320px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
-              <div class="flex items-center justify-between mb-2">
-                <h3 class="text-sm font-semibold">Vendors</h3>
-                <button id="btnCloseVendorsAP" type="button" class="btn">Close</button>
-              </div>
-
-              <input id="apVendorSearch" class="w-full border rounded px-3 py-2 text-sm" placeholder="Search vendor...">
-
-              <div class="mt-2 flex gap-2">
-                <button id="apVendFilterActive" class="pill border bg-white">Active</button>
-                <button id="apVendFilterArchived" class="pill border bg-white">Archived</button>
-                <button id="apVendFilterAll" class="pill border bg-white">All</button>
-              </div>
-
-              <div id="apVendorList" class="mt-3 space-y-1"></div>
-            </aside>
-
-            <!-- Draft bills pane (now also contains GRNI tab) -->
-            <aside id="apDraftPane"
-              class="hidden fixed z-[90] top-24 right-4 w-[360px] h-[70vh] bg-white border rounded-xl shadow-lg overflow-auto p-3">
-
-              <div class="flex items-center justify-between mb-2">
-                <h3 id="apRightPaneTitle" class="text-sm font-semibold">Bills</h3>
-                <button id="btnCloseBillDrafts" type="button" class="btn">Close</button>
-              </div>
-
-              <!-- Tabs -->
-              <div class="flex gap-2 mb-2">
-                <button id="apTabBills" class="pill border bg-white text-xs px-2 py-1">Bills</button>
-                <button id="apTabGrni"  class="pill border bg-white text-xs px-2 py-1">GRN / GRNI</button>
-              </div>
-
-              <!-- Bills controls -->
-              <div id="apBillsControls" class="flex gap-2 mb-2">
-                <select id="apDraftFilter" class="text-xs border rounded px-2 py-1">
-                  <option value="draft" selected>Draft</option>
-                  <option value="all">All</option>
-                  <option value="posted">Posted</option>
-                </select>
-
-                <input id="apDraftSearch" placeholder="Search bill #..."
-                  class="text-xs border rounded px-2 py-1 flex-1"/>
-              </div>
-
-              <!-- GRNI controls -->
-              <div id="apGrniControls" class="hidden mb-2">
-                <input id="apGrniSearch" class="w-full border rounded px-2 py-1 text-xs" placeholder="Search ref / notes">
-              </div>
-
-              <!-- Mounts -->
-              <div id="draftBillList" class="space-y-2 text-sm"></div>
-              <div id="apGrniMount" class="hidden mt-2 text-xs text-slate-600"></div>
-            </aside>
 
             <!-- =========================
                 BILL PANE
@@ -41581,7 +41617,7 @@ body{
     /* ═══ CUSTOM INVOICE TEMPLATES & LIVE BANK FEEDS MODULES ═══ */
     loadScript("/invoice_templates_ui.js?v=20261127d");
     loadScript("/bank_feeds_ui.js?v=20261125a");
-    loadScript("/ai_copilot_ui.js?v=20261202b");
+    loadScript("/ai_copilot_ui.js?v=20261202a");
 </script>
 <!-- v3: demo inline PAYE validate bridge removed — the REAL engine is restored via /tax-filing-dashboard-integration.js?v=20260818a in the loader chain; it strips the inline onclick and binds the Validate button itself -->
 

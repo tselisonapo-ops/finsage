@@ -165518,7 +165518,21 @@ async function bootstrapApp(currentUser) {
       try {
         const url = ENDPOINTS.invoices(cid);
         const res = await apiFetch(url, { method: "GET" });
-        const invoices = Array.isArray(res) ? res : (res?.data || res?.invoices || res?.items || []);
+        // API returns {ok:true, data:[...]} — unwrap it
+        let invoices = [];
+        if (Array.isArray(res)) invoices = res;
+        else if (res?.data && Array.isArray(res.data)) invoices = res.data;
+        else if (res?.invoices) invoices = res.invoices;
+        else if (res?.items) invoices = res.items;
+
+        // Normalize each invoice using the existing normalizeInvoiceFromApi if available
+        if (typeof normalizeInvoiceFromApi === "function") {
+          invoices = invoices.map(inv => normalizeInvoiceFromApi(inv));
+        } else if (typeof window.normalizeInvoiceFromApi === "function") {
+          invoices = invoices.map(inv => window.normalizeInvoiceFromApi(inv));
+        }
+        // Cache for search/filter re-renders
+        window.__AR3_INVOICE_CACHE = invoices;
         renderAR3InvoiceRows(invoices);
       } catch (e) {
         console.warn("[AR3] invoice list fetch failed:", e);
@@ -165529,7 +165543,7 @@ async function bootstrapApp(currentUser) {
     function renderAR3InvoiceRows(invoices) {
       const tbody = document.getElementById("ar3InvoiceListBody");
       if (!tbody) return;
-      if (!invoices.length) {
+      if (!invoices || !invoices.length) {
         tbody.innerHTML = '<tr><td colspan="7" class="ar3-empty">No invoices found. Click "New Invoice" to create one.</td></tr>';
         return;
       }
@@ -165539,32 +165553,36 @@ async function bootstrapApp(currentUser) {
       if (search) {
         rows = rows.filter(i =>
           String(i.number || i.invoice_number || "").toLowerCase().includes(search) ||
-          String(i.customer_name || i.customer?.name || "").toLowerCase().includes(search)
+          String(i.customer_name || i.customer?.name || i.customerName || "").toLowerCase().includes(search)
         );
       }
       if (filter !== "all") {
         rows = rows.filter(i => {
           const st = String(i.status || "").toLowerCase();
+          const paySt = String(i.payment_status || i.paymentStatus || "").toLowerCase();
           const overdue = isOverdue(i);
-          if (filter === "open") return !["paid", "void", "voided", "cancelled"].includes(st);
+          if (filter === "open") return !["paid", "void", "voided", "cancelled", "written_off"].includes(st) && paySt !== "paid";
           if (filter === "overdue") return overdue;
           if (filter === "draft") return st === "draft";
           if (filter === "posted") return ["posted", "approved", "issued"].includes(st);
-          if (filter === "paid") return st === "paid";
+          if (filter === "paid") return st === "paid" || paySt === "paid";
           return true;
         });
       }
       tbody.innerHTML = rows.map(inv => {
+        // After normalization, both total and total_amount should be set
         const no = esc(inv.number || inv.invoice_number || inv.invoice_no || inv.reference || "—");
         const cust = esc(inv.customer_name || inv.customer?.name || inv.customerName || inv.party_name || "—");
-        // Try multiple amount field names — invoices may store total as total_amount, grand_total, etc.
-        const amt = num(inv.total || inv.total_amount || inv.grand_total || inv.amount || inv.balance || inv.balance_due || inv.outstanding || 0);
-        const invDate = esc((inv.date || inv.invoice_date || inv.issue_date || inv.document_date || "").slice(0, 10) || "—");
+        // Use total_amount (the canonical DB field) with fallbacks
+        const amt = num(inv.total_amount || inv.total || inv.grand_total || inv.amount || inv.outstanding_amount || inv.balance || 0);
+        const invDate = esc((inv.invoice_date || inv.date || inv.issue_date || inv.document_date || "").slice(0, 10) || "—");
         const dueDateRaw = inv.due_date || inv.dueDate || inv.payment_due_date || "";
         const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
         const overdue = isOverdue(inv);
-        const st = statusPill(inv.status);
-        const stLabel = esc(String(inv.status || "draft").toLowerCase());
+        // Use payment_status for display if available, otherwise document status
+        const displayStatus = inv.payment_status || inv.paymentStatus || inv.status || "draft";
+        const st = statusPill(displayStatus);
+        const stLabel = esc(String(displayStatus || "draft").toLowerCase());
         const id = inv.id || inv.invoice_id || inv.uuid || "";
         return `<tr data-inv-id="${esc(id)}">
           <td><span class="ar3-invno">${no}</span>${overdue ? '<div class="ar3-overdue">OVERDUE</div>' : ""}</td>
@@ -165644,17 +165662,24 @@ async function bootstrapApp(currentUser) {
       const cid = getCid();
       if (!cid || !invId) return;
       if (act === "view") {
-        // Open the invoice viewer modal
+        // Open the invoice viewer modal — openInvoiceViewer is a global function
         try {
-          window.openInvoiceViewer?.(invId);
+          if (typeof openInvoiceViewer === "function") openInvoiceViewer(invId);
+          else if (typeof window.openInvoiceViewer === "function") window.openInvoiceViewer(invId);
+          else { console.warn("[AR3] openInvoiceViewer not found"); alert("Invoice viewer not available."); }
         } catch (e) { console.warn("[AR3] view failed:", e); }
         return;
       }
       if (act === "edit") {
-        // Show the invoice form grid and load the invoice
+        // Show the invoice form grid and load the invoice into the form
         window.showAR3FormGrid?.();
+        window.showArPane?.("invoices");
         try {
-          await window.loadInvoiceForEdit?.(invId);
+          // openInvoiceIntoForm is the canonical function (dashboard.js:114477)
+          if (typeof openInvoiceIntoForm === "function") await openInvoiceIntoForm(invId, { mode: "edit" });
+          else if (typeof window.openInvoiceIntoForm === "function") await window.openInvoiceIntoForm(invId, { mode: "edit" });
+          else if (typeof window.loadInvoiceIntoForm === "function") await window.loadInvoiceIntoForm(invId);
+          else { console.warn("[AR3] no invoice edit function found"); alert("Could not load invoice for editing."); }
         } catch (e) {
           console.warn("[AR3] edit load failed:", e);
           alert("Could not load invoice for editing: " + (e.message || ""));
@@ -165662,13 +165687,11 @@ async function bootstrapApp(currentUser) {
         return;
       }
       if (act === "allocate") {
-        // Open the allocate payment panel in the invoice viewer
+        // Open the invoice viewer with payment panel visible
         try {
-          window.openInvoiceViewer?.(invId, { showPayment: true });
-        } catch (e) {
-          console.warn("[AR3] allocate failed:", e);
-          // Fallback: use the direct allocate endpoint
-          if (confirm("Allocate a customer payment against this invoice?")) {
+          if (typeof openInvoiceViewer === "function") openInvoiceViewer(invId, { preserveOpen: true });
+          else if (typeof window.openInvoiceViewer === "function") window.openInvoiceViewer(invId, { preserveOpen: true });
+          else if (confirm("Allocate a customer payment against this invoice?")) {
             const amount = prompt("Enter payment amount:");
             if (amount && !isNaN(amount)) {
               try {
@@ -165681,6 +165704,8 @@ async function bootstrapApp(currentUser) {
               } catch (err) { alert("Allocation failed: " + (err.message || "")); }
             }
           }
+        } catch (e) {
+          console.warn("[AR3] allocate failed:", e);
         }
         return;
       }
@@ -165782,6 +165807,8 @@ async function bootstrapApp(currentUser) {
           // Reset the invoice form for a new invoice
           try { window.resetInvoiceForm?.(); } catch (_) {}
           window.showAR3FormGrid?.();
+          // Show the invoice pane (not quotes)
+          window.showArPane?.("invoices");
         });
       }
 
@@ -165795,20 +165822,49 @@ async function bootstrapApp(currentUser) {
         });
       }
 
-      // Search + filter
+      // Customers button — opens the floating customer picker pane
+      const custBtn = document.getElementById("ar3BtnCustomers");
+      if (custBtn && custBtn.dataset.ar3bound !== "1") {
+        custBtn.dataset.ar3bound = "1";
+        custBtn.addEventListener("click", () => {
+          const overlay = document.getElementById("arOverlay");
+          const pane = document.getElementById("arCustomerPane");
+          if (overlay) overlay.classList.remove("hidden");
+          if (pane) pane.classList.remove("hidden");
+        });
+      }
+
+      // Drafts button — opens the floating draft invoices pane
+      const draftBtn = document.getElementById("ar3BtnDrafts");
+      if (draftBtn && draftBtn.dataset.ar3bound !== "1") {
+        draftBtn.dataset.ar3bound = "1";
+        draftBtn.addEventListener("click", () => {
+          const overlay = document.getElementById("arOverlay");
+          const pane = document.getElementById("arDraftPane");
+          if (overlay) overlay.classList.remove("hidden");
+          if (pane) pane.classList.remove("hidden");
+          // Refresh the draft list
+          try { renderDraftInvoiceList?.(); } catch (e) {}
+        });
+      }
+
+      // Search + filter — re-render from cache (no re-fetch)
       const search = document.getElementById("ar3InvSearch");
       if (search && search.dataset.ar3bound !== "1") {
         search.dataset.ar3bound = "1";
         search.addEventListener("input", () => {
-          // Re-render from cached invoices if available
-          window.renderAR3InvoiceList?.();
+          if (window.__AR3_INVOICE_CACHE) {
+            renderAR3InvoiceRows(window.__AR3_INVOICE_CACHE);
+          }
         });
       }
       const filter = document.getElementById("ar3InvFilter");
       if (filter && filter.dataset.ar3bound !== "1") {
         filter.dataset.ar3bound = "1";
         filter.addEventListener("change", () => {
-          window.renderAR3InvoiceList?.();
+          if (window.__AR3_INVOICE_CACHE) {
+            renderAR3InvoiceRows(window.__AR3_INVOICE_CACHE);
+          }
         });
       }
     };
@@ -166081,7 +166137,14 @@ async function bootstrapApp(currentUser) {
       try {
         const url = ENDPOINTS.bills(cid);
         const res = await apiFetch(url, { method: "GET" });
-        const bills = Array.isArray(res) ? res : (res?.data || res?.bills || res?.items || []);
+        // API returns {ok:true, data:[...]} — unwrap it
+        let bills = [];
+        if (Array.isArray(res)) bills = res;
+        else if (res?.data && Array.isArray(res.data)) bills = res.data;
+        else if (res?.bills) bills = res.bills;
+        else if (res?.items) bills = res.items;
+        // Cache for search/filter re-renders
+        window.__AP3_BILL_CACHE = bills;
         renderAP3BillRows(bills);
       } catch (e) {
         console.warn("[AP3] bill list fetch failed:", e);
@@ -166108,20 +166171,21 @@ async function bootstrapApp(currentUser) {
       if (filter !== "all") {
         rows = rows.filter(b => {
           const st = String(b.status || "").toLowerCase();
+          const paySt = String(b.payment_status || b.paymentStatus || "").toLowerCase();
           const overdue = isOverdue(b);
-          if (filter === "open") return !["paid", "void", "voided", "cancelled"].includes(st);
+          if (filter === "open") return !["paid", "void", "voided", "cancelled", "written_off"].includes(st) && paySt !== "paid";
           if (filter === "overdue") return overdue;
           if (filter === "draft") return st === "draft";
           if (filter === "posted") return ["posted", "approved"].includes(st);
-          if (filter === "paid") return st === "paid";
+          if (filter === "paid") return st === "paid" || paySt === "paid";
           return true;
         });
       }
       tbody.innerHTML = rows.map(bill => {
         const no = esc(bill.number || bill.bill_number || bill.bill_no || bill.reference || "—");
         const vend = esc(bill.vendor_name || bill.vendor?.name || bill.vendorName || bill.party_name || "—");
-        // Try multiple amount field names — bills may store total as total_amount, grand_total, etc.
-        const amt = num(bill.total || bill.total_amount || bill.grand_total || bill.amount || bill.balance || bill.balance_due || bill.outstanding || 0);
+        // Use total_amount (the canonical DB field) with fallbacks
+        const amt = num(bill.total_amount || bill.total || bill.grand_total || bill.amount || bill.outstanding_amount || bill.balance || 0);
         const billDate = esc((bill.date || bill.bill_date || bill.issue_date || bill.document_date || "").slice(0, 10) || "—");
         const dueDateRaw = bill.due_date || bill.dueDate || bill.payment_due_date || "";
         const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
@@ -166202,21 +166266,31 @@ async function bootstrapApp(currentUser) {
       const cid = getCid();
       if (!cid || !billId) return;
       if (act === "view") {
-        try { window.openBillViewer?.(billId); } catch (e) { console.warn("[AP3] view failed:", e); }
+        try {
+          if (typeof openBillViewer === "function") openBillViewer(billId);
+          else if (typeof window.openBillViewer === "function") window.openBillViewer(billId);
+          else { console.warn("[AP3] openBillViewer not found"); alert("Bill viewer not available."); }
+        } catch (e) { console.warn("[AP3] view failed:", e); }
         return;
       }
       if (act === "edit") {
         window.showAP3FormGrid?.();
-        try { await window.loadBillForEdit?.(billId); } catch (e) {
+        try {
+          // loadBillIntoForm is the canonical function (dashboard.js:147982)
+          if (typeof loadBillIntoForm === "function") await loadBillIntoForm(billId, { mode: "edit" });
+          else if (typeof window.loadBillIntoForm === "function") await window.loadBillIntoForm(billId, { mode: "edit" });
+          else { console.warn("[AP3] no bill edit function found"); alert("Could not load bill for editing."); }
+        } catch (e) {
           console.warn("[AP3] edit load failed:", e);
           alert("Could not load bill for editing: " + (e.message || ""));
         }
         return;
       }
       if (act === "allocate") {
-        try { window.openBillViewer?.(billId, { showPayment: true }); } catch (e) {
-          console.warn("[AP3] allocate failed:", e);
-          if (confirm("Allocate a vendor payment against this bill?")) {
+        try {
+          if (typeof openBillViewer === "function") openBillViewer(billId, { preserveOpen: true });
+          else if (typeof window.openBillViewer === "function") window.openBillViewer(billId, { preserveOpen: true });
+          else if (confirm("Allocate a vendor payment against this bill?")) {
             const amount = prompt("Enter payment amount:");
             if (amount && !isNaN(amount)) {
               try {
@@ -166229,6 +166303,8 @@ async function bootstrapApp(currentUser) {
               } catch (err) { alert("Allocation failed: " + (err.message || "")); }
             }
           }
+        } catch (e) {
+          console.warn("[AP3] allocate failed:", e);
         }
         return;
       }
@@ -166280,6 +166356,32 @@ async function bootstrapApp(currentUser) {
         });
       }
 
+      // Vendors button — opens the floating vendor picker pane
+      const vendBtn = document.getElementById("ap3BtnVendors");
+      if (vendBtn && vendBtn.dataset.ap3bound !== "1") {
+        vendBtn.dataset.ap3bound = "1";
+        vendBtn.addEventListener("click", () => {
+          const overlay = document.getElementById("apOverlay");
+          const pane = document.getElementById("apVendorPane");
+          if (overlay) overlay.classList.remove("hidden");
+          if (pane) pane.classList.remove("hidden");
+        });
+      }
+
+      // Drafts button — opens the floating draft bills pane
+      const draftBtn = document.getElementById("ap3BtnDrafts");
+      if (draftBtn && draftBtn.dataset.ap3bound !== "1") {
+        draftBtn.dataset.ap3bound = "1";
+        draftBtn.addEventListener("click", () => {
+          const overlay = document.getElementById("apOverlay");
+          const pane = document.getElementById("apDraftPane");
+          if (overlay) overlay.classList.remove("hidden");
+          if (pane) pane.classList.remove("hidden");
+          // Refresh the draft bills list
+          try { renderApBillsList?.({}); } catch (e) {}
+        });
+      }
+
       const backBtn = document.getElementById("ap3BackToList");
       if (backBtn && backBtn.dataset.ap3bound !== "1") {
         backBtn.dataset.ap3bound = "1";
@@ -166307,12 +166409,20 @@ async function bootstrapApp(currentUser) {
       const search = document.getElementById("ap3BillSearch");
       if (search && search.dataset.ap3bound !== "1") {
         search.dataset.ap3bound = "1";
-        search.addEventListener("input", () => { window.renderAP3BillList?.(); });
+        search.addEventListener("input", () => {
+          if (window.__AP3_BILL_CACHE) {
+            renderAP3BillRows(window.__AP3_BILL_CACHE);
+          }
+        });
       }
       const filter = document.getElementById("ap3BillFilter");
       if (filter && filter.dataset.ap3bound !== "1") {
         filter.dataset.ap3bound = "1";
-        filter.addEventListener("change", () => { window.renderAP3BillList?.(); });
+        filter.addEventListener("change", () => {
+          if (window.__AP3_BILL_CACHE) {
+            renderAP3BillRows(window.__AP3_BILL_CACHE);
+          }
+        });
       }
     };
 
