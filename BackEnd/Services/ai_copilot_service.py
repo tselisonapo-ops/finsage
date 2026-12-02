@@ -1023,6 +1023,13 @@ def stream_copilot_chat(
                             f"{err_code}: {err_msg}"
                         )
 
+                        try:
+                            numeric_code = int(err_code)
+                            if 100 <= numeric_code <= 599:
+                                stream_error.status_code = numeric_code
+                        except (TypeError, ValueError):
+                            pass
+
                         logger.warning(
                             "Gemini streaming API error: model=%s code=%s message=%s",
                             model,
