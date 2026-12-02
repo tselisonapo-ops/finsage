@@ -1668,24 +1668,44 @@ def stream_copilot_chat(
             return
 
         except Exception as exc:
-            errors.append(f"{provider}: {str(exc)[:250]}")
+            errors.append(
+                f"{provider}: {type(exc).__name__}: {str(exc)[:500]}"
+            )
 
-            if text_started or not _is_retryable_model_error(exc):
-                logger.exception(
-                    "Copilot streaming provider failed: provider=%s",
-                    provider,
-                )
+            logger.exception(
+                "Copilot streaming provider failed: "
+                "provider=%s, text_started=%s, error_type=%s, error=%s",
+                provider,
+                text_started,
+                type(exc).__name__,
+                str(exc)[:500],
+            )
+
+            if text_started:
                 yield {
                     "type": "error",
                     "error": (
-                        "The AI service could not complete this request."
+                        "The AI connection was interrupted after the "
+                        "response started. Please send the message again."
+                    ),
+                }
+                return
+
+            if not _is_retryable_model_error(exc):
+                yield {
+                    "type": "error",
+                    "error": (
+                        f"AI provider {provider} failed: "
+                        f"{type(exc).__name__}: {str(exc)[:300]}"
                     ),
                 }
                 return
 
             logger.warning(
-                "Streaming provider failed before text; trying fallback: %s",
+                "Streaming provider failed before text; trying fallback: "
+                "provider=%s, error=%s",
                 provider,
+                str(exc)[:300],
             )
 
     yield {
