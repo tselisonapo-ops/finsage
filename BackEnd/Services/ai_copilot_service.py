@@ -158,13 +158,21 @@ def _is_retryable_model_error(exc: BaseException) -> bool:
         if any(term in message for term in (
             "high demand",
             "service unavailable",
+            "service_unavailable",
             "temporarily unavailable",
             "timed out",
             "timeout",
             "connection error",
             "connection reset",
             "resource exhausted",
+            "resource_exhausted",
             "rate limit",
+            "rate_limit",
+            "too many requests",
+            "quota exceeded",
+            "overloaded",
+            "server_error",
+            "gateway_timeout",
         )):
             return True
 
@@ -895,6 +903,13 @@ def stream_copilot_chat(
 
         models = get_gemini_models()
 
+        # Keep using the successful model throughout this conversation turn.
+        if successful_model in models:
+            models = [
+                successful_model,
+                *[m for m in models if m != successful_model],
+            ]
+
         for model_index, model in enumerate(models):
             calls_by_index = {}
             call_order = []
@@ -910,7 +925,7 @@ def stream_copilot_chat(
                 "tools": COPILOT_TOOLS,
                 "stream": True,
             }
-            
+
             if prev_id:
                 kwargs["previous_interaction_id"] = prev_id
 
@@ -994,11 +1009,26 @@ def stream_copilot_chat(
 
                     elif ev_type == "error":
                         err_obj = getattr(event, "error", None)
+
+                        err_code = (
+                            getattr(err_obj, "code", None)
+                            or "unknown_error"
+                        )
                         err_msg = (
                             getattr(err_obj, "message", None)
                             or "Gemini stream error"
                         )
-                        stream_error = RuntimeError(err_msg)
+
+                        stream_error = RuntimeError(
+                            f"{err_code}: {err_msg}"
+                        )
+
+                        logger.warning(
+                            "Gemini streaming API error: model=%s code=%s message=%s",
+                            model,
+                            err_code,
+                            str(err_msg)[:500],
+                        )
                         break
 
                 if stream_error is None and stream_completed:
