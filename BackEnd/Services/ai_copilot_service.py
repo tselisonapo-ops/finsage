@@ -270,8 +270,7 @@ def _create_client():
 
     client = genai.Client(api_key=api_key)
 
-    # Disable the SDK's default retries (up to 4 attempts with long backoff).
-    # FinSage handles provider failures through its own model failover logic.
+    # Disable SDK retries; FinSage handles provider failover.
     client.interactions.sdk_configuration.retry_config = None
 
     return client
