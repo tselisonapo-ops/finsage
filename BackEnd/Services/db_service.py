@@ -84193,11 +84193,7 @@ class DatabaseService:
         if not schedule_result:
             return
 
-        schedule_columns = [d[0] for d in cur.description]
-        rows = [
-            dict(zip(schedule_columns, record))
-            for record in schedule_result
-        ]
+        rows = [dict(record) for record in schedule_result]
 
         first_opening = self._decimal(
             rows[0].get("opening_net_investment") or 0
