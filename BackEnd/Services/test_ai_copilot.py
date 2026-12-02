@@ -250,29 +250,29 @@ class TestAICopilotRoutes(unittest.TestCase):
         self.app.register_blueprint(routes_mod.ai_copilot_bp)
         self.client = self.app.test_client()
 
-        def mock_user_context(user_id, company_id, delegated_fallback=None):
-            if int(company_id) != int(user_company_id):
-                return None
+    def mock_user_context(user_id, company_id, delegated_fallback=None):
+        if int(company_id) != int(user_company_id):
+            return None
 
-            return {
-                "id": 1,
-                "company_id": int(company_id),
-                "user_role": "owner",
-            }
+        return {
+            "id": 1,
+            "company_id": int(company_id),
+            "user_role": "owner",
+        }
 
-        return patch(
-            "BackEnd.Services.auth_middleware.decode_jwt",
-            return_value={"sub": 1, "company_id": user_company_id},
-        ), patch(
-            "BackEnd.Services.auth_middleware.db_service.get_user_by_id",
-            return_value={"id": 1, "is_active": True},
-        ), patch(
-            "BackEnd.Services.auth_middleware.db_service.execute_sql",
-            return_value=None,
-        ), patch(
-            "BackEnd.Services.auth_middleware.db_service.get_user_context",
-            side_effect=mock_user_context,
-        )
+    return patch(
+        "BackEnd.Services.auth_middleware.decode_jwt",
+        return_value={"sub": 1, "company_id": user_company_id},
+    ), patch(
+        "BackEnd.Services.auth_middleware.db_service.get_user_by_id",
+        return_value={"id": 1, "is_active": True},
+    ), patch(
+        "BackEnd.Services.auth_middleware.db_service.execute_sql",
+        return_value=None,
+    ), patch(
+        "BackEnd.Services.auth_middleware.db_service.get_user_context",
+        side_effect=mock_user_context,
+    )
 
     def test_status_and_cross_company_guard(self):
         p1, p2, p3, p4 = self._with_mock_auth(10)
