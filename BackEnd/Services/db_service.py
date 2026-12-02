@@ -71706,6 +71706,111 @@ class DatabaseService:
                     AND id = %s
                 """, (company_id, source_id))
 
+
+            elif source == "lessor_lease_direct_cost_paid" and source_id:
+                # --------------------------------------------------
+                # IFRS 16 LESSOR — INITIAL DIRECT COST PAYMENT REVERSAL
+                # --------------------------------------------------
+                # The GL journal has already been reversed above.
+                # Undo the IDC recognition in the lease master and
+                # rebase the finance lessor schedule.
+                #
+                # Preserve the original journal ID and recognition
+                # timestamp as historical audit references.
+
+                lessor_lease_id = int(source_id)
+
+                # 1. Lock and verify the lease's original IDC posting.
+                cur.execute(f"""
+                    SELECT
+                        id,
+                        initial_direct_costs_status,
+                        initial_direct_costs_recognised,
+                        initial_direct_costs_journal_id
+                    FROM {schema}.lessor_leases
+                    WHERE company_id = %s
+                      AND id = %s
+                    FOR UPDATE
+                """, (
+                    int(company_id),
+                    lessor_lease_id,
+                ))
+
+                idc_row = cur.fetchone()
+
+                if not idc_row:
+                    raise ValueError(
+                        "LESSOR_IDC_REVERSAL_LEASE_NOT_FOUND|"
+                        f"lease_id={lessor_lease_id}"
+                    )
+
+                idc = (
+                    idc_row
+                    if isinstance(idc_row, dict)
+                    else {
+                        "id": idc_row[0],
+                        "initial_direct_costs_status": idc_row[1],
+                        "initial_direct_costs_recognised": idc_row[2],
+                        "initial_direct_costs_journal_id": idc_row[3],
+                    }
+                )
+
+                original_idc_journal_id = int(
+                    idc.get("initial_direct_costs_journal_id") or 0
+                )
+
+                idc_status = str(
+                    idc.get("initial_direct_costs_status") or ""
+                ).strip().lower()
+
+                if original_idc_journal_id != int(journal_id):
+                    raise ValueError(
+                        "LESSOR_IDC_REVERSAL_JOURNAL_MISMATCH|"
+                        f"lease_id={lessor_lease_id}|"
+                        f"expected_journal_id={original_idc_journal_id}|"
+                        f"reversed_journal_id={journal_id}"
+                    )
+
+                if idc_status != "paid":
+                    raise ValueError(
+                        "LESSOR_IDC_REVERSAL_INVALID_STATUS|"
+                        f"lease_id={lessor_lease_id}|"
+                        f"status={idc_status}"
+                    )
+
+                # 2. Undo the recognised IDC amount.
+                # Keep the original journal ID and timestamp.
+                cur.execute(f"""
+                    UPDATE {schema}.lessor_leases
+                    SET
+                        initial_direct_costs_recognised = 0,
+                        initial_direct_costs_status = 'reversed',
+                        updated_at = NOW()
+                    WHERE company_id = %s
+                      AND id = %s
+                      AND initial_direct_costs_journal_id = %s
+                      AND initial_direct_costs_status = 'paid'
+                """, (
+                    int(company_id),
+                    lessor_lease_id,
+                    int(journal_id),
+                ))
+
+                if cur.rowcount != 1:
+                    raise ValueError(
+                        "LESSOR_IDC_REVERSAL_UPDATE_FAILED|"
+                        f"lease_id={lessor_lease_id}|"
+                        f"journal_id={journal_id}"
+                    )
+
+                # 3. Rebase the finance lessor schedule without
+                # creating another journal.
+                self._sync_lessor_finance_net_investment_schedule(
+                    cur=cur,
+                    company_id=int(company_id),
+                    lessor_lease_id=lessor_lease_id,
+                )
+
             elif source == "lessor_lease_finance_income" and source_id:
                 # --------------------------------------------------
                 # LESSOR IFRS 16 — SUBSEQUENT MEASUREMENT REVERSAL
@@ -75461,22 +75566,84 @@ class DatabaseService:
                 cur.execute(
                     f"""
                         SELECT
-                            id,
-                            contract_name,
-                            lease_classification,
-                            manufacturer_dealer_lessor,
-                            net_investment_noncurrent_account_code,
-                            underlying_asset_account_code,
-                            initial_direct_cost_asset_account_code,
-                            initial_direct_cost_expense_account_code
-                        FROM {schema}.lessor_leases
-                        WHERE id = %s
+                            ll.id,
+                            ll.contract_name,
+                            ll.lease_classification,
+                            ll.manufacturer_dealer_lessor,
+                            ll.net_investment_noncurrent_account_code,
+                            ll.underlying_asset_account_code,
+                            ll.initial_direct_cost_asset_account_code,
+                            ll.initial_direct_cost_expense_account_code,
+                            ll.initial_direct_costs_status,
+                            ll.initial_direct_costs_recognised,
+                            ll.initial_direct_costs_journal_id,
+                            ll.initial_direct_costs_bill_id,
+                            j.reversed_by_journal_id AS prior_reversal_journal_id
+                        FROM {schema}.lessor_leases ll
+                        LEFT JOIN {schema}.journal j
+                            ON j.company_id = ll.company_id
+                        AND j.id = ll.initial_direct_costs_journal_id
+                        WHERE ll.company_id = %s
+                        AND ll.id = %s
                     """,
-                    (lessor_lease_id,),
+                    (company_id, lessor_lease_id),
                 )
                 lease = cur.fetchone()
                 if not lease:
                     raise ValueError("Lessor lease not found")
+
+                # A previous IDC posting may only be repeated when its
+                # original journal has actually been reversed.
+                if isinstance(lease, dict):
+                    idc_status = str(
+                        lease.get("initial_direct_costs_status") or ""
+                    ).strip().lower()
+
+                    recognised = Decimal(
+                        str(lease.get("initial_direct_costs_recognised") or 0)
+                    )
+
+                    previous_journal_id = lease.get(
+                        "initial_direct_costs_journal_id"
+                    )
+
+                    previous_reversal_id = lease.get(
+                        "prior_reversal_journal_id"
+                    )
+
+                    existing_bill_id = lease.get(
+                        "initial_direct_costs_bill_id"
+                    )
+                else:
+                    idc_status = str(lease[8] or "").strip().lower()
+                    recognised = Decimal(str(lease[9] or 0))
+                    previous_journal_id = lease[10]
+                    existing_bill_id = lease[11]
+                    previous_reversal_id = lease[12]
+
+                if existing_bill_id:
+                    raise ValueError(
+                        "Initial direct costs are linked to a bill. "
+                        "They cannot be posted again through the direct-payment workflow."
+                    )
+
+                if previous_journal_id:
+                    if not previous_reversal_id or idc_status != "reversed":
+                        raise ValueError(
+                            "Initial direct costs already have a journal posting "
+                            "that has not been fully reversed."
+                        )
+
+                elif idc_status == "reversed":
+                    raise ValueError(
+                        "IDC status is reversed, but the original journal reference "
+                        "is missing. Verify the reversal history before reposting."
+                    )
+
+                elif recognised > 0 or idc_status in ("paid", "recognised"):
+                    raise ValueError(
+                        "Initial direct costs have already been recognised."
+                    )
 
                 lease_name = (
                     lease.get("contract_name")
@@ -151447,13 +151614,18 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     ll.underlying_asset_account_code
                 FROM {schema}.lessor_leases ll
                 WHERE ll.company_id = %s
-                  AND ll.initial_direct_costs > 0
-                  AND ll.initial_direct_costs_recognised < ll.initial_direct_costs
-                  AND ll.initial_direct_costs_journal_id IS NULL
-                  AND ll.initial_direct_costs_bill_id IS NULL
-                  AND COALESCE(ll.status, '') NOT IN (
-                      'cancelled', 'terminated', 'reversed'
-                  )
+                AND ll.initial_direct_costs > 0
+                AND COALESCE(ll.initial_direct_costs_bill_id, 0) = 0
+                AND (
+                    COALESCE(ll.initial_direct_costs_status, '') = 'reversed'
+                    OR (
+                        ll.initial_direct_costs_recognised < ll.initial_direct_costs
+                        AND ll.initial_direct_costs_journal_id IS NULL
+                    )
+                )
+                AND COALESCE(ll.status, '') NOT IN (
+                    'cancelled', 'terminated', 'reversed'
+                )
                 ORDER BY ll.start_date DESC
             """, (company_id,))
 
