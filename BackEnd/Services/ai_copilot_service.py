@@ -260,14 +260,21 @@ def _create_client():
         raise RuntimeError(
             "GEMINI_API_KEY is not configured in the backend service environment."
         )
+
     try:
         from google import genai
     except ImportError as exc:
         raise RuntimeError(
             "google-genai SDK is not installed. Run: pip install -U google-genai"
         ) from exc
-    return genai.Client(api_key=api_key)
 
+    client = genai.Client(api_key=api_key)
+
+    # Disable the SDK's default retries (up to 4 attempts with long backoff).
+    # FinSage handles provider failures through its own model failover logic.
+    client.interactions.sdk_configuration.retry_config = None
+
+    return client
 
 def _json_default(obj: Any) -> Any:
     if isinstance(obj, Decimal):
