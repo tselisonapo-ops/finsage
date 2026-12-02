@@ -1730,12 +1730,10 @@ class LessorLeaseEngine:
             )
         )
 
+        # Day-one schedule starts with fair value.
+        # Qualifying initial direct costs are added only when
+        # their net amount is recognised through the payment flow.
         target_net_investment = fair_value
-
-        if not manufacturer_dealer:
-            target_net_investment += (
-                initial_direct_costs
-            )
 
         guaranteed_residual = self._decimal(
             data.get(
