@@ -106,6 +106,15 @@ def _provider_order(attachment=None) -> List[Dict[str, str]]:
 
     return providers
 
+def _provider_model(provider: str) -> str:
+    if provider == "nvidia":
+        return get_nvidia_model()
+    if provider == "groq":
+        return get_groq_model()
+    if provider == "gemini":
+        return get_gemini_model()
+
+    raise ValueError(f"Unknown AI provider: {provider}")
 
 def _openai_tools() -> List[Dict[str, Any]]:
     """Convert the existing Gemini function definitions to OpenAI format."""
@@ -432,6 +441,8 @@ def _get_error_status(exc: BaseException) -> Optional[int]:
 
 
 def _is_retryable_model_error(exc: BaseException) -> bool:
+    if isinstance(exc, requests.exceptions.RequestException):
+        return True
     """
     Only switch models for temporary service, capacity or connection errors.
     Do not retry authentication, permission or invalid-request failures.
