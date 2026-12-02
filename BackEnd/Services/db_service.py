@@ -84143,8 +84143,7 @@ class DatabaseService:
                 f"Lessor lease {lessor_lease_id} was not found."
             )
 
-        lease_columns = [d[0] for d in cur.description]
-        lease = dict(zip(lease_columns, lease_row))
+        lease = dict(lease_row)
 
         # The lessor_leases table uses lease_classification,
         # not classification. Accept both for safety.
