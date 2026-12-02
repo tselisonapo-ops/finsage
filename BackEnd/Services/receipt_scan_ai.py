@@ -13,12 +13,16 @@ Design rules (per product spec):
   draft manually.
 
 Extraction engines (tried in order, first available wins):
-  1. "openai_compatible"  — vision LLM via an OpenAI-compatible API
+  1. "gemini"             — native multimodal (images + scanned/digital PDFs) via
+                            google-genai Interactions API (enable automatically when
+                            GEMINI_API_KEY / GOOGLE_API_KEY is set, or with
+                            FS_RECEIPT_AI_PROVIDER=gemini; optional FS_RECEIPT_GEMINI_MODEL)
+  2. "openai_compatible"  — vision LLM via an OpenAI-compatible API
                             (enable with FS_RECEIPT_AI_PROVIDER=openai_compatible
                              + FS_RECEIPT_AI_BASE_URL / FS_RECEIPT_AI_API_KEY
                              / FS_RECEIPT_AI_MODEL)
-  2. "pdf_text"           — text-layer extraction from PDFs (pypdf), regex heuristics
-  3. "none"               — returns empty facts; UI lets the user key the draft in.
+  3. "pdf_text"           — text-layer extraction from PDFs (pypdf), regex heuristics
+  4. "none"               — returns empty facts; UI lets the user key the draft in.
                             The document row still exists with status uploaded.
 
 No hard dependency is added to the project: pypdf / network calls are fully
@@ -117,7 +121,133 @@ def _norm_date(raw) -> Optional[str]:
 
 
 # ────────────────────────────────────────────────────────────────
-# Engine 1: OpenAI-compatible vision model (optional)
+# Engine 1: Google Gemini multimodal vision & PDF extraction
+# ────────────────────────────────────────────────────────────────
+
+_RECEIPT_FACT_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "doc_type": {"type": "string", "enum": ["supplier_receipt", "supplier_invoice"]},
+        "vendor": {"type": "string"},
+        "vendor_vat_no": {"type": "string"},
+        "doc_no": {"type": "string"},
+        "doc_date": {"type": "string"},
+        "currency": {"type": "string"},
+        "line_items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string"},
+                    "amount": {"type": "number"},
+                },
+                "required": ["description", "amount"],
+            },
+        },
+        "subtotal": {"type": "number"},
+        "tax_amount": {"type": "number"},
+        "total_amount": {"type": "number"},
+        "vat_rate_percent": {"type": "number"},
+        "paid_by": {"type": "string", "enum": ["unknown", "cash", "bank", "card"]},
+    },
+    "required": [
+        "doc_type",
+        "vendor",
+        "doc_no",
+        "doc_date",
+        "currency",
+        "line_items",
+        "subtotal",
+        "tax_amount",
+        "total_amount",
+        "vat_rate_percent",
+        "paid_by",
+    ],
+}
+
+
+def _extract_via_gemini(file_path: str, mime_type: str) -> Optional[Dict[str, Any]]:
+    provider = (os.getenv("FS_RECEIPT_AI_PROVIDER") or "").strip().lower()
+    if provider in ("openai_compatible", "openai", "none", "pdf_text"):
+        return None
+    if provider and provider not in ("gemini", "google", "auto"):
+        return None
+
+    api_key = (
+        os.getenv("GEMINI_API_KEY")
+        or os.getenv("GOOGLE_API_KEY")
+        or (os.getenv("FS_RECEIPT_AI_API_KEY") if provider in ("gemini", "google") else "")
+        or ""
+    ).strip()
+    if not api_key:
+        return None
+
+    try:
+        from google import genai
+    except ImportError:
+        return None
+
+    mime = (mime_type or "").strip().lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+
+    if mime.startswith("image/"):
+        block_type = "image"
+    elif mime == "application/pdf" or str(file_path).lower().endswith(".pdf"):
+        block_type = "document"
+        mime = "application/pdf"
+    else:
+        return None
+
+    try:
+        with open(file_path, "rb") as fh:
+            b64 = base64.b64encode(fh.read()).decode("ascii")
+    except OSError:
+        return None
+
+    model = (
+        os.getenv("FS_RECEIPT_GEMINI_MODEL")
+        or os.getenv("FS_GEMINI_MODEL")
+        or "gemini-4-hydrogen"
+    ).strip() or "gemini-4-hydrogen"
+
+    try:
+        client = genai.Client(api_key=api_key)
+        interaction = client.interactions.create(
+            model=model,
+            system_instruction=_OPENAI_COMPAT_SYSTEM_PROMPT,
+            input=[
+                {
+                    "type": "text",
+                    "text": "Extract all supplier receipt or tax invoice facts accurately as JSON.",
+                },
+                {
+                    "type": block_type,
+                    "data": b64,
+                    "mime_type": mime,
+                },
+            ],
+            response_format={
+                "type": "text",
+                "mime_type": "application/json",
+                "schema": _RECEIPT_FACT_SCHEMA,
+            },
+            store=False,
+        )
+        txt = (getattr(interaction, "output_text", None) or "").strip()
+        if not txt:
+            return None
+        facts = json.loads(txt)
+        if not isinstance(facts, dict):
+            return None
+        facts["_engine"] = "gemini"
+        return facts
+    except Exception:
+        return None
+
+
+# ────────────────────────────────────────────────────────────────
+# Engine 2: OpenAI-compatible vision model (optional)
 # ────────────────────────────────────────────────────────────────
 
 _OPENAI_COMPAT_SYSTEM_PROMPT = """You are an accounts-payable data-capture engine.
@@ -322,16 +452,22 @@ def extract_document(file_path: str, mime_type: str) -> Dict[str, Any]:
         "facts": {...normalised facts...},
         "confidence": float 0..1,
         "field_confidence": {field: 0..1},
-        "engine": "openai_compatible"|"pdf_text"|"none",
+        "engine": "gemini"|"openai_compatible"|"pdf_text"|"none",
         "needs_review": bool
       }
     Never raises — failures degrade to engine "none".
     """
     raw: Optional[Dict[str, Any]] = None
     try:
-        raw = _extract_via_openai_compatible(file_path, mime_type)
+        raw = _extract_via_gemini(file_path, mime_type)
     except Exception:
         raw = None
+
+    if not raw:
+        try:
+            raw = _extract_via_openai_compatible(file_path, mime_type)
+        except Exception:
+            raw = None
 
     if not raw:
         try:
@@ -400,7 +536,7 @@ def _normalise_facts(raw: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-_CONF_BASE = {"openai_compatible": 0.9, "pdf_text": 0.55}
+_CONF_BASE = {"gemini": 0.92, "openai_compatible": 0.9, "pdf_text": 0.55}
 
 
 def _field_confidence(facts: Dict[str, Any], engine: str) -> Dict[str, float]:

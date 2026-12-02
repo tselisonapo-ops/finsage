@@ -11099,6 +11099,29 @@ label:has(#projectTeamUserSearch) {
     }
   }
   </style>
+<style id="lddesk-css">
+/* ════════════════════════════════════════════════════════════
+   Ledger Desk — shared tab bar on Journal / Ledger / Trial screens
+   ════════════════════════════════════════════════════════════ */
+.lddesk-tabs{
+  display:flex;gap:6px;flex-wrap:wrap;
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:12px;padding:6px;margin-bottom:14px;
+}
+.lddesk-tab{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:8px 16px;border-radius:8px;border:1px solid transparent;
+  background:transparent;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+.lddesk-tab:hover{background:#f1f5f9;color:#0f172a}
+.lddesk-tab.lddesk-tab--active{
+  background:linear-gradient(120deg,#00284F,#00526e);color:#fff;
+  box-shadow:0 4px 12px rgba(0,40,79,.25);
+}
+.lddesk-tab svg{color:#00a8a8}
+.lddesk-tab.lddesk-tab--active svg{color:#7ee7e7}
+</style>
 <style id="uf-css">
 /* ════════════════════════════════════════════════════════════
    UNIFIED PERIOD FILTER + LEDGER v2 + TRIAL v2 + DASHBOARD v2.1
@@ -13532,6 +13555,134 @@ label:has(#projectTeamUserSearch) {
 }
 
 </style>
+<style id="ap3-css">
+/* ════════════════════════════════════════════════════════════
+   AP v3 — Bills List + Sub-tabs (Vendor Statements/Recon/Aging)
+   Visual layer only; all existing AP form IDs preserved.
+   ════════════════════════════════════════════════════════════ */
+
+#screen-ap .ap3-subtabs{
+  display:flex;gap:6px;flex-wrap:wrap;
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:12px;padding:6px;
+}
+#screen-ap .ap3-subtab{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:8px 14px;border-radius:8px;border:1px solid transparent;
+  background:transparent;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+#screen-ap .ap3-subtab:hover{background:#f1f5f9;color:#0f172a}
+#screen-ap .ap3-subtab.ap3-subtab--active{
+  background:linear-gradient(120deg,#00284F,#00526e);color:#fff;
+  box-shadow:0 4px 12px rgba(0,40,79,.25);
+}
+#screen-ap .ap3-subtab svg{color:#00a8a8}
+#screen-ap .ap3-subtab.ap3-subtab--active svg{color:#7ee7e7}
+
+#screen-ap .ap3-listview{
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:14px;overflow:hidden;
+  box-shadow:0 1px 3px rgba(15,23,42,.05);
+}
+#screen-ap .ap3-lv-toolbar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:12px 14px;border-bottom:1px solid #eef2f6;background:#f8fafc;
+}
+#screen-ap .ap3-lv-search{flex:1 1 220px;min-width:0}
+#screen-ap .ap3-lv-input{
+  width:100%;height:38px;border:1px solid #cbd5e1;border-radius:9px;
+  padding:0 12px;font-size:13px;background:#fff;
+}
+#screen-ap .ap3-lv-input:focus{outline:none;border-color:#00a8a8;box-shadow:0 0 0 3px rgba(0,168,168,.14)}
+#screen-ap .ap3-lv-select{
+  height:38px;border:1px solid #cbd5e1;border-radius:9px;padding:0 10px;font-size:13px;background:#fff;cursor:pointer;
+}
+#screen-ap .ap3-lv-newbtn{
+  display:inline-flex;align-items:center;gap:7px;
+  height:38px;padding:0 16px;border-radius:9px;border:none;cursor:pointer;
+  background:linear-gradient(120deg,#00bcbc,#00d2d2);color:#04222e;
+  font-size:13px;font-weight:700;
+  box-shadow:0 4px 12px rgba(0,200,200,.3);
+  transition:transform .15s,box-shadow .15s;
+}
+#screen-ap .ap3-lv-newbtn:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,200,200,.4)}
+
+#screen-ap .ap3-lv-tablewrap{overflow-x:auto;max-height:calc(100vh - 380px);overflow-y:auto}
+#screen-ap .ap3-lv-table{width:100%;border-collapse:collapse;font-size:13px}
+#screen-ap .ap3-lv-table thead th{
+  position:sticky;top:0;z-index:2;
+  background:#f1f5f9;color:#52667a;font-size:10px;font-weight:800;
+  letter-spacing:.08em;text-transform:uppercase;
+  padding:11px 14px;border-bottom:1px solid #e2e8f0;white-space:nowrap;text-align:left;
+}
+#screen-ap .ap3-lv-table thead th.ap3-num{text-align:right}
+#screen-ap .ap3-lv-table thead th.ap3-actions-col{text-align:right;min-width:180px}
+#screen-ap .ap3-lv-table tbody td{
+  padding:11px 14px;border-bottom:1px solid #f1f5f9;color:#334155;vertical-align:middle;
+}
+#screen-ap .ap3-lv-table tbody td.ap3-num{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+#screen-ap .ap3-lv-table tbody tr:hover td{background:#f7feff}
+#screen-ap .ap3-lv-table tbody td.ap3-empty{text-align:center;color:#94a3b8;padding:24px}
+#screen-ap .ap3-lv-table .ap3-invno{font-weight:700;color:#0f172a}
+#screen-ap .ap3-lv-table .ap3-overdue{color:#e11d48;font-weight:700;font-size:11px}
+#screen-ap .ap3-lv-table .ap3-stpill{
+  display:inline-flex;align-items:center;gap:5px;
+  font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;
+  padding:3px 9px;border-radius:999px;border:1px solid transparent;
+}
+#screen-ap .ap3-lv-table .ap3-stpill[data-st="draft"]{background:#f1f5f9;color:#64748b;border-color:#e2e8f0}
+#screen-ap .ap3-lv-table .ap3-stpill[data-st="posted"]{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+#screen-ap .ap3-lv-table .ap3-stpill[data-st="paid"]{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+#screen-ap .ap3-lv-table .ap3-stpill[data-st="partial"]{background:#eff6ff;color:#1d4ed8;border-color:#c7dbfe}
+#screen-ap .ap3-lv-table .ap3-stpill[data-st="overdue"]{background:#fff1f2;color:#be123c;border-color:#fecdd3}
+#screen-ap .ap3-lv-table .ap3-stpill[data-st="void"]{background:#f5f5f5;color:#7b7b7b;border-color:#e5e5e5}
+
+#screen-ap .ap3-actbtn{
+  position:relative;display:inline-flex;align-items:center;gap:5px;
+  height:30px;padding:0 11px;border-radius:7px;
+  border:1px solid #cbd5e1;background:#fff;color:#334155;
+  font-size:11.5px;font-weight:600;cursor:pointer;
+}
+#screen-ap .ap3-actbtn:hover{border-color:#00a8a8;color:#0f172a}
+#screen-ap .ap3-actmenu{
+  position:absolute;right:0;top:calc(100% + 4px);z-index:50;
+  min-width:200px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;
+  box-shadow:0 12px 32px rgba(15,23,42,.15);padding:4px;display:none;
+}
+#screen-ap .ap3-actmenu.ap3-open{display:block}
+#screen-ap .ap3-actmenu button{
+  display:flex;width:100%;text-align:left;align-items:center;gap:8px;
+  padding:8px 11px;border:none;background:transparent;color:#334155;
+  font-size:12px;font-weight:600;cursor:pointer;border-radius:7px;
+}
+#screen-ap .ap3-actmenu button:hover{background:#f1f5f9;color:#0f172a}
+#screen-ap .ap3-actmenu button.ap3-act-danger{color:#be123c}
+#screen-ap .ap3-actmenu button.ap3-act-danger:hover{background:#fff1f2}
+#screen-ap .ap3-actmenu hr{border:none;border-top:1px solid #f1f5f9;margin:4px 0}
+
+#screen-ap .ap3-backbtn{
+  display:inline-flex;align-items:center;gap:6px;
+  height:32px;padding:0 12px;border-radius:8px;
+  border:1px solid #cbd5e1;background:#fff;color:#334155;
+  font-size:12px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+#screen-ap .ap3-backbtn:hover{border-color:#00a8a8;color:#0f172a;background:#f6fdfd;transform:translateX(-2px)}
+
+#screen-ap .ap3-controlshost{
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:14px;padding:18px;box-shadow:0 1px 3px rgba(15,23,42,.05);
+  min-height:300px;
+}
+
+#screen-ap .ap3-formgrid{margin-top:14px}
+
+@media (max-width:640px){
+  #screen-ap .ap3-lv-table{font-size:12px}
+  #screen-ap .ap3-lv-table thead th,#screen-ap .ap3-lv-table tbody td{padding:8px 10px}
+}
+</style>
 <style id="ar3m-css">
 /* ════════════════════════════════════════════════════════════
    AR m — mobile touch polish for the Accounts Receivable v2
@@ -13548,6 +13699,173 @@ label:has(#projectTeamUserSearch) {
   #screen-ar aside[id$="Pane"]{border-radius:14px;box-shadow:0 18px 50px rgba(2,12,27,.22)}
   #screen-ar .ar2-seg{width:100%}
   #screen-ar .ar2-seg button{flex:1 1 auto;justify-content:center;height:42px}
+}
+</style>
+<style id="ar3-css">
+/* ════════════════════════════════════════════════════════════
+   AR v3 — Invoice List + KPIs + Sub-tabs (Statements/Recon/Aging)
+   Visual layer only; all existing AR form IDs preserved.
+   ════════════════════════════════════════════════════════════ */
+
+#screen-ar .ar3-kpis{
+  display:grid;
+  grid-template-columns:repeat(5,minmax(0,1fr));
+  gap:12px;
+}
+#screen-ar .ar3-kpi{
+  position:relative;overflow:hidden;
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:14px;padding:13px 15px 12px;
+  box-shadow:0 1px 3px rgba(15,23,42,.05);
+}
+#screen-ar .ar3-kpi::before{
+  content:"";position:absolute;left:0;top:0;bottom:0;width:4px;
+  background:var(--fs-navy,#00284F);
+}
+#screen-ar .ar3-kpi[data-tone="navy"]::before{background:#00284F}
+#screen-ar .ar3-kpi[data-tone="rose"]::before{background:#e11d48}
+#screen-ar .ar3-kpi[data-tone="teal"]::before{background:#00a8a8}
+#screen-ar .ar3-kpi[data-tone="amber"]::before{background:#f59e0b}
+#screen-ar .ar3-kpi[data-tone="green"]::before{background:#10b981}
+#screen-ar .ar3-kpi-label{
+  font-size:10.5px;font-weight:700;letter-spacing:.09em;text-transform:uppercase;color:#64748b;
+}
+#screen-ar .ar3-kpi-val{
+  font-size:20px;font-weight:800;color:#0f172a;font-variant-numeric:tabular-nums;margin-top:6px;
+}
+#screen-ar .ar3-kpi-sub{font-size:11px;color:#94a3b8;margin-top:2px}
+
+/* Sub-tabs */
+#screen-ar .ar3-subtabs{
+  display:flex;gap:6px;flex-wrap:wrap;
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:12px;padding:6px;
+}
+#screen-ar .ar3-subtab{
+  display:inline-flex;align-items:center;gap:7px;
+  padding:8px 14px;border-radius:8px;border:1px solid transparent;
+  background:transparent;color:#64748b;font-size:12.5px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+#screen-ar .ar3-subtab:hover{background:#f1f5f9;color:#0f172a}
+#screen-ar .ar3-subtab.ar3-subtab--active{
+  background:linear-gradient(120deg,#00284F,#00526e);color:#fff;
+  box-shadow:0 4px 12px rgba(0,40,79,.25);
+}
+#screen-ar .ar3-subtab svg{color:#00a8a8}
+#screen-ar .ar3-subtab.ar3-subtab--active svg{color:#7ee7e7}
+
+/* Invoice list view */
+#screen-ar .ar3-listview{
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:14px;overflow:hidden;
+  box-shadow:0 1px 3px rgba(15,23,42,.05);
+}
+#screen-ar .ar3-lv-toolbar{
+  display:flex;align-items:center;gap:10px;flex-wrap:wrap;
+  padding:12px 14px;border-bottom:1px solid #eef2f6;background:#f8fafc;
+}
+#screen-ar .ar3-lv-search{flex:1 1 220px;min-width:0}
+#screen-ar .ar3-lv-input{
+  width:100%;height:38px;border:1px solid #cbd5e1;border-radius:9px;
+  padding:0 12px;font-size:13px;background:#fff;
+}
+#screen-ar .ar3-lv-input:focus{outline:none;border-color:#00a8a8;box-shadow:0 0 0 3px rgba(0,168,168,.14)}
+#screen-ar .ar3-lv-select{
+  height:38px;border:1px solid #cbd5e1;border-radius:9px;padding:0 10px;font-size:13px;background:#fff;cursor:pointer;
+}
+#screen-ar .ar3-lv-newbtn{
+  display:inline-flex;align-items:center;gap:7px;
+  height:38px;padding:0 16px;border-radius:9px;border:none;cursor:pointer;
+  background:linear-gradient(120deg,#00bcbc,#00d2d2);color:#04222e;
+  font-size:13px;font-weight:700;
+  box-shadow:0 4px 12px rgba(0,200,200,.3);
+  transition:transform .15s,box-shadow .15s;
+}
+#screen-ar .ar3-lv-newbtn:hover{transform:translateY(-1px);box-shadow:0 6px 16px rgba(0,200,200,.4)}
+
+#screen-ar .ar3-lv-tablewrap{overflow-x:auto;max-height:calc(100vh - 380px);overflow-y:auto}
+#screen-ar .ar3-lv-table{width:100%;border-collapse:collapse;font-size:13px}
+#screen-ar .ar3-lv-table thead th{
+  position:sticky;top:0;z-index:2;
+  background:#f1f5f9;color:#52667a;font-size:10px;font-weight:800;
+  letter-spacing:.08em;text-transform:uppercase;
+  padding:11px 14px;border-bottom:1px solid #e2e8f0;white-space:nowrap;text-align:left;
+}
+#screen-ar .ar3-lv-table thead th.ar3-num{text-align:right}
+#screen-ar .ar3-lv-table thead th.ar3-actions-col{text-align:right;min-width:180px}
+#screen-ar .ar3-lv-table tbody td{
+  padding:11px 14px;border-bottom:1px solid #f1f5f9;color:#334155;vertical-align:middle;
+}
+#screen-ar .ar3-lv-table tbody td.ar3-num{text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+#screen-ar .ar3-lv-table tbody tr:hover td{background:#f7feff}
+#screen-ar .ar3-lv-table tbody td.ar3-empty{text-align:center;color:#94a3b8;padding:24px}
+#screen-ar .ar3-lv-table .ar3-invno{font-weight:700;color:#0f172a}
+#screen-ar .ar3-lv-table .ar3-overdue{
+  color:#e11d48;font-weight:700;font-size:11px;
+}
+#screen-ar .ar3-lv-table .ar3-stpill{
+  display:inline-flex;align-items:center;gap:5px;
+  font-size:10px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;
+  padding:3px 9px;border-radius:999px;border:1px solid transparent;
+}
+#screen-ar .ar3-lv-table .ar3-stpill[data-st="draft"]{background:#f1f5f9;color:#64748b;border-color:#e2e8f0}
+#screen-ar .ar3-lv-table .ar3-stpill[data-st="posted"]{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+#screen-ar .ar3-lv-table .ar3-stpill[data-st="paid"]{background:#ecfdf5;color:#047857;border-color:#a7f3d0}
+#screen-ar .ar3-lv-table .ar3-stpill[data-st="partial"]{background:#eff6ff;color:#1d4ed8;border-color:#c7dbfe}
+#screen-ar .ar3-lv-table .ar3-stpill[data-st="overdue"]{background:#fff1f2;color:#be123c;border-color:#fecdd3}
+#screen-ar .ar3-lv-table .ar3-stpill[data-st="void"]{background:#f5f5f5;color:#7b7b7b;border-color:#e5e5e5}
+
+/* Action menu */
+#screen-ar .ar3-actbtn{
+  position:relative;display:inline-flex;align-items:center;gap:5px;
+  height:30px;padding:0 11px;border-radius:7px;
+  border:1px solid #cbd5e1;background:#fff;color:#334155;
+  font-size:11.5px;font-weight:600;cursor:pointer;
+}
+#screen-ar .ar3-actbtn:hover{border-color:#00a8a8;color:#0f172a}
+#screen-ar .ar3-actmenu{
+  position:absolute;right:0;top:calc(100% + 4px);z-index:50;
+  min-width:200px;background:#fff;border:1px solid #e2e8f0;border-radius:10px;
+  box-shadow:0 12px 32px rgba(15,23,42,.15);padding:4px;display:none;
+}
+#screen-ar .ar3-actmenu.ar3-open{display:block}
+#screen-ar .ar3-actmenu button{
+  display:flex;width:100%;text-align:left;align-items:center;gap:8px;
+  padding:8px 11px;border:none;background:transparent;color:#334155;
+  font-size:12px;font-weight:600;cursor:pointer;border-radius:7px;
+}
+#screen-ar .ar3-actmenu button:hover{background:#f1f5f9;color:#0f172a}
+#screen-ar .ar3-actmenu button.ar3-act-danger{color:#be123c}
+#screen-ar .ar3-actmenu button.ar3-act-danger:hover{background:#fff1f2}
+#screen-ar .ar3-actmenu hr{border:none;border-top:1px solid #f1f5f9;margin:4px 0}
+
+/* Back button in invoice form */
+#screen-ar .ar3-backbtn{
+  display:inline-flex;align-items:center;gap:6px;
+  height:32px;padding:0 12px;border-radius:8px;
+  border:1px solid #cbd5e1;background:#fff;color:#334155;
+  font-size:12px;font-weight:600;cursor:pointer;
+  transition:all .15s ease;
+}
+#screen-ar .ar3-backbtn:hover{border-color:#00a8a8;color:#0f172a;background:#f6fdfd;transform:translateX(-2px)}
+
+/* Controls host (Statements/Recon/Aging) */
+#screen-ar .ar3-controlshost{
+  background:#fff;border:1px solid var(--fs-border,#e2e8f0);
+  border-radius:14px;padding:18px;box-shadow:0 1px 3px rgba(15,23,42,.05);
+  min-height:300px;
+}
+
+#screen-ar .ar3-formgrid{margin-top:14px}
+
+@media (max-width:1100px){
+  #screen-ar .ar3-kpis{grid-template-columns:repeat(2,1fr)}
+}
+@media (max-width:640px){
+  #screen-ar .ar3-kpis{grid-template-columns:1fr}
+  #screen-ar .ar3-lv-table{font-size:12px}
+  #screen-ar .ar3-lv-table thead th,#screen-ar .ar3-lv-table tbody td{padding:8px 10px}
 }
 </style>
 <style id="rev2-css">
@@ -18399,6 +18717,22 @@ body{
         <section id="screen-journal" class="screen">
           <div class="w-full flex flex-col gap-4">
 
+            <!-- ── Ledger Desk tab bar (Ledger / Trial Balance / Journal) ── -->
+            <div class="lddesk-tabs" id="ldDeskTabs">
+              <button type="button" class="lddesk-tab" data-lddesk-tab="ledger" onclick="window.switchScreen('ledger')">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                General Ledger
+              </button>
+              <button type="button" class="lddesk-tab" data-lddesk-tab="trial" onclick="window.switchScreen('trial')">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/></svg>
+                Trial Balance
+              </button>
+              <button type="button" class="lddesk-tab lddesk-tab--active" data-lddesk-tab="journal">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                Journal
+              </button>
+            </div>
+
             <!-- ── Screen intro ─────────────────────────────── -->
             <div class="jv2-intro">
               <div>
@@ -19389,6 +19723,22 @@ body{
                 <section id="screen-ledger" class="screen">
           <div class="lg2-wrap">
 
+            <!-- ── Ledger Desk tab bar (Ledger / Trial Balance / Journal) ── -->
+            <div class="lddesk-tabs" id="ldDeskTabsLedger">
+              <button type="button" class="lddesk-tab lddesk-tab--active" data-lddesk-tab="ledger">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                General Ledger
+              </button>
+              <button type="button" class="lddesk-tab" data-lddesk-tab="trial" onclick="window.switchScreen('trial')">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/></svg>
+                Trial Balance
+              </button>
+              <button type="button" class="lddesk-tab" data-lddesk-tab="journal" onclick="window.switchScreen('journal')">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                Journal
+              </button>
+            </div>
+
             <!-- ═══ Screen intro ═══ -->
             <div class="flex flex-wrap items-end justify-between gap-4 mb-5">
               <div>
@@ -19456,6 +19806,22 @@ body{
         <!-- Trial Balance -->
                 <section id="screen-trial" class="screen">
           <div class="tb2-wrap">
+
+            <!-- ── Ledger Desk tab bar (Ledger / Trial Balance / Journal) ── -->
+            <div class="lddesk-tabs" id="ldDeskTabsTrial">
+              <button type="button" class="lddesk-tab" data-lddesk-tab="ledger" onclick="window.switchScreen('ledger')">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1 0-5H20"/></svg>
+                General Ledger
+              </button>
+              <button type="button" class="lddesk-tab lddesk-tab--active" data-lddesk-tab="trial">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="m16 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="m2 16 3-8 3 8c-.87.65-1.92 1-3 1s-2.13-.35-3-1Z"/><path d="M7 21h10"/><path d="M12 3v18"/></svg>
+                Trial Balance
+              </button>
+              <button type="button" class="lddesk-tab" data-lddesk-tab="journal" onclick="window.switchScreen('journal')">
+                <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+                Journal
+              </button>
+            </div>
 
             <!-- ═══ Screen intro ═══ -->
             <div class="flex flex-wrap items-end justify-between gap-4 mb-5">
@@ -22910,15 +23276,107 @@ body{
             </div>
           </div>
 
+          <!-- ═══ AR v3 · KPI strip + sub-tabs (Invoices list / Statements / Reconciliation / Aging) ═══ -->
+          <div class="ar3-kpis" id="ar3Kpis" style="margin-top:14px">
+            <div class="ar3-kpi" data-tone="navy">
+              <div class="ar3-kpi-head"><span class="ar3-kpi-label">Total Outstanding</span></div>
+              <div class="ar3-kpi-val" id="ar3KpiOutstanding">—</div>
+              <div class="ar3-kpi-sub" id="ar3KpiOutstandingSub">unpaid invoices</div>
+            </div>
+            <div class="ar3-kpi" data-tone="rose">
+              <div class="ar3-kpi-head"><span class="ar3-kpi-label">Overdue</span></div>
+              <div class="ar3-kpi-val" id="ar3KpiOverdue">—</div>
+              <div class="ar3-kpi-sub" id="ar3KpiOverdueSub">past due date</div>
+            </div>
+            <div class="ar3-kpi" data-tone="teal">
+              <div class="ar3-kpi-head"><span class="ar3-kpi-label">Collected (Period)</span></div>
+              <div class="ar3-kpi-val" id="ar3KpiCollected">—</div>
+              <div class="ar3-kpi-sub" id="ar3KpiCollectedSub">receipts this period</div>
+            </div>
+            <div class="ar3-kpi" data-tone="amber">
+              <div class="ar3-kpi-head"><span class="ar3-kpi-label">Avg Days to Pay</span></div>
+              <div class="ar3-kpi-val" id="ar3KpiAvgDays">—</div>
+              <div class="ar3-kpi-sub" id="ar3KpiAvgDaysSub">collection cycle</div>
+            </div>
+            <div class="ar3-kpi" data-tone="green">
+              <div class="ar3-kpi-head"><span class="ar3-kpi-label">Draft Invoices</span></div>
+              <div class="ar3-kpi-val" id="ar3KpiDrafts">—</div>
+              <div class="ar3-kpi-sub" id="ar3KpiDraftsSub">awaiting approval</div>
+            </div>
+          </div>
+
+          <!-- AR sub-tabs: Invoices list | Statements | Reconciliation | Aging -->
+          <div class="ar3-subtabs" id="ar3SubTabs" style="margin-top:14px">
+            <button type="button" class="ar3-subtab ar3-subtab--active" data-ar3-tab="invoices">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              Invoice List
+            </button>
+            <button type="button" class="ar3-subtab" data-ar3-tab="statements">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              Customer Statements
+            </button>
+            <button type="button" class="ar3-subtab" data-ar3-tab="reconciliation">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/><path d="m9 6 2 2 4-4"/></svg>
+              AR Reconciliation
+            </button>
+            <button type="button" class="ar3-subtab" data-ar3-tab="aging">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+              AR Aging
+            </button>
+          </div>
+
+          <!-- ═══ AR Invoice List view (default) ═══ -->
+          <section id="ar3InvoiceListView" class="ar3-listview">
+            <div class="ar3-lv-toolbar">
+              <div class="ar3-lv-search">
+                <input type="search" id="ar3InvSearch" placeholder="Search invoice #, customer..." class="ar3-lv-input">
+              </div>
+              <div class="ar3-lv-filters">
+                <select id="ar3InvFilter" class="ar3-lv-select">
+                  <option value="all">All invoices</option>
+                  <option value="open" selected>Open</option>
+                  <option value="overdue">Overdue</option>
+                  <option value="draft">Draft</option>
+                  <option value="posted">Posted</option>
+                  <option value="paid">Paid</option>
+                </select>
+              </div>
+              <button type="button" id="ar3NewInvoiceBtn" class="ar3-lv-newbtn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                New Invoice
+              </button>
+            </div>
+            <div class="ar3-lv-tablewrap">
+              <table class="ar3-lv-table">
+                <thead>
+                  <tr>
+                    <th>Invoice #</th>
+                    <th>Customer</th>
+                    <th class="ar3-num">Amount</th>
+                    <th>Invoice Date</th>
+                    <th>Due Date</th>
+                    <th>Status</th>
+                    <th class="ar3-actions-col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="ar3InvoiceListBody">
+                  <tr><td colspan="7" class="ar3-empty">Loading invoices…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- AR control-room tabs host (Statements / Reconciliation / Aging rendered here) -->
+          <section id="ar3ControlsHost" class="ar3-controlshost" style="display:none"></section>
 
           <!-- Hidden ids -->
           <input type="hidden" id="invId" value="">
           <input type="hidden" id="quoteId" value="">
 
           <!-- =========================================================
-              MAIN AR GRID
+              MAIN AR GRID (invoice form + quotes — hidden behind "New Invoice")
               ========================================================= -->
-          <div id="arGrid" class="grid grid-cols-1 gap-4">
+          <div id="arGrid" class="grid grid-cols-1 gap-4 ar3-formgrid" style="display:none">
 
             <!-- =========================
                 INVOICE OVERLAY + PANES
@@ -22972,6 +23430,10 @@ body{
               
               <div class="ar2-head">
                 <div class="ar2-title">
+                  <button type="button" id="ar3BackToList" class="ar3-backbtn" title="Back to invoice list">
+                    <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                    Back
+                  </button>
                   <span class="ar2-title-ico">
                     <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="12" y1="18" x2="12" y2="12"/><polyline points="9 15 12 18 15 15"/></svg>
                   </span>
@@ -25432,6 +25894,70 @@ body{
 
 <!--ap2-intro-end-->
 
+          <!-- ═══ AP v3 · Sub-tabs (Bills list / Vendor Statements / Reconciliation / Aging) ═══ -->
+          <div class="ap3-subtabs" id="ap3SubTabs" style="margin-top:14px">
+            <button type="button" class="ap3-subtab ap3-subtab--active" data-ap3-tab="bills">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>
+              Bills List
+            </button>
+            <button type="button" class="ap3-subtab" data-ap3-tab="statements">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+              Vendor Statements
+            </button>
+            <button type="button" class="ap3-subtab" data-ap3-tab="reconciliation">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 6h18M3 12h18M3 18h18"/><path d="m9 6 2 2 4-4"/></svg>
+              AP Reconciliation
+            </button>
+            <button type="button" class="ap3-subtab" data-ap3-tab="aging">
+              <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 3"/></svg>
+              AP Aging
+            </button>
+          </div>
+
+          <!-- ═══ AP Bills List view (default) ═══ -->
+          <section id="ap3BillsListView" class="ap3-listview">
+            <div class="ap3-lv-toolbar">
+              <div class="ap3-lv-search">
+                <input type="search" id="ap3BillSearch" placeholder="Search bill #, vendor..." class="ap3-lv-input">
+              </div>
+              <div class="ap3-lv-filters">
+                <select id="ap3BillFilter" class="ap3-lv-select">
+                  <option value="all">All bills</option>
+                  <option value="open" selected>Open</option>
+                  <option value="overdue">Overdue</option>
+                  <option value="draft">Draft</option>
+                  <option value="posted">Posted</option>
+                  <option value="paid">Paid</option>
+                </select>
+              </div>
+              <button type="button" id="ap3NewBillBtn" class="ap3-lv-newbtn">
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M5 12h14"/></svg>
+                New Bill
+              </button>
+            </div>
+            <div class="ap3-lv-tablewrap">
+              <table class="ap3-lv-table">
+                <thead>
+                  <tr>
+                    <th>Bill #</th>
+                    <th>Vendor</th>
+                    <th class="ap3-num">Amount</th>
+                    <th>Bill Date</th>
+                    <th>Due Date</th>
+                    <th>Status</th>
+                    <th class="ap3-actions-col">Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="ap3BillListBody">
+                  <tr><td colspan="7" class="ap3-empty">Loading bills…</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- AP control-room tabs host (Vendor Statements / Reconciliation / Aging rendered here) -->
+          <section id="ap3ControlsHost" class="ap3-controlshost" style="display:none"></section>
+
           <!-- Hidden ids -->
           <input type="hidden" id="billId" value="">
           <input type="hidden" id="billGrniLinksJson" value="[]">
@@ -25442,7 +25968,7 @@ body{
           <!-- =========================================================
               AP TOP ROW
               ========================================================= -->
-          <div id="apTopRow" class="flex items-center justify-between mb-2">
+          <div id="apTopRow" class="flex items-center justify-between mb-2 ap3-formgrid" style="display:none">
             <div class="flex gap-2">
               <button id="btnToggleVendorsAP" type="button" class="btn">Vendors</button>
               <button id="btnToggleBillDrafts" type="button" class="btn">Draft bills</button>
@@ -25450,9 +25976,9 @@ body{
           </div>
 
           <!-- =========================================================
-              MAIN AP GRID
+              MAIN AP GRID (bill form — hidden behind "New Bill")
               ========================================================= -->
-          <div id="apGrid" class="grid grid-cols-1 gap-4">
+          <div id="apGrid" class="grid grid-cols-1 gap-4 ap3-formgrid" style="display:none">
 
             <!-- Overlay -->
             <div id="apOverlay" class="hidden fixed inset-0 z-[80] bg-black/20"></div>
@@ -25519,6 +26045,10 @@ body{
             <section id="apBillPane" class="card p-4 shadow-sage overflow-hidden flex flex-col">
 
               <div class="flex items-center gap-3 flex-wrap">
+                <button type="button" id="ap3BackToList" class="ap3-backbtn" title="Back to bills list">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M19 12H5M12 19l-7-7 7-7"/></svg>
+                  Back
+                </button>
                 <h3 class="font-bold">Enter Bill</h3>
                 <span id="billStatus" class="pill">Draft</span>
 
@@ -41037,6 +41567,7 @@ body{
     /* ═══ CUSTOM INVOICE TEMPLATES & LIVE BANK FEEDS MODULES ═══ */
     loadScript("/invoice_templates_ui.js?v=20261127d");
     loadScript("/bank_feeds_ui.js?v=20261125a");
+    loadScript("/ai_copilot_ui.js?v=20261202a");
 </script>
 <!-- v3: demo inline PAYE validate bridge removed — the REAL engine is restored via /tax-filing-dashboard-integration.js?v=20260818a in the loader chain; it strips the inline onclick and binds the Validate button itself -->
 

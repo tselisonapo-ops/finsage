@@ -282,6 +282,7 @@ from BackEnd.Services.control.control_subscriptions import subscriptions_bp
 
 from BackEnd.Services.control.control_automation import control_automation_bp
 from BackEnd.Services.receipt_scan_routes import receipt_scan_bp
+from BackEnd.Services.routes.ai_copilot_routes import ai_copilot_bp
 from BackEnd.Services.entitlements_endpoint import entitlements_bp
 from BackEnd.Services.practice_endpoint import practice_bp
 from BackEnd.Services.subscription_jobs import register_subscription_jobs
@@ -781,6 +782,7 @@ app.register_blueprint(control_notifications_bp)
 app.register_blueprint(control_audit_bp)
 app.register_blueprint(control_automation_bp)
 app.register_blueprint(receipt_scan_bp)
+app.register_blueprint(ai_copilot_bp)
 app.register_blueprint(entitlements_bp)
 app.register_blueprint(practice_bp)
 app.register_blueprint(subscriptions_bp)

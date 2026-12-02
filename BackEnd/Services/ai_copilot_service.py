@@ -1,0 +1,910 @@
+"""
+BackEnd/Services/ai_copilot_service.py
+
+FinSage AI Financial Copilot powered by the Google Gemini Interactions API
+(google-genai SDK, model: gemini-4-hydrogen).
+
+Capabilities:
+  - Stateful multi-turn conversations via previous_interaction_id
+  - Read-only live ledger Function Calling strictly scoped to the authenticated company_id
+  - Server-Sent Events (SSE) token streaming with tool-progress events
+  - Multimodal attachment analysis (receipt/invoice/statement images & PDFs)
+  - Structured Executive Financial Brief generation via response_format JSON schema
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import os
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any, Dict, Generator, List, Optional, Tuple
+
+from BackEnd.Services.periods import parse_date_maybe, resolve_period
+
+DEFAULT_GEMINI_MODEL = "gemini-4-hydrogen"
+MAX_TOOL_ROUNDS = 6
+MAX_ATTACHMENT_BYTES = 10 * 1024 * 1024  # 10 MB
+ALLOWED_ATTACHMENT_MIMES = {
+    "image/png",
+    "image/jpeg",
+    "image/jpg",
+    "image/webp",
+    "application/pdf",
+}
+
+_TOOL_LABELS = {
+    "get_company_profile": "Loading company profile",
+    "get_profit_and_loss": "Querying Profit & Loss",
+    "get_trial_balance_snapshot": "Inspecting Trial Balance",
+    "get_cashflow_summary": "Analyzing Cash Flow",
+    "get_ar_ap_aging": "Checking AR & AP Aging",
+    "get_recent_journals": "Reviewing Recent Journals",
+}
+
+_COPILOT_SYSTEM_PROMPT = """You are FinSage AI Copilot, a sharp, reliable Virtual CFO and IFRS-aware accounting assistant embedded inside the FinSage Web App.
+
+Guidelines:
+1. Always ground company-specific financial answers in live data retrieved via your function tools. Never invent account balances, invoice numbers, or financial figures.
+2. All amounts should clearly show the company's reporting currency (e.g. ZAR, USD) when known.
+3. Explain accounting numbers clearly and concisely for business owners, accountants, and practitioners. Use clean markdown headings, short bullet lists, or compact tables where helpful.
+4. When the user attaches an image or PDF (e.g. a receipt, supplier invoice, bank statement, or financial document), extract the key details accurately and cross-check against FinSage's live ledger tools when relevant.
+5. You are strictly read-only: if the user asks to post a journal, approve a bill, or modify records, explain the exact figures/accounts they should review and direct them to the appropriate FinSage screen (e.g. General Journal, Accounts Payable, Bank Feeds, Reports).
+6. If a tool returns empty data or zero balances for a period, state that clearly and suggest checking another period preset (e.g. this_year, prev_year, ytd) or verifying posted journals."""
+
+
+def get_gemini_api_key() -> str:
+    return (os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY") or "").strip()
+
+
+def get_gemini_model() -> str:
+    return (os.getenv("FS_GEMINI_MODEL") or DEFAULT_GEMINI_MODEL).strip() or DEFAULT_GEMINI_MODEL
+
+
+def is_sdk_available() -> bool:
+    try:
+        from google import genai  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
+def get_copilot_status() -> Dict[str, Any]:
+    sdk_ok = is_sdk_available()
+    key_ok = bool(get_gemini_api_key())
+    return {
+        "ok": True,
+        "configured": sdk_ok and key_ok,
+        "sdk_installed": sdk_ok,
+        "api_key_configured": key_ok,
+        "model": get_gemini_model(),
+    }
+
+
+def _create_client():
+    api_key = get_gemini_api_key()
+    if not api_key:
+        raise RuntimeError(
+            "GEMINI_API_KEY is not configured. Set GEMINI_API_KEY in BackEnd/Services/.env to enable FinSage AI Copilot."
+        )
+    try:
+        from google import genai
+    except ImportError as exc:
+        raise RuntimeError(
+            "google-genai SDK is not installed. Run: pip install -U google-genai"
+        ) from exc
+    return genai.Client(api_key=api_key)
+
+
+def _json_default(obj: Any) -> Any:
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, (date, datetime)):
+        return obj.isoformat()
+    return str(obj)
+
+
+def _to_float(val: Any) -> float:
+    try:
+        return round(float(val or 0.0), 2)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _resolve_company_dates(
+    db_service: Any,
+    company_id: int,
+    preset: Optional[str] = None,
+    date_from: Optional[str] = None,
+    date_to: Optional[str] = None,
+) -> Tuple[Dict[str, Any], date, date, str]:
+    company = db_service.get_company(company_id)
+    if not company:
+        raise ValueError(f"Company {company_id} not found")
+
+    df = parse_date_maybe(date_from) if date_from else None
+    dt = parse_date_maybe(date_to) if date_to else None
+    period = resolve_period(
+        fin_year_start=parse_date_maybe(company.get("fin_year_start")),
+        preset=preset or "this_year",
+        date_from=df,
+        date_to=dt,
+        first_reporting_period_start=parse_date_maybe(company.get("first_reporting_period_start")),
+        financial_year_end_month=company.get("financial_year_end_month"),
+        financial_year_end_day=company.get("financial_year_end_day"),
+    )
+    return company, period["from"], period["to"], str(period.get("label") or "")
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Read-only FinSage ledger tools (strictly scoped to authenticated company_id)
+# ──────────────────────────────────────────────────────────────────────────────
+
+def _tool_get_company_profile(db_service: Any, company_id: int, _args: Dict[str, Any]) -> Dict[str, Any]:
+    company = db_service.get_company(company_id) or {}
+    if not company:
+        return {"error": f"Company {company_id} not found"}
+    return {
+        "company_id": int(company_id),
+        "name": company.get("name") or "",
+        "currency": company.get("currency") or "ZAR",
+        "industry": company.get("industry") or "",
+        "sub_industry": company.get("sub_industry") or "",
+        "country": company.get("country") or "",
+        "fin_year_start": str(company.get("fin_year_start") or ""),
+        "financial_year_end_month": company.get("financial_year_end_month"),
+        "financial_year_end_day": company.get("financial_year_end_day"),
+        "inventory_mode": company.get("inventory_mode") or "",
+        "vat_number": company.get("vat") or "",
+    }
+
+
+def _tool_get_profit_and_loss(db_service: Any, company_id: int, args: Dict[str, Any]) -> Dict[str, Any]:
+    company, d_from, d_to, label = _resolve_company_dates(
+        db_service,
+        company_id,
+        preset=args.get("preset"),
+        date_from=args.get("date_from"),
+        date_to=args.get("date_to"),
+    )
+    summary_rows = db_service.get_pnl_mini(company_id, d_from, d_to) or []
+
+    tb_rows = db_service.get_trial_balance(company_id, d_from, d_to) or []
+    revenue_accounts: List[Dict[str, Any]] = []
+    expense_accounts: List[Dict[str, Any]] = []
+
+    for r in tb_rows:
+        cat = str(r.get("category") or "").lower()
+        sec = str(r.get("section") or "").lower()
+        dr = _to_float(r.get("debit_total"))
+        cr = _to_float(r.get("credit_total"))
+        net = round(cr - dr, 2)
+        if abs(net) < 0.01:
+            continue
+        item = {
+            "code": r.get("account") or r.get("code") or "",
+            "name": r.get("name") or "",
+            "category": r.get("category") or "",
+            "amount": abs(net),
+        }
+        if "revenue" in cat or "income" in cat or "revenue" in sec:
+            revenue_accounts.append(item)
+        elif "expense" in cat or "cogs" in cat or "cost of sales" in cat or "operating" in sec:
+            expense_accounts.append(item)
+
+    revenue_accounts.sort(key=lambda x: x["amount"], reverse=True)
+    expense_accounts.sort(key=lambda x: x["amount"], reverse=True)
+
+    return {
+        "currency": company.get("currency") or "ZAR",
+        "period": {"from": d_from.isoformat(), "to": d_to.isoformat(), "label": label},
+        "summary": summary_rows,
+        "top_revenue_accounts": revenue_accounts[:10],
+        "top_expense_accounts": expense_accounts[:12],
+    }
+
+
+def _tool_get_trial_balance_snapshot(db_service: Any, company_id: int, args: Dict[str, Any]) -> Dict[str, Any]:
+    company = db_service.get_company(company_id) or {}
+    as_of = parse_date_maybe(args.get("as_of")) or date.today()
+    category_filter = str(args.get("category") or "all").strip().lower()
+    search = str(args.get("search") or "").strip().lower()
+
+    rows = db_service.get_trial_balance_with_meta(company_id, None, as_of) or []
+    filtered: List[Dict[str, Any]] = []
+    total_dr = 0.0
+    total_cr = 0.0
+
+    for r in rows:
+        dr = _to_float(r.get("debit_total") if r.get("debit_total") is not None else r.get("debit"))
+        cr = _to_float(r.get("credit_total") if r.get("credit_total") is not None else r.get("credit"))
+        closing = _to_float(
+            r.get("closing_balance") if r.get("closing_balance") is not None else (dr - cr)
+        )
+        total_dr += dr
+        total_cr += cr
+
+        if abs(closing) < 0.01 and abs(dr) < 0.01 and abs(cr) < 0.01:
+            continue
+
+        cat = str(r.get("category") or "")
+        sec = str(r.get("section") or "")
+        name = str(r.get("name") or "")
+        code = str(r.get("account") or r.get("code") or "")
+
+        if category_filter not in ("", "all"):
+            hay_cat = f"{cat} {sec}".lower()
+            if category_filter not in hay_cat:
+                continue
+        if search and search not in f"{code} {name} {cat}".lower():
+            continue
+
+        filtered.append({
+            "code": code,
+            "name": name,
+            "section": sec,
+            "category": cat,
+            "debit_total": dr,
+            "credit_total": cr,
+            "closing_balance": closing,
+        })
+
+    filtered.sort(key=lambda x: abs(x["closing_balance"]), reverse=True)
+    return {
+        "currency": company.get("currency") or "ZAR",
+        "as_of": as_of.isoformat(),
+        "total_debits": round(total_dr, 2),
+        "total_credits": round(total_cr, 2),
+        "account_count_returned": min(len(filtered), 60),
+        "total_non_zero_accounts": len(filtered),
+        "accounts": filtered[:60],
+    }
+
+
+def _tool_get_cashflow_summary(db_service: Any, company_id: int, args: Dict[str, Any]) -> Dict[str, Any]:
+    company, d_from, d_to, label = _resolve_company_dates(
+        db_service,
+        company_id,
+        preset=args.get("preset"),
+        date_from=args.get("date_from"),
+        date_to=args.get("date_to"),
+    )
+    method = str(args.get("method") or "direct").strip().lower()
+    if method not in ("direct", "indirect"):
+        method = "direct"
+
+    rows = db_service.get_cashflow_mini(
+        company_id=company_id,
+        date_from=d_from,
+        date_to=d_to,
+        method=method,
+        compare="none",
+    ) or []
+
+    # Also summarize cash/bank balances from TB as at d_to
+    tb_rows = db_service.get_trial_balance_with_meta(company_id, None, d_to) or []
+    cash_accounts = []
+    cash_total = 0.0
+    for r in tb_rows:
+        name = str(r.get("name") or "")
+        cat = str(r.get("category") or "")
+        code = str(r.get("account") or "")
+        if "cash" in name.lower() or "bank" in name.lower() or "cash" in cat.lower():
+            if "bank charges" in name.lower() or "bank fee" in name.lower():
+                continue
+            bal = _to_float(r.get("closing_balance"))
+            if abs(bal) >= 0.01 or code.startswith("BS_CA_10"):
+                cash_accounts.append({"code": code, "name": name, "balance": bal})
+                cash_total += bal
+
+    return {
+        "currency": company.get("currency") or "ZAR",
+        "period": {"from": d_from.isoformat(), "to": d_to.isoformat(), "label": label},
+        "method": method,
+        "cashflow_sections": rows,
+        "cash_and_bank_total": round(cash_total, 2),
+        "cash_and_bank_accounts": cash_accounts[:15],
+    }
+
+
+def _tool_get_ar_ap_aging(db_service: Any, company_id: int, args: Dict[str, Any]) -> Dict[str, Any]:
+    company = db_service.get_company(company_id) or {}
+    as_at = parse_date_maybe(args.get("as_at")) or date.today()
+
+    ar_report = db_service.get_ar_aging_report(company_id, as_at=as_at) or {}
+    ap_report = db_service.get_ap_aging_report(company_id, as_at=as_at) or {}
+
+    try:
+        ar_ctrl = db_service.get_ar_control_balance(company_id, as_of=as_at)
+    except Exception:
+        ar_ctrl = None
+    try:
+        ap_ctrl = db_service.get_ap_control_balance(company_id, as_of=as_at)
+    except Exception:
+        ap_ctrl = None
+
+    ar_customers = sorted(
+        ar_report.get("customers") or [],
+        key=lambda c: _to_float((c.get("buckets") or {}).get("total")),
+        reverse=True,
+    )[:10]
+
+    ap_vendors = sorted(
+        ap_report.get("vendors") or [],
+        key=lambda v: _to_float(v.get("total")),
+        reverse=True,
+    )[:10]
+
+    return {
+        "currency": company.get("currency") or "ZAR",
+        "as_at": as_at.isoformat(),
+        "accounts_receivable": {
+            "totals_by_bucket": ar_report.get("totals") or {},
+            "control_balance": ar_ctrl,
+            "top_customers": [
+                {
+                    "customer_name": c.get("customer_name"),
+                    "buckets": c.get("buckets"),
+                    "open_invoice_count": len(c.get("invoices") or []),
+                }
+                for c in ar_customers
+            ],
+        },
+        "accounts_payable": {
+            "totals_by_bucket": ap_report.get("totals") or ap_report.get("grand") or {},
+            "control_balance": ap_ctrl,
+            "top_vendors": [
+                {
+                    "vendor_name": v.get("vendor_name"),
+                    "total": v.get("total"),
+                    "current": v.get("current"),
+                    "1_30": v.get("1_30"),
+                    "31_60": v.get("31_60"),
+                    "61_90": v.get("61_90"),
+                    "91_plus": v.get("91_plus"),
+                    "open_bill_count": len(v.get("bills") or []),
+                }
+                for v in ap_vendors
+            ],
+        },
+    }
+
+
+def _tool_get_recent_journals(db_service: Any, company_id: int, args: Dict[str, Any]) -> Dict[str, Any]:
+    company, d_from, d_to, label = _resolve_company_dates(
+        db_service,
+        company_id,
+        preset=args.get("preset") or "this_month",
+        date_from=args.get("date_from"),
+        date_to=args.get("date_to"),
+    )
+    limit = max(1, min(int(args.get("limit") or 20), 40))
+
+    journals = db_service.get_journals_with_lines_for_period(company_id, d_from, d_to) or []
+    recent = list(reversed(journals))[:limit]
+
+    condensed = []
+    for j in recent:
+        lines_out = []
+        for ln in (j.get("lines") or [])[:12]:
+            lines_out.append({
+                "account": ln.get("account") or ln.get("account_code") or "",
+                "name": ln.get("account_name") or ln.get("name") or "",
+                "debit": _to_float(ln.get("debit")),
+                "credit": _to_float(ln.get("credit")),
+            })
+        condensed.append({
+            "id": j.get("id"),
+            "date": str(j.get("date") or ""),
+            "ref": j.get("ref") or "",
+            "description": j.get("description") or "",
+            "lines": lines_out,
+        })
+
+    return {
+        "currency": company.get("currency") or "ZAR",
+        "period": {"from": d_from.isoformat(), "to": d_to.isoformat(), "label": label},
+        "total_journals_in_period": len(journals),
+        "returned_count": len(condensed),
+        "journals": condensed,
+    }
+
+
+_TOOL_HANDLERS = {
+    "get_company_profile": _tool_get_company_profile,
+    "get_profit_and_loss": _tool_get_profit_and_loss,
+    "get_trial_balance_snapshot": _tool_get_trial_balance_snapshot,
+    "get_cashflow_summary": _tool_get_cashflow_summary,
+    "get_ar_ap_aging": _tool_get_ar_ap_aging,
+    "get_recent_journals": _tool_get_recent_journals,
+}
+
+COPILOT_TOOLS: List[Dict[str, Any]] = [
+    {
+        "type": "function",
+        "name": "get_company_profile",
+        "description": "Get the active company's name, reporting currency, industry, country, and financial year settings.",
+        "parameters": {"type": "object", "properties": {}, "required": []},
+    },
+    {
+        "type": "function",
+        "name": "get_profit_and_loss",
+        "description": "Get the Profit & Loss summary and top revenue/expense accounts for a period.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": [
+                        "this_month",
+                        "prev_month",
+                        "this_quarter",
+                        "prev_quarter",
+                        "last_2_quarters",
+                        "ytd",
+                        "this_year",
+                        "prev_year",
+                    ],
+                    "description": "Period preset relative to the company's financial year.",
+                },
+                "date_from": {
+                    "type": "string",
+                    "description": "Optional start date in YYYY-MM-DD format (overrides preset when paired with date_to).",
+                },
+                "date_to": {
+                    "type": "string",
+                    "description": "Optional end date in YYYY-MM-DD format (overrides preset when paired with date_from).",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_trial_balance_snapshot",
+        "description": "Get non-zero Trial Balance accounts and debit/credit totals as of a given date, optionally filtered by category or search term.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "as_of": {
+                    "type": "string",
+                    "description": "As-of date in YYYY-MM-DD format. Defaults to today.",
+                },
+                "category": {
+                    "type": "string",
+                    "enum": ["all", "asset", "liability", "equity", "revenue", "expense"],
+                    "description": "Filter accounts by financial statement category.",
+                },
+                "search": {
+                    "type": "string",
+                    "description": "Optional substring filter on account code or name (e.g. 'vat', 'bank', 'rent').",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_cashflow_summary",
+        "description": "Get operating, investing, and financing net cash flows for a period plus current cash & bank account balances.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": [
+                        "this_month",
+                        "prev_month",
+                        "this_quarter",
+                        "prev_quarter",
+                        "ytd",
+                        "this_year",
+                        "prev_year",
+                    ],
+                },
+                "date_from": {"type": "string", "description": "Optional YYYY-MM-DD start date."},
+                "date_to": {"type": "string", "description": "Optional YYYY-MM-DD end date."},
+                "method": {
+                    "type": "string",
+                    "enum": ["direct", "indirect"],
+                    "description": "Cash flow statement method.",
+                },
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_ar_ap_aging",
+        "description": "Get Accounts Receivable (customer invoices) and Accounts Payable (supplier bills) aging buckets and top overdue balances.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "as_at": {
+                    "type": "string",
+                    "description": "Aging cut-off date in YYYY-MM-DD format. Defaults to today.",
+                }
+            },
+            "required": [],
+        },
+    },
+    {
+        "type": "function",
+        "name": "get_recent_journals",
+        "description": "Get recent posted General Ledger journals and their debit/credit lines for a period to explain transactions or anomalies.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "preset": {
+                    "type": "string",
+                    "enum": [
+                        "this_month",
+                        "prev_month",
+                        "this_quarter",
+                        "ytd",
+                        "this_year",
+                    ],
+                },
+                "date_from": {"type": "string", "description": "Optional YYYY-MM-DD start date."},
+                "date_to": {"type": "string", "description": "Optional YYYY-MM-DD end date."},
+                "limit": {"type": "integer", "description": "Max journals to return (1-40, default 20)."},
+            },
+            "required": [],
+        },
+    },
+]
+
+
+def _execute_tool(db_service: Any, company_id: int, name: str, raw_args: Any) -> Dict[str, Any]:
+    handler = _TOOL_HANDLERS.get(name)
+    if not handler:
+        return {"error": f"Unknown tool: {name}"}
+    args: Dict[str, Any] = {}
+    if isinstance(raw_args, dict):
+        args = raw_args
+    elif isinstance(raw_args, str) and raw_args.strip():
+        try:
+            args = json.loads(raw_args)
+        except json.JSONDecodeError:
+            args = {}
+    try:
+        return handler(db_service, int(company_id), args)
+    except Exception as exc:
+        return {"error": f"Tool execution failed: {exc}"}
+
+
+def _build_user_input(
+    message: str,
+    screen_context: Optional[str] = None,
+    attachment: Optional[Dict[str, Any]] = None,
+) -> Any:
+    prompt_text = message.strip()
+    if screen_context:
+        prompt_text = f"[Active FinSage Screen: {screen_context.strip()}]\n{prompt_text}"
+
+    if not attachment:
+        return prompt_text
+
+    mime = str(attachment.get("mime_type") or "").strip().lower()
+    if mime == "image/jpg":
+        mime = "image/jpeg"
+    data_b64 = str(attachment.get("data_base64") or "").strip()
+    if not data_b64:
+        return prompt_text
+
+    if mime not in ALLOWED_ATTACHMENT_MIMES:
+        raise ValueError(f"Unsupported attachment type: {mime}")
+
+    raw_bytes = base64.b64decode(data_b64, validate=True)
+    if len(raw_bytes) > MAX_ATTACHMENT_BYTES:
+        raise ValueError("Attachment exceeds 10 MB limit")
+
+    block_type = "document" if mime == "application/pdf" else "image"
+    return [
+        {"type": "text", "text": prompt_text},
+        {"type": block_type, "data": data_b64, "mime_type": mime},
+    ]
+
+
+def _usage_to_dict(usage: Any) -> Optional[Dict[str, int]]:
+    if not usage:
+        return None
+    out: Dict[str, int] = {}
+    for key in ("total_input_tokens", "total_output_tokens", "total_tokens"):
+        val = getattr(usage, key, None)
+        if val is not None:
+            out[key] = int(val)
+    return out or None
+
+
+def run_copilot_chat(
+    db_service: Any,
+    company_id: int,
+    message: str,
+    *,
+    previous_interaction_id: Optional[str] = None,
+    screen_context: Optional[str] = None,
+    attachment: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Non-streaming chat turn with automatic multi-step function calling."""
+    client = _create_client()
+    model = get_gemini_model()
+
+    current_input: Any = _build_user_input(message, screen_context, attachment)
+    prev_id = previous_interaction_id or None
+    tool_trace: List[Dict[str, Any]] = []
+    interaction = None
+
+    for _ in range(MAX_TOOL_ROUNDS):
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "input": current_input,
+            "system_instruction": _COPILOT_SYSTEM_PROMPT,
+            "tools": COPILOT_TOOLS,
+        }
+        if prev_id:
+            kwargs["previous_interaction_id"] = prev_id
+
+        interaction = client.interactions.create(**kwargs)
+        prev_id = interaction.id
+
+        steps = getattr(interaction, "steps", None) or []
+        fc_steps = [s for s in steps if getattr(s, "type", None) == "function_call"]
+        if not fc_steps:
+            break
+
+        results_payload = []
+        for fc in fc_steps:
+            res = _execute_tool(db_service, company_id, fc.name, getattr(fc, "arguments", None))
+            tool_trace.append({
+                "name": fc.name,
+                "label": _TOOL_LABELS.get(fc.name, fc.name),
+                "ok": "error" not in res,
+            })
+            results_payload.append({
+                "type": "function_result",
+                "name": fc.name,
+                "call_id": fc.id,
+                "result": {
+                    "content": [
+                        {
+                            "type": "text",
+                            "text": json.dumps(res, default=_json_default),
+                        }
+                    ]
+                },
+            })
+
+        current_input = results_payload
+
+    return {
+        "ok": True,
+        "reply": (getattr(interaction, "output_text", None) or "").strip(),
+        "interaction_id": getattr(interaction, "id", None),
+        "model": model,
+        "tools_used": tool_trace,
+        "usage": _usage_to_dict(getattr(interaction, "usage", None)),
+    }
+
+
+def stream_copilot_chat(
+    db_service: Any,
+    company_id: int,
+    message: str,
+    *,
+    previous_interaction_id: Optional[str] = None,
+    screen_context: Optional[str] = None,
+    attachment: Optional[Dict[str, Any]] = None,
+) -> Generator[Dict[str, Any], None, None]:
+    """Generator yielding structured stream events for SSE transport."""
+    client = _create_client()
+    model = get_gemini_model()
+
+    current_input: Any = _build_user_input(message, screen_context, attachment)
+    prev_id = previous_interaction_id or None
+    last_usage: Optional[Dict[str, int]] = None
+
+    for _ in range(MAX_TOOL_ROUNDS):
+        kwargs: Dict[str, Any] = {
+            "model": model,
+            "input": current_input,
+            "system_instruction": _COPILOT_SYSTEM_PROMPT,
+            "tools": COPILOT_TOOLS,
+            "stream": True,
+        }
+        if prev_id:
+            kwargs["previous_interaction_id"] = prev_id
+
+        stream = client.interactions.create(**kwargs)
+        turn_interaction_id: Optional[str] = None
+        calls_by_index: Dict[int, Dict[str, Any]] = {}
+        call_order: List[int] = []
+
+        for event in stream:
+            ev_type = getattr(event, "event_type", "")
+            if ev_type == "interaction.created":
+                inter = getattr(event, "interaction", None)
+                turn_interaction_id = getattr(inter, "id", None) or turn_interaction_id
+                if turn_interaction_id:
+                    yield {"type": "meta", "interaction_id": turn_interaction_id, "model": model}
+
+            elif ev_type == "step.start":
+                step = getattr(event, "step", None)
+                if step and getattr(step, "type", None) == "function_call":
+                    idx = int(getattr(event, "index", len(call_order)) or 0)
+                    calls_by_index[idx] = {
+                        "id": getattr(step, "id", ""),
+                        "name": getattr(step, "name", ""),
+                        "args_raw": "",
+                        "args_obj": getattr(step, "arguments", None),
+                    }
+                    call_order.append(idx)
+
+            elif ev_type == "step.delta":
+                delta = getattr(event, "delta", None)
+                if not delta:
+                    continue
+                d_type = getattr(delta, "type", "")
+                if d_type == "text":
+                    txt = getattr(delta, "text", "") or ""
+                    if txt:
+                        yield {"type": "delta", "text": txt}
+                elif d_type == "arguments_delta":
+                    idx = int(getattr(event, "index", 0) or 0)
+                    if idx in calls_by_index:
+                        calls_by_index[idx]["args_raw"] += getattr(delta, "arguments", "") or ""
+
+            elif ev_type == "interaction.completed":
+                inter = getattr(event, "interaction", None)
+                if inter:
+                    turn_interaction_id = getattr(inter, "id", None) or turn_interaction_id
+                    last_usage = _usage_to_dict(getattr(inter, "usage", None)) or last_usage
+
+            elif ev_type == "error":
+                err_obj = getattr(event, "error", None)
+                err_msg = getattr(err_obj, "message", None) or "Gemini stream error"
+                yield {"type": "error", "error": err_msg}
+                return
+
+        if not call_order:
+            yield {
+                "type": "done",
+                "interaction_id": turn_interaction_id or prev_id,
+                "model": model,
+                "usage": last_usage,
+            }
+            return
+
+        prev_id = turn_interaction_id or prev_id
+        results_payload = []
+
+        for idx in call_order:
+            call_info = calls_by_index[idx]
+            fn_name = call_info["name"]
+            call_id = call_info["id"]
+            raw_arg_input = call_info["args_raw"] if call_info["args_raw"].strip() else call_info["args_obj"]
+
+            yield {
+                "type": "tool_call",
+                "name": fn_name,
+                "label": _TOOL_LABELS.get(fn_name, fn_name),
+            }
+
+            res = _execute_tool(db_service, company_id, fn_name, raw_arg_input)
+            yield {
+                "type": "tool_result",
+                "name": fn_name,
+                "ok": "error" not in res,
+            }
+
+            results_payload.append({
+                "type": "function_result",
+                "name": fn_name,
+                "call_id": call_id,
+                "result": [{"type": "text", "text": json.dumps(res, default=_json_default)}],
+            })
+
+        current_input = results_payload
+
+    yield {
+        "type": "done",
+        "interaction_id": prev_id,
+        "model": model,
+        "usage": last_usage,
+    }
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Structured Executive Financial Brief
+# ──────────────────────────────────────────────────────────────────────────────
+
+_EXECUTIVE_BRIEF_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "headline": {"type": "string"},
+        "health_status": {"type": "string", "enum": ["strong", "watch", "attention_needed"]},
+        "key_metrics": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "label": {"type": "string"},
+                    "value": {"type": "string"},
+                    "note": {"type": "string"},
+                },
+                "required": ["label", "value", "note"],
+            },
+        },
+        "risks_and_anomalies": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+        "recommended_actions": {
+            "type": "array",
+            "items": {"type": "string"},
+        },
+    },
+    "required": [
+        "headline",
+        "health_status",
+        "key_metrics",
+        "risks_and_anomalies",
+        "recommended_actions",
+    ],
+}
+
+
+def generate_executive_brief(
+    db_service: Any,
+    company_id: int,
+    preset: str = "ytd",
+) -> Dict[str, Any]:
+    """Generates a structured CFO-style executive brief grounded in live company financials."""
+    client = _create_client()
+    model = get_gemini_model()
+
+    profile = _tool_get_company_profile(db_service, company_id, {})
+    pnl = _tool_get_profit_and_loss(db_service, company_id, {"preset": preset})
+    cash = _tool_get_cashflow_summary(db_service, company_id, {"preset": preset})
+    aging = _tool_get_ar_ap_aging(db_service, company_id, {})
+
+    snapshot = {
+        "profile": profile,
+        "pnl": pnl,
+        "cashflow": cash,
+        "ar_ap_aging": aging,
+    }
+
+    prompt = (
+        "Analyze this live company financial snapshot and produce a concise, factual CFO executive brief.\n"
+        "Use ONLY the numbers provided in the JSON below. Format currency values using the company's currency.\n"
+        "Provide 3 to 5 key_metrics, 2 to 4 risks_and_anomalies (e.g. overdue receivables/payables, low cash, margin pressure, or note if books have minimal activity), "
+        "and 2 to 4 concrete recommended_actions.\n\n"
+        f"Snapshot JSON:\n{json.dumps(snapshot, default=_json_default)}"
+    )
+
+    interaction = client.interactions.create(
+        model=model,
+        input=prompt,
+        system_instruction="You are a precise CFO analyst. Return only valid JSON matching the requested schema.",
+        response_format={
+            "type": "text",
+            "mime_type": "application/json",
+            "schema": _EXECUTIVE_BRIEF_SCHEMA,
+        },
+        store=False,
+    )
+
+    raw_text = (getattr(interaction, "output_text", None) or "{}").strip()
+    brief = json.loads(raw_text)
+
+    return {
+        "ok": True,
+        "preset": preset,
+        "period": pnl.get("period"),
+        "currency": profile.get("currency") or "ZAR",
+        "model": model,
+        "brief": brief,
+        "usage": _usage_to_dict(getattr(interaction, "usage", None)),
+    }

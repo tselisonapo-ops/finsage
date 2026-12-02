@@ -1,4 +1,4 @@
-﻿(function hardTraceRedirects() {
+(function hardTraceRedirects() {
   const logState = (label, extra = {}) => {
     try {
       console.error(label, {
@@ -9861,7 +9861,7 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
       isParent: true,
       minRole: "clerk",
       children: [
-        { name: "Journal Desk", screen: "journal", icon: "📔", minRole: "clerk" },
+        { name: "Ledger Desk", screen: "ledger-desk", icon: "📔", minRole: "clerk" },
         { name: "Marketplace", screen: "marketplace", icon: "🏪", minRole: "clerk", permissionAny: ["can_post_journals", "can_manage_ar"] },
 
         {
@@ -10029,8 +10029,6 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
       minRole: "assistant",
       permission: "can_view_reports",
       children: [
-        { name: "Trial Balance", screen: "trial", icon: "⚗️", minRole: "assistant", permission: "can_view_reports" },
-        { name: "General Ledger", screen: "ledger", icon: "📖", minRole: "assistant", permission: "can_view_reports" },
         { name: "VAT & Tax", screen: "vat", icon: "🧾", minRole: "assistant", permission: "can_view_reports" },
         { name: "Tax Recon", screen: "tax-recon", icon: "🪙", minRole: "assistant", permission: "can_edit_tax_settings" },
         { name: "Financial Statements", screen: "reports", icon: "📉", minRole: "junior", permission: "can_prepare_financials" },
@@ -10087,32 +10085,6 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
       minRole: "assistant",
       permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"],
       children: [
-        {
-          name: "AR Controls",
-          icon: "📨",
-          isParent: true,
-          minRole: "assistant",
-          permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"],
-          children: [
-            { name: "AR Control Reconciliation", screen: "ar-recon", icon: "🧩", minRole: "assistant", permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"] },
-            { name: "Customer Statements", screen: "ar-statements", icon: "📜", minRole: "assistant", permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"] },
-            { name: "AR Aging (30/60/90)", screen: "ar-aging", icon: "⏳", minRole: "assistant", permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"] },
-          ],
-        },
-
-        {
-          name: "AP Controls",
-          icon: "📬",
-          isParent: true,
-          minRole: "assistant",
-          permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"],
-          children: [
-            { name: "AP Control Reconciliation", screen: "ap-recon", icon: "🧷", minRole: "assistant", permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"] },
-            { name: "Vendor Statements", screen: "ap-statements", icon: "🗒️", minRole: "assistant", permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"] },
-            { name: "AP Aging (30/60/90)", screen: "ap-aging", icon: "⌛", minRole: "assistant", permissionAny: ["can_view_control_room", "can_view_ar_ap_controls"] },
-          ],
-        },
-
         { name: "Credit Control", screen: "cust-approvals", icon: "🛡️", minRole: "credit controller" },
         { name: "Period Locking", screen: "period-locks", icon: "🔒", minRole: "cfo", permission: "can_lock_periods" },
         { name: "Audit Trail", screen: "audit-trail", icon: "👣", minRole: "senior", permission: "can_view_control_room" },
@@ -12397,6 +12369,7 @@ const SCREEN_POLICY = {
   journal: { auth: "private", minRole: "clerk", permission: "can_post_journals" },
   marketplace: { auth: "private", minRole: "clerk", permissionAny: ["can_post_journals", "can_manage_ar"] },
   "journal-reversal": { auth: "private", minRole: "assistant", permission: "can_post_journals" },
+  "ledger-desk": { auth: "private", minRole: "clerk", permissionAny: ["can_post_journals", "can_view_reports"] },
   "lease-center":   { auth: "private", minRole: "assistant", permissionAny: ["can_prepare_financials", "can_post_journals"] },
   "lease-payments": { auth: "private", minRole: "assistant", permission: "can_post_journals" },
   "lease-monthly":  { auth: "private", minRole: "assistant", permission: "can_post_journals" },
@@ -13845,6 +13818,10 @@ function resolveScreenName(name) {
     "period-lock": "period-locks",
     "ctrl-ar-reconcile": "ar-recon",
 
+    // Ledger Desk alias — defaults to General Ledger view
+    "ledger-desk": "ledger",
+    "ledger desk": "ledger",
+
     // AP aliases
     "ap-bills": "ap",
     "bills": "ap",
@@ -14115,15 +14092,12 @@ async function switchScreen(
         target === "ar" ||
         target === "ar-invoices" ||
         target === "ar-quotes" ||
-        target === "ar-receipts";
+        target === "ar-receipts" ||
+        target === "ar-recon" ||
+        target === "ar-statements" ||
+        target === "ar-aging";
 
       const isControlRoom =
-        target === "ar-recon" ||
-        target === "ar-aging" ||
-        target === "ar-statements" ||
-        target === "ap-recon" ||
-        target === "ap-aging" ||
-        target === "ap-statements" ||
         target === "period-locks" ||
         target === "audit-trail" ||
         target === "approvals" ||
@@ -14132,7 +14106,10 @@ async function switchScreen(
       const isAPWorkflow =
         target === "ap" ||
         target === "ap-bills" ||
-        target === "ap-payments";
+        target === "ap-payments" ||
+        target === "ap-recon" ||
+        target === "ap-statements" ||
+        target === "ap-aging";
 
       const isRevenueWorkflow =
         target === "revenue" ||
@@ -14271,6 +14248,7 @@ async function switchScreen(
         dashboard: "Command Center",
         coa: "Chart of Accounts",
         journal: "General Journal",
+        "ledger-desk": "Ledger Desk",
         ledger: "General Ledger",
         trial: "Trial Balance",
         reports: "Financial Statements",
@@ -14309,13 +14287,13 @@ async function switchScreen(
         "sign-in": "Sign In",
         "change-password": "Change Password",
         "cust-approvals": "Credit Control - Customer Approvals",
-        "ar-recon": "AR Control Reconciliation",
-        "ar-aging": "AR Aging (30/60/90)",
-        "ar-statements": "Customer Statements",
+        "ar-recon": "Accounts Receivable - AR Reconciliation",
+        "ar-aging": "Accounts Receivable - AR Aging",
+        "ar-statements": "Accounts Receivable - Customer Statements",
         "period-locks": "Period Locking",
-        "ap-recon": "AP Control Reconciliation",
-        "ap-aging": "AP Aging (30/60/90)",
-        "ap-statements": "Vendor Statements",
+        "ap-recon": "Accounts Payable - AP Reconciliation",
+        "ap-aging": "Accounts Payable - AP Aging",
+        "ap-statements": "Accounts Payable - Vendor Statements",
         "inventory-items": "Catalog Studio - Inventory Items",
         "inventory-movements": "Catalog Studio - Stock Movements",
         "inventory-write-downs": "Catalog Studio - Inventory Write-Down",
@@ -14557,6 +14535,20 @@ async function switchScreen(
 
         await initPayablesScreen?.();
 
+        // AP v3: default to bills list view; activate sub-tab for control screens
+        const apControlTabMap = {
+          "ap-recon": "reconciliation",
+          "ap-statements": "statements",
+          "ap-aging": "aging",
+        };
+        if (apControlTabMap[target]) {
+          window.showAP3Tab?.(apControlTabMap[target]);
+        } else {
+          // Default AP entry → show bills list (v3 default)
+          window.showAP3Tab?.("bills");
+          window.renderAP3BillList?.();
+        }
+
         const handoff = window.getNexusApHandoffFromUrl?.();
         if (handoff?.source === "nexus" && handoff?.bill_id) {
           if (handoff.action === "payment") {
@@ -14616,6 +14608,27 @@ async function switchScreen(
         await initReceivablesScreen?.();
         try { await fetchCustomersFromBackend?.(false); } catch (e) {}
 
+        // AR v3: default to invoice list view; activate sub-tab for control screens
+        const arControlTabMap = {
+          "ar-recon": "reconciliation",
+          "ar-statements": "statements",
+          "ar-aging": "aging",
+        };
+        if (arControlTabMap[target]) {
+          // Control screen → show the AR controls host with the right sub-tab
+          window.showAR3Tab?.(arControlTabMap[target]);
+        } else if (target === "ar-quotes") {
+          // Quotes route → show the invoice form grid (existing behaviour)
+          window.showAR3Tab?.("invoices");
+          // The quotes segment is handled below
+        } else {
+          // Default AR entry → show invoice list (v3 default)
+          window.showAR3Tab?.("invoices");
+          // Render the invoice list + KPIs
+          window.renderAR3InvoiceList?.();
+          window.renderAR3Kpis?.();
+        }
+
         const isQuotesRoute = (target === "ar-quotes");
         window.showArPane?.(isQuotesRoute ? "quotes" : "invoices");
 
@@ -14642,8 +14655,13 @@ async function switchScreen(
         }
 
         if (isQuotesRoute) {
+          // When entering quotes, show the form grid (hide list view)
+          window.showAR3FormGrid?.();
           try { await enterQuotesScreen?.(); } catch (e) { console.warn("[Quotes] enter failed", e); }
+        } else if (arControlTabMap[target]) {
+          // Control tab is already rendered by showAR3Tab above
         } else {
+          // Default: invoice list view is shown; bind form wiring in background
           try { wireInvoiceCustomerPicker?.(); } catch (e) {}
           try { await openInvoiceFromApprovalHandoff?.(); } catch (e) { console.warn("[AR] approval handoff failed:", e); }
           if (typeof updateInvoiceActionButtons === "function") {
@@ -14697,14 +14715,8 @@ async function switchScreen(
         return;
       }
 
-      // Control Room screens
+      // Control Room screens (AR/AP controls moved to AR/AP screens as tabs)
       if (isControlRoom) {
-        if (target === "ar-recon") return renderARRecon?.();
-        if (target === "ar-aging") return renderARAging?.();
-        if (target === "ar-statements") return renderARStatements?.();
-        if (target === "ap-recon") return renderAPRecon?.();
-        if (target === "ap-aging") return renderAPAging?.();
-        if (target === "ap-statements") return renderAPStatements?.();
         if (target === "period-locks") return renderPeriodLocks?.();
         if (target === "approvals") return renderApprovalsScreen?.();
         if (target === "audit-trail") return renderAuditTrailScreen?.();
@@ -34988,7 +35000,7 @@ function renderIFRS16LessorDisclosureHTML(d) {
                           ${escHtml(classificationLabel(r.lease_classification))}
                         </td>
                         <td class="p-2 border">
-                          ${escHtml(r.ledger_account_code || "—")}
+                          ${escHtml(r.ledger_account_name || "—")}
                         </td>
                         <td class="p-2 border text-right">
                           ${fmtMoney(r.ledger_posted_amount ?? 0)}
@@ -165168,6 +165180,991 @@ async function bootstrapApp(currentUser) {
   // ------------------------------------------------------------
   // 7) Binders & initial renders (UNCHANGED — your full list)
   // ------------------------------------------------------------
+
+  // ════════════════════════════════════════════════════════════
+  // AR v3 + AP v3 — Invoice/Bills list, sub-tabs, KPIs, action menus
+  // Self-contained IIFE; visual layer on top of existing AR/AP logic.
+  // All existing AR/AP form IDs and binders are preserved.
+  // ════════════════════════════════════════════════════════════
+  (function bindAR3AP3() {
+    "use strict";
+
+    // ── Helpers ──────────────────────────────────────────────
+    function esc(s) {
+      return String(s == null ? "" : s)
+        .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+    }
+    function money(v) {
+      const n = Number(v || 0);
+      try {
+        return new Intl.NumberFormat(undefined, {
+          style: "currency",
+          currency: window.CURRENT_CURRENCY || "USD",
+          minimumFractionDigits: 2, maximumFractionDigits: 2,
+        }).format(Number.isFinite(n) ? n : 0);
+      } catch (_) {
+        return (Number.isFinite(n) ? n : 0).toFixed(2);
+      }
+    }
+    function num(v) { const n = Number(v || 0); return Number.isFinite(n) ? n : 0; }
+    function todayISO() { return new Date().toISOString().slice(0, 10); }
+    function daysBetween(a, b) {
+      if (!a || !b) return 0;
+      const d1 = new Date(a), d2 = new Date(b);
+      return Math.round((d2 - d1) / 86400000);
+    }
+    function isOverdue(inv) {
+      const due = inv.due_date || inv.dueDate;
+      if (!due) return false;
+      const status = String(inv.status || "").toLowerCase();
+      if (["paid", "void", "voided", "cancelled"].includes(status)) return false;
+      return new Date(due) < new Date() && num(inv.balance || inv.amount || 0) > 0;
+    }
+    function statusPill(st) {
+      const s = String(st || "draft").toLowerCase();
+      const map = {
+        draft: "draft", approved: "posted", posted: "posted", issued: "posted",
+        paid: "paid", partial: "partial", overdue: "overdue",
+        void: "void", voided: "void", cancelled: "void", reversed: "void",
+      };
+      return map[s] || "draft";
+    }
+
+    function getCid() {
+      try {
+        return window.getActiveCompanyId?.() || window.CURRENT_COMPANY_ID || null;
+      } catch (_) { return null; }
+    }
+
+    // ── AR v3: showAR3Tab ────────────────────────────────────
+    window.showAR3Tab = function showAR3Tab(tab) {
+      const tabs = document.querySelectorAll("#ar3SubTabs .ar3-subtab");
+      tabs.forEach(t => t.classList.toggle("ar3-subtab--active", t.dataset.ar3Tab === tab));
+
+      const listView = document.getElementById("ar3InvoiceListView");
+      const controlsHost = document.getElementById("ar3ControlsHost");
+      const arGrid = document.getElementById("arGrid");
+
+      // Hide form grid by default; show for invoice tab when user clicks New Invoice
+      if (arGrid) arGrid.style.display = "none";
+
+      if (tab === "invoices") {
+        if (listView) listView.style.display = "";
+        if (controlsHost) controlsHost.style.display = "none";
+      } else {
+        if (listView) listView.style.display = "none";
+        if (controlsHost) controlsHost.style.display = "";
+        renderAR3ControlTab(tab);
+      }
+    };
+
+    // Show the invoice form grid (called by "New Invoice" button)
+    window.showAR3FormGrid = function showAR3FormGrid() {
+      const arGrid = document.getElementById("arGrid");
+      const listView = document.getElementById("ar3InvoiceListView");
+      const controlsHost = document.getElementById("ar3ControlsHost");
+      if (listView) listView.style.display = "none";
+      if (controlsHost) controlsHost.style.display = "none";
+      if (arGrid) arGrid.style.display = "";
+      // Activate the invoices sub-tab visually
+      const tabs = document.querySelectorAll("#ar3SubTabs .ar3-subtab");
+      tabs.forEach(t => t.classList.toggle("ar3-subtab--active", t.dataset.ar3Tab === "invoices"));
+    };
+
+    // ── AR v3: render control tab (statements/reconciliation/aging) ──
+    function renderAR3ControlTab(tab) {
+      const host = document.getElementById("ar3ControlsHost");
+      if (!host) return;
+
+      const cid = getCid();
+      if (!cid) {
+        host.innerHTML = '<div style="padding:24px;text-align:center;color:#94a3b8">No company selected.</div>';
+        return;
+      }
+
+      // Clear and re-use the existing render functions from the Control Room
+      // by temporarily pointing getControlsMount at our host.
+      host.innerHTML = "";
+
+      try {
+        if (tab === "statements") {
+          // Render customer statements into our host
+          renderARStatementsInto(host);
+        } else if (tab === "reconciliation") {
+          renderARReconInto(host);
+        } else if (tab === "aging") {
+          renderARAgingInto(host);
+        }
+      } catch (e) {
+        console.warn("[AR3] control tab render failed:", e);
+        host.innerHTML = '<div style="padding:24px;text-align:center;color:#94a3b8">Could not load this view. Please try again.</div>';
+      }
+    }
+
+    // Wrapper: render AR Statements into a given host element
+    function renderARStatementsInto(host) {
+      const cid = getCid();
+      host.innerHTML = `
+        <div style="padding:16px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a">Customer Statements</h3>
+          <p style="margin:0 0 16px;font-size:13px;color:#64748b">Generate a customer statement by selecting a customer and date range.</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;align-items:end;margin-bottom:16px">
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">Customer</label><input id="ar3StmtCustomer" list="invCustomerList" placeholder="Search customer..." style="width:100%;height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">From</label><input type="date" id="ar3StmtFrom" style="width:100%;height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">To</label><input type="date" id="ar3StmtTo" value="${todayISO()}" style="width:100%;height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <button id="ar3StmtRun" type="button" style="height:36px;padding:0 16px;border-radius:8px;border:none;background:linear-gradient(120deg,#00284F,#00526e);color:#fff;font-weight:600;cursor:pointer">Run</button>
+          </div>
+          <div id="ar3StmtOut" style="min-height:200px"></div>
+        </div>
+      `;
+      const runBtn = host.querySelector("#ar3StmtRun");
+      if (runBtn) {
+        runBtn.addEventListener("click", async () => {
+          const custInput = host.querySelector("#ar3StmtCustomer");
+          const custId = resolveCustomerIdFromInput?.(custInput?.value) || "";
+          const from = host.querySelector("#ar3StmtFrom").value;
+          const to = host.querySelector("#ar3StmtTo").value;
+          const out = host.querySelector("#ar3StmtOut");
+          if (!custId) { out.innerHTML = '<div style="padding:16px;color:#be123c">Please select a valid customer.</div>'; return; }
+          out.innerHTML = '<div style="padding:16px;color:#64748b">Loading statement…</div>';
+          try {
+            const url = ENDPOINTS.ar.statement(cid, custId, from, to);
+            const res = await apiFetch(url, { method: "GET" });
+            const data = res?.data || res;
+            out.innerHTML = renderStatementHTML(data, from, to);
+          } catch (e) {
+            out.innerHTML = `<div style="padding:16px;color:#be123c">${esc(e.message || "Failed to load statement.")}</div>`;
+          }
+        });
+      }
+    }
+
+    function renderStatementHTML(data, from, to) {
+      const lines = Array.isArray(data?.lines) ? data.lines : [];
+      const opening = num(data?.opening_balance);
+      const closing = num(data?.closing_balance);
+      const customer = data?.customer_name || data?.customer?.name || "—";
+      let rows = lines.map(l => {
+        const dt = (l.date || l.tx_date || "").slice(0, 10);
+        const ref = esc(l.reference || l.ref || l.number || "");
+        const desc = esc(l.description || l.memo || "");
+        const dr = num(l.debit);
+        const cr = num(l.credit);
+        return `<tr><td style="padding:6px 10px">${esc(dt)}</td><td style="padding:6px 10px">${ref}</td><td style="padding:6px 10px">${desc}</td><td style="padding:6px 10px;text-align:right">${dr ? dr.toFixed(2) : ""}</td><td style="padding:6px 10px;text-align:right">${cr ? cr.toFixed(2) : ""}</td></tr>`;
+      }).join("");
+      return `
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px">
+          <div style="display:flex;justify-content:space-between;margin-bottom:12px">
+            <div><strong style="font-size:14px">${esc(customer)}</strong><div style="font-size:12px;color:#64748b">Statement: ${esc(from)} to ${esc(to)}</div></div>
+            <div style="text-align:right"><div style="font-size:11px;color:#64748b">Closing balance</div><div style="font-size:18px;font-weight:700">${closing.toFixed(2)}</div></div>
+          </div>
+          <table style="width:100%;border-collapse:collapse;font-size:12px">
+            <thead><tr style="background:#f1f5f9"><th style="padding:8px 10px;text-align:left">Date</th><th style="padding:8px 10px;text-align:left">Ref</th><th style="padding:8px 10px;text-align:left">Description</th><th style="padding:8px 10px;text-align:right">Debit</th><th style="padding:8px 10px;text-align:right">Credit</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="5" style="padding:16px;text-align:center;color:#94a3b8">No transactions in this period.</td></tr>'}</tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    function renderARReconInto(host) {
+      const cid = getCid();
+      host.innerHTML = `
+        <div style="padding:16px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a">AR Control Reconciliation</h3>
+          <p style="margin:0 0 16px;font-size:13px;color:#64748b">Reconcile the AR sub-ledger against the GL control account as at a date.</p>
+          <div style="display:flex;gap:10px;align-items:end;margin-bottom:16px">
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">As at</label><input type="date" id="ar3ReconAsAt" value="${todayISO()}" style="height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <button id="ar3ReconRun" type="button" style="height:36px;padding:0 16px;border-radius:8px;border:none;background:linear-gradient(120deg,#00284F,#00526e);color:#fff;font-weight:600;cursor:pointer">Run Reconciliation</button>
+          </div>
+          <div id="ar3ReconOut" style="min-height:200px"></div>
+        </div>
+      `;
+      const runBtn = host.querySelector("#ar3ReconRun");
+      if (runBtn) {
+        runBtn.addEventListener("click", async () => {
+          const asAt = host.querySelector("#ar3ReconAsAt").value || todayISO();
+          const out = host.querySelector("#ar3ReconOut");
+          out.innerHTML = '<div style="padding:16px;color:#64748b">Running reconciliation…</div>';
+          try {
+            const url = ENDPOINTS.ar.recon(cid, asAt);
+            const res = await apiFetch(url, { method: "GET" });
+            const data = res?.data || res;
+            out.innerHTML = renderReconHTML(data);
+          } catch (e) {
+            out.innerHTML = `<div style="padding:16px;color:#be123c">${esc(e.message || "Reconciliation failed.")}</div>`;
+          }
+        });
+      }
+    }
+
+    function renderReconHTML(data) {
+      const subledger = num(data?.subledger_balance);
+      const gl = num(data?.gl_balance);
+      const diff = num(data?.difference);
+      const matched = Math.abs(diff) < 0.01;
+      return `
+        <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:16px">
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px"><div style="font-size:11px;color:#64748b;font-weight:700">Sub-ledger balance</div><div style="font-size:18px;font-weight:700;margin-top:4px">${subledger.toFixed(2)}</div></div>
+          <div style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:14px"><div style="font-size:11px;color:#64748b;font-weight:700">GL control balance</div><div style="font-size:18px;font-weight:700;margin-top:4px">${gl.toFixed(2)}</div></div>
+          <div style="background:${matched ? "#ecfdf5" : "#fff1f2"};border:1px solid ${matched ? "#a7f3d0" : "#fecdd3"};border-radius:10px;padding:14px"><div style="font-size:11px;color:${matched ? "#047857" : "#be123c"};font-weight:700">Difference</div><div style="font-size:18px;font-weight:700;margin-top:4px;color:${matched ? "#047857" : "#be123c"}">${diff.toFixed(2)}</div></div>
+        </div>
+        <div style="padding:12px;background:${matched ? "#ecfdf5" : "#fff1f2"};border-radius:8px;color:${matched ? "#047857" : "#be123c"};font-weight:600;font-size:13px">${matched ? "✓ Reconciled — sub-ledger matches GL control account." : "⚠ Out of balance — investigate unmatched items."}</div>
+      `;
+    }
+
+    function renderARAgingInto(host) {
+      const cid = getCid();
+      host.innerHTML = `
+        <div style="padding:16px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a">AR Aging (30/60/90)</h3>
+          <p style="margin:0 0 16px;font-size:13px;color:#64748b">Outstanding receivables bucketed by age.</p>
+          <div style="display:flex;gap:10px;align-items:end;margin-bottom:16px">
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">As at</label><input type="date" id="ar3AgingAsAt" value="${todayISO()}" style="height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <button id="ar3AgingRun" type="button" style="height:36px;padding:0 16px;border-radius:8px;border:none;background:linear-gradient(120deg,#00284F,#00526e);color:#fff;font-weight:600;cursor:pointer">Run Aging</button>
+          </div>
+          <div id="ar3AgingOut" style="min-height:200px"></div>
+        </div>
+      `;
+      const runBtn = host.querySelector("#ar3AgingRun");
+      if (runBtn) {
+        runBtn.addEventListener("click", async () => {
+          const asAt = host.querySelector("#ar3AgingAsAt").value || todayISO();
+          const out = host.querySelector("#ar3AgingOut");
+          out.innerHTML = '<div style="padding:16px;color:#64748b">Calculating aging…</div>';
+          try {
+            const url = ENDPOINTS.ar.aging(cid, asAt);
+            const res = await apiFetch(url, { method: "GET" });
+            const data = res?.data || res;
+            out.innerHTML = renderAgingHTML(data);
+          } catch (e) {
+            out.innerHTML = `<div style="padding:16px;color:#be123c">${esc(e.message || "Aging failed.")}</div>`;
+          }
+        });
+      }
+    }
+
+    function renderAgingHTML(data) {
+      const buckets = data?.buckets || data?.aging || {};
+      const rows = Object.keys(buckets).map(k => {
+        const v = num(buckets[k]);
+        return `<tr><td style="padding:8px 10px;font-weight:600">${esc(k.replace(/_/g, " "))}</td><td style="padding:8px 10px;text-align:right;font-variant-numeric:tabular-nums">${v.toFixed(2)}</td></tr>`;
+      }).join("");
+      const total = num(data?.total);
+      return `
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:16px">
+          <table style="width:100%;border-collapse:collapse;font-size:13px">
+            <thead><tr style="background:#f1f5f9"><th style="padding:10px;text-align:left">Bucket</th><th style="padding:10px;text-align:right">Amount</th></tr></thead>
+            <tbody>${rows || '<tr><td colspan="2" style="padding:16px;text-align:center;color:#94a3b8">No outstanding receivables.</td></tr>'}</tbody>
+            <tfoot><tr style="background:#f8fafc;border-top:2px solid #e2e8f0"><td style="padding:10px;font-weight:700">Total outstanding</td><td style="padding:10px;text-align:right;font-weight:700;font-size:15px">${total.toFixed(2)}</td></tr></tfoot>
+          </table>
+        </div>
+      `;
+    }
+
+    // ── AR v3: renderAR3InvoiceList ──────────────────────────
+    window.renderAR3InvoiceList = async function renderAR3InvoiceList() {
+      const tbody = document.getElementById("ar3InvoiceListBody");
+      if (!tbody) return;
+      const cid = getCid();
+      if (!cid) {
+        tbody.innerHTML = '<tr><td colspan="7" class="ar3-empty">No company selected.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = '<tr><td colspan="7" class="ar3-empty">Loading invoices…</td></tr>';
+      try {
+        const url = ENDPOINTS.invoices(cid);
+        const res = await apiFetch(url, { method: "GET" });
+        const invoices = Array.isArray(res) ? res : (res?.data || res?.invoices || res?.items || []);
+        renderAR3InvoiceRows(invoices);
+      } catch (e) {
+        console.warn("[AR3] invoice list fetch failed:", e);
+        tbody.innerHTML = `<tr><td colspan="7" class="ar3-empty">Could not load invoices: ${esc(e.message || "")}</td></tr>`;
+      }
+    };
+
+    function renderAR3InvoiceRows(invoices) {
+      const tbody = document.getElementById("ar3InvoiceListBody");
+      if (!tbody) return;
+      if (!invoices.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="ar3-empty">No invoices found. Click "New Invoice" to create one.</td></tr>';
+        return;
+      }
+      const filter = (document.getElementById("ar3InvFilter")?.value) || "open";
+      const search = (document.getElementById("ar3InvSearch")?.value || "").toLowerCase().trim();
+      let rows = invoices;
+      if (search) {
+        rows = rows.filter(i =>
+          String(i.number || i.invoice_number || "").toLowerCase().includes(search) ||
+          String(i.customer_name || i.customer?.name || "").toLowerCase().includes(search)
+        );
+      }
+      if (filter !== "all") {
+        rows = rows.filter(i => {
+          const st = String(i.status || "").toLowerCase();
+          const overdue = isOverdue(i);
+          if (filter === "open") return !["paid", "void", "voided", "cancelled"].includes(st);
+          if (filter === "overdue") return overdue;
+          if (filter === "draft") return st === "draft";
+          if (filter === "posted") return ["posted", "approved", "issued"].includes(st);
+          if (filter === "paid") return st === "paid";
+          return true;
+        });
+      }
+      tbody.innerHTML = rows.map(inv => {
+        const no = esc(inv.number || inv.invoice_number || "—");
+        const cust = esc(inv.customer_name || inv.customer?.name || "—");
+        const amt = num(inv.total || inv.amount || inv.balance || 0);
+        const invDate = esc((inv.date || inv.invoice_date || "").slice(0, 10) || "—");
+        const dueDateRaw = inv.due_date || inv.dueDate || "";
+        const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
+        const overdue = isOverdue(inv);
+        const st = statusPill(inv.status);
+        const stLabel = esc(String(inv.status || "draft").toLowerCase());
+        const id = inv.id || inv.invoice_id || "";
+        return `<tr data-inv-id="${esc(id)}">
+          <td><span class="ar3-invno">${no}</span>${overdue ? '<div class="ar3-overdue">OVERDUE</div>' : ""}</td>
+          <td>${cust}</td>
+          <td class="ar3-num">${money(amt)}</td>
+          <td>${invDate}</td>
+          <td>${dueDate}</td>
+          <td><span class="ar3-stpill" data-st="${st}">${stLabel}</span></td>
+          <td class="ar3-actions-col">${ar3ActionMenuHTML(id, inv)}</td>
+        </tr>`;
+      }).join("");
+      bindAR3ActionMenus();
+    }
+
+    function ar3ActionMenuHTML(id, inv) {
+      const st = String(inv.status || "").toLowerCase();
+      const canEdit = ["draft"].includes(st);
+      const canAllocate = ["posted", "approved", "issued", "partial", "open"].includes(st) || num(inv.balance || inv.amount) > 0;
+      const canReverse = ["posted", "approved", "issued", "paid"].includes(st);
+      const canVoid = !["void", "voided", "cancelled"].includes(st);
+      return `
+        <div class="ar3-actwrap" style="position:relative;display:inline-block">
+          <button type="button" class="ar3-actbtn" data-ar3-act-toggle="${esc(id)}">
+            Actions
+            <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="ar3-actmenu" data-ar3-menu="${esc(id)}">
+            <button type="button" data-ar3-act="view" data-inv-id="${esc(id)}">👁 View Invoice</button>
+            <button type="button" data-ar3-act="edit" data-inv-id="${esc(id)}" ${canEdit ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>✏ Edit Invoice</button>
+            <hr>
+            <button type="button" data-ar3-act="allocate" data-inv-id="${esc(id)}" ${canAllocate ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>💵 Allocate Customer Payment</button>
+            <button type="button" data-ar3-act="reverse" data-inv-id="${esc(id)}" ${canReverse ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>↩ Reverse Invoice</button>
+            <button type="button" data-ar3-act="void" data-inv-id="${esc(id)}" class="ar3-act-danger" ${canVoid ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>⊘ Void Invoice</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function bindAR3ActionMenus() {
+      // Toggle menus
+      document.querySelectorAll("[data-ar3-act-toggle]").forEach(btn => {
+        if (btn.dataset.ar3bound === "1") return;
+        btn.dataset.ar3bound = "1";
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const id = btn.dataset.ar3ActToggle;
+          const menu = document.querySelector(`[data-ar3-menu="${id}"]`);
+          if (!menu) return;
+          // Close all other menus
+          document.querySelectorAll(".ar3-actmenu.ar3-open").forEach(m => {
+            if (m !== menu) m.classList.remove("ar3-open");
+          });
+          menu.classList.toggle("ar3-open");
+        });
+      });
+      // Action handlers
+      document.querySelectorAll("[data-ar3-act]").forEach(btn => {
+        if (btn.dataset.ar3actbound === "1") return;
+        btn.dataset.ar3actbound = "1";
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const act = btn.dataset.ar3Act;
+          const invId = btn.dataset.invId;
+          // Close menu
+          document.querySelectorAll(".ar3-actmenu.ar3-open").forEach(m => m.classList.remove("ar3-open"));
+          await handleAR3Action(act, invId);
+        });
+      });
+    }
+
+    // Close menus on outside click
+    document.addEventListener("click", () => {
+      document.querySelectorAll(".ar3-actmenu.ar3-open").forEach(m => m.classList.remove("ar3-open"));
+    });
+
+    async function handleAR3Action(act, invId) {
+      const cid = getCid();
+      if (!cid || !invId) return;
+      if (act === "view") {
+        // Open the invoice viewer modal
+        try {
+          window.openInvoiceViewer?.(invId);
+        } catch (e) { console.warn("[AR3] view failed:", e); }
+        return;
+      }
+      if (act === "edit") {
+        // Show the invoice form grid and load the invoice
+        window.showAR3FormGrid?.();
+        try {
+          await window.loadInvoiceForEdit?.(invId);
+        } catch (e) {
+          console.warn("[AR3] edit load failed:", e);
+          alert("Could not load invoice for editing: " + (e.message || ""));
+        }
+        return;
+      }
+      if (act === "allocate") {
+        // Open the allocate payment panel in the invoice viewer
+        try {
+          window.openInvoiceViewer?.(invId, { showPayment: true });
+        } catch (e) {
+          console.warn("[AR3] allocate failed:", e);
+          // Fallback: use the direct allocate endpoint
+          if (confirm("Allocate a customer payment against this invoice?")) {
+            const amount = prompt("Enter payment amount:");
+            if (amount && !isNaN(amount)) {
+              try {
+                await apiFetch(ENDPOINTS.invoiceAllocatePayment(cid, invId), {
+                  method: "POST",
+                  body: JSON.stringify({ amount: Number(amount) }),
+                });
+                alert("Payment allocated.");
+                window.renderAR3InvoiceList?.();
+              } catch (err) { alert("Allocation failed: " + (err.message || "")); }
+            }
+          }
+        }
+        return;
+      }
+      if (act === "reverse") {
+        if (!confirm("Reverse this invoice? This will create a reversing journal entry.")) return;
+        try {
+          await apiFetch(ENDPOINTS.ar.reverseInvoice(cid, invId), { method: "POST" });
+          alert("Invoice reversed.");
+          window.renderAR3InvoiceList?.();
+          window.renderAR3Kpis?.();
+        } catch (e) { alert("Reverse failed: " + (e.message || "")); }
+        return;
+      }
+      if (act === "void") {
+        const reason = prompt("Reason for voiding this invoice:") || "Manual void";
+        if (!confirm("Void this invoice? This cannot be undone.")) return;
+        try {
+          await apiFetch(ENDPOINTS.ar.writeoffInvoice(cid, invId), {
+            method: "POST",
+            body: JSON.stringify({ reason }),
+          });
+          alert("Invoice voided.");
+          window.renderAR3InvoiceList?.();
+          window.renderAR3Kpis?.();
+        } catch (e) { alert("Void failed: " + (e.message || "")); }
+        return;
+      }
+    }
+
+    function resolveCustomerIdFromInput(nameVal) {
+      if (!nameVal) return "";
+      const customers = window.CUSTOMERS || [];
+      const c = customers.find(c => (c.name || c.customer_name) === nameVal);
+      return c?.id || "";
+    }
+
+    // ── AR v3: renderAR3Kpis ─────────────────────────────────
+    window.renderAR3Kpis = async function renderAR3Kpis() {
+      const cid = getCid();
+      if (!cid) return;
+      try {
+        // Use the AR aging endpoint to compute outstanding/overdue
+        const asAt = todayISO();
+        const agingRes = await apiFetch(ENDPOINTS.ar.aging(cid, asAt), { method: "GET" });
+        const aging = agingRes?.data || agingRes || {};
+        const buckets = aging?.buckets || aging?.aging || {};
+        const outstanding = num(aging?.total) || Object.values(buckets).reduce((s, v) => s + num(v), 0);
+        const overdue = num(buckets["61_90"]) + num(buckets["91_120"]) + num(buckets["121_plus"]) + num(buckets["91_plus"]);
+
+        setText("ar3KpiOutstanding", money(outstanding));
+        setText("ar3KpiOverdue", money(overdue));
+        setText("ar3KpiOutstandingSub", "unpaid invoices");
+        setText("ar3KpiOverdueSub", "past due date");
+
+        // Count draft invoices
+        let drafts = 0;
+        try {
+          const invRes = await apiFetch(ENDPOINTS.invoices(cid), { method: "GET" });
+          const invoices = Array.isArray(invRes) ? invRes : (invRes?.data || invRes?.invoices || []);
+          drafts = invoices.filter(i => String(i.status || "").toLowerCase() === "draft").length;
+        } catch (_) {}
+        setText("ar3KpiDrafts", String(drafts));
+        setText("ar3KpiDraftsSub", "awaiting approval");
+
+        // Collected + avg days — placeholder (would need receipts data)
+        setText("ar3KpiCollected", "—");
+        setText("ar3KpiCollectedSub", "receipts this period");
+        setText("ar3KpiAvgDays", "—");
+        setText("ar3KpiAvgDaysSub", "collection cycle");
+      } catch (e) {
+        console.warn("[AR3] KPI fetch failed:", e);
+      }
+    };
+
+    function setText(id, txt) {
+      const el = document.getElementById(id);
+      if (el) el.textContent = txt;
+    }
+
+    // ── AR v3: bindAR3 (sub-tab clicks, New Invoice, Back) ──
+    window.bindAR3 = function bindAR3() {
+      const subTabs = document.querySelectorAll("#ar3SubTabs .ar3-subtab");
+      subTabs.forEach(tab => {
+        if (tab.dataset.ar3bound === "1") return;
+        tab.dataset.ar3bound = "1";
+        tab.addEventListener("click", () => {
+          const t = tab.dataset.ar3Tab;
+          window.showAR3Tab?.(t);
+          if (t === "invoices") {
+            window.renderAR3InvoiceList?.();
+          }
+        });
+      });
+
+      const newBtn = document.getElementById("ar3NewInvoiceBtn");
+      if (newBtn && newBtn.dataset.ar3bound !== "1") {
+        newBtn.dataset.ar3bound = "1";
+        newBtn.addEventListener("click", () => {
+          // Reset the invoice form for a new invoice
+          try { window.resetInvoiceForm?.(); } catch (_) {}
+          window.showAR3FormGrid?.();
+        });
+      }
+
+      const backBtn = document.getElementById("ar3BackToList");
+      if (backBtn && backBtn.dataset.ar3bound !== "1") {
+        backBtn.dataset.ar3bound = "1";
+        backBtn.addEventListener("click", () => {
+          window.showAR3Tab?.("invoices");
+          window.renderAR3InvoiceList?.();
+          window.renderAR3Kpis?.();
+        });
+      }
+
+      // Search + filter
+      const search = document.getElementById("ar3InvSearch");
+      if (search && search.dataset.ar3bound !== "1") {
+        search.dataset.ar3bound = "1";
+        search.addEventListener("input", () => {
+          // Re-render from cached invoices if available
+          window.renderAR3InvoiceList?.();
+        });
+      }
+      const filter = document.getElementById("ar3InvFilter");
+      if (filter && filter.dataset.ar3bound !== "1") {
+        filter.dataset.ar3bound = "1";
+        filter.addEventListener("change", () => {
+          window.renderAR3InvoiceList?.();
+        });
+      }
+    };
+
+    // ════════════════════════════════════════════════════════════
+    // AP v3 — mirrors AR v3
+    // ════════════════════════════════════════════════════════════
+
+    window.showAP3Tab = function showAP3Tab(tab) {
+      const tabs = document.querySelectorAll("#ap3SubTabs .ap3-subtab");
+      tabs.forEach(t => t.classList.toggle("ap3-subtab--active", t.dataset.ap3Tab === tab));
+      const listView = document.getElementById("ap3BillsListView");
+      const controlsHost = document.getElementById("ap3ControlsHost");
+      const apGrid = document.getElementById("apGrid");
+      const apTopRow = document.getElementById("apTopRow");
+      if (apGrid) apGrid.style.display = "none";
+      if (apTopRow) apTopRow.style.display = "none";
+      if (tab === "bills") {
+        if (listView) listView.style.display = "";
+        if (controlsHost) controlsHost.style.display = "none";
+      } else {
+        if (listView) listView.style.display = "none";
+        if (controlsHost) controlsHost.style.display = "";
+        renderAP3ControlTab(tab);
+      }
+    };
+
+    window.showAP3FormGrid = function showAP3FormGrid() {
+      const apGrid = document.getElementById("apGrid");
+      const apTopRow = document.getElementById("apTopRow");
+      const listView = document.getElementById("ap3BillsListView");
+      const controlsHost = document.getElementById("ap3ControlsHost");
+      if (listView) listView.style.display = "none";
+      if (controlsHost) controlsHost.style.display = "none";
+      if (apGrid) apGrid.style.display = "";
+      if (apTopRow) apTopRow.style.display = "";
+      const tabs = document.querySelectorAll("#ap3SubTabs .ap3-subtab");
+      tabs.forEach(t => t.classList.toggle("ap3-subtab--active", t.dataset.ap3Tab === "bills"));
+    };
+
+    function renderAP3ControlTab(tab) {
+      const host = document.getElementById("ap3ControlsHost");
+      if (!host) return;
+      const cid = getCid();
+      if (!cid) {
+        host.innerHTML = '<div style="padding:24px;text-align:center;color:#94a3b8">No company selected.</div>';
+        return;
+      }
+      host.innerHTML = "";
+      try {
+        if (tab === "statements") renderAPStatementsInto(host);
+        else if (tab === "reconciliation") renderAPReconInto(host);
+        else if (tab === "aging") renderAPAgingInto(host);
+      } catch (e) {
+        console.warn("[AP3] control tab render failed:", e);
+        host.innerHTML = '<div style="padding:24px;text-align:center;color:#94a3b8">Could not load this view.</div>';
+      }
+    }
+
+    function renderAPStatementsInto(host) {
+      const cid = getCid();
+      host.innerHTML = `
+        <div style="padding:16px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a">Vendor Statements</h3>
+          <p style="margin:0 0 16px;font-size:13px;color:#64748b">Generate a vendor statement by selecting a vendor and date range.</p>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr auto;gap:10px;align-items:end;margin-bottom:16px">
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">Vendor</label><input id="ap3StmtVendor" list="vendDataList" placeholder="Search vendor..." style="width:100%;height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">From</label><input type="date" id="ap3StmtFrom" style="width:100%;height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">To</label><input type="date" id="ap3StmtTo" value="${todayISO()}" style="width:100%;height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <button id="ap3StmtRun" type="button" style="height:36px;padding:0 16px;border-radius:8px;border:none;background:linear-gradient(120deg,#00284F,#00526e);color:#fff;font-weight:600;cursor:pointer">Run</button>
+          </div>
+          <div id="ap3StmtOut" style="min-height:200px"></div>
+        </div>
+      `;
+      const runBtn = host.querySelector("#ap3StmtRun");
+      if (runBtn) {
+        runBtn.addEventListener("click", async () => {
+          const vendInput = host.querySelector("#ap3StmtVendor");
+          const vendId = resolveVendorIdFromInput?.(vendInput?.value) || "";
+          const from = host.querySelector("#ap3StmtFrom").value;
+          const to = host.querySelector("#ap3StmtTo").value;
+          const out = host.querySelector("#ap3StmtOut");
+          if (!vendId) { out.innerHTML = '<div style="padding:16px;color:#be123c">Please select a valid vendor.</div>'; return; }
+          out.innerHTML = '<div style="padding:16px;color:#64748b">Loading statement…</div>';
+          try {
+            const url = ENDPOINTS.ap.apStatement(cid, vendId, from, to);
+            const res = await apiFetch(url, { method: "GET" });
+            const data = res?.data || res;
+            out.innerHTML = renderStatementHTML(data, from, to);
+          } catch (e) {
+            out.innerHTML = `<div style="padding:16px;color:#be123c">${esc(e.message || "Failed to load statement.")}</div>`;
+          }
+        });
+      }
+    }
+
+    function renderAPReconInto(host) {
+      const cid = getCid();
+      host.innerHTML = `
+        <div style="padding:16px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a">AP Control Reconciliation</h3>
+          <p style="margin:0 0 16px;font-size:13px;color:#64748b">Reconcile the AP sub-ledger against the GL control account as at a date.</p>
+          <div style="display:flex;gap:10px;align-items:end;margin-bottom:16px">
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">As at</label><input type="date" id="ap3ReconAsAt" value="${todayISO()}" style="height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <button id="ap3ReconRun" type="button" style="height:36px;padding:0 16px;border-radius:8px;border:none;background:linear-gradient(120deg,#00284F,#00526e);color:#fff;font-weight:600;cursor:pointer">Run Reconciliation</button>
+          </div>
+          <div id="ap3ReconOut" style="min-height:200px"></div>
+        </div>
+      `;
+      const runBtn = host.querySelector("#ap3ReconRun");
+      if (runBtn) {
+        runBtn.addEventListener("click", async () => {
+          const asAt = host.querySelector("#ap3ReconAsAt").value || todayISO();
+          const out = host.querySelector("#ap3ReconOut");
+          out.innerHTML = '<div style="padding:16px;color:#64748b">Running reconciliation…</div>';
+          try {
+            const url = ENDPOINTS.ap.apRecon(cid, asAt);
+            const res = await apiFetch(url, { method: "GET" });
+            const data = res?.data || res;
+            out.innerHTML = renderReconHTML(data);
+          } catch (e) {
+            out.innerHTML = `<div style="padding:16px;color:#be123c">${esc(e.message || "Reconciliation failed.")}</div>`;
+          }
+        });
+      }
+    }
+
+    function renderAPAgingInto(host) {
+      const cid = getCid();
+      host.innerHTML = `
+        <div style="padding:16px">
+          <h3 style="margin:0 0 8px;font-size:16px;font-weight:700;color:#0f172a">AP Aging (30/60/90)</h3>
+          <p style="margin:0 0 16px;font-size:13px;color:#64748b">Outstanding payables bucketed by age.</p>
+          <div style="display:flex;gap:10px;align-items:end;margin-bottom:16px">
+            <div><label style="display:block;font-size:11px;font-weight:700;color:#64748b;margin-bottom:4px">As at</label><input type="date" id="ap3AgingAsAt" value="${todayISO()}" style="height:36px;border:1px solid #cbd5e1;border-radius:8px;padding:0 10px;font-size:13px"></div>
+            <button id="ap3AgingRun" type="button" style="height:36px;padding:0 16px;border-radius:8px;border:none;background:linear-gradient(120deg,#00284F,#00526e);color:#fff;font-weight:600;cursor:pointer">Run Aging</button>
+          </div>
+          <div id="ap3AgingOut" style="min-height:200px"></div>
+        </div>
+      `;
+      const runBtn = host.querySelector("#ap3AgingRun");
+      if (runBtn) {
+        runBtn.addEventListener("click", async () => {
+          const asAt = host.querySelector("#ap3AgingAsAt").value || todayISO();
+          const out = host.querySelector("#ap3AgingOut");
+          out.innerHTML = '<div style="padding:16px;color:#64748b">Calculating aging…</div>';
+          try {
+            const url = ENDPOINTS.ap.apAging(cid, asAt);
+            const res = await apiFetch(url, { method: "GET" });
+            const data = res?.data || res;
+            out.innerHTML = renderAgingHTML(data);
+          } catch (e) {
+            out.innerHTML = `<div style="padding:16px;color:#be123c">${esc(e.message || "Aging failed.")}</div>`;
+          }
+        });
+      }
+    }
+
+    function resolveVendorIdFromInput(nameVal) {
+      if (!nameVal) return "";
+      const vendors = window.VENDORS || [];
+      const v = vendors.find(v => (v.name || v.vendor_name) === nameVal);
+      return v?.id || "";
+    }
+
+    // ── AP v3: renderAP3BillList ─────────────────────────────
+    window.renderAP3BillList = async function renderAP3BillList() {
+      const tbody = document.getElementById("ap3BillListBody");
+      if (!tbody) return;
+      const cid = getCid();
+      if (!cid) {
+        tbody.innerHTML = '<tr><td colspan="7" class="ap3-empty">No company selected.</td></tr>';
+        return;
+      }
+      tbody.innerHTML = '<tr><td colspan="7" class="ap3-empty">Loading bills…</td></tr>';
+      try {
+        const url = ENDPOINTS.bills(cid);
+        const res = await apiFetch(url, { method: "GET" });
+        const bills = Array.isArray(res) ? res : (res?.data || res?.bills || res?.items || []);
+        renderAP3BillRows(bills);
+      } catch (e) {
+        console.warn("[AP3] bill list fetch failed:", e);
+        tbody.innerHTML = `<tr><td colspan="7" class="ap3-empty">Could not load bills: ${esc(e.message || "")}</td></tr>`;
+      }
+    };
+
+    function renderAP3BillRows(bills) {
+      const tbody = document.getElementById("ap3BillListBody");
+      if (!tbody) return;
+      if (!bills.length) {
+        tbody.innerHTML = '<tr><td colspan="7" class="ap3-empty">No bills found. Click "New Bill" to create one.</td></tr>';
+        return;
+      }
+      const filter = (document.getElementById("ap3BillFilter")?.value) || "open";
+      const search = (document.getElementById("ap3BillSearch")?.value || "").toLowerCase().trim();
+      let rows = bills;
+      if (search) {
+        rows = rows.filter(b =>
+          String(b.number || b.bill_number || "").toLowerCase().includes(search) ||
+          String(b.vendor_name || b.vendor?.name || "").toLowerCase().includes(search)
+        );
+      }
+      if (filter !== "all") {
+        rows = rows.filter(b => {
+          const st = String(b.status || "").toLowerCase();
+          const overdue = isOverdue(b);
+          if (filter === "open") return !["paid", "void", "voided", "cancelled"].includes(st);
+          if (filter === "overdue") return overdue;
+          if (filter === "draft") return st === "draft";
+          if (filter === "posted") return ["posted", "approved"].includes(st);
+          if (filter === "paid") return st === "paid";
+          return true;
+        });
+      }
+      tbody.innerHTML = rows.map(bill => {
+        const no = esc(bill.number || bill.bill_number || "—");
+        const vend = esc(bill.vendor_name || bill.vendor?.name || "—");
+        const amt = num(bill.total || bill.amount || bill.balance || 0);
+        const billDate = esc((bill.date || bill.bill_date || "").slice(0, 10) || "—");
+        const dueDateRaw = bill.due_date || bill.dueDate || "";
+        const dueDate = esc(dueDateRaw.slice(0, 10) || "—");
+        const overdue = isOverdue(bill);
+        const st = statusPill(bill.status);
+        const stLabel = esc(String(bill.status || "draft").toLowerCase());
+        const id = bill.id || bill.bill_id || "";
+        return `<tr data-bill-id="${esc(id)}">
+          <td><span class="ap3-invno">${no}</span>${overdue ? '<div class="ap3-overdue">OVERDUE</div>' : ""}</td>
+          <td>${vend}</td>
+          <td class="ap3-num">${money(amt)}</td>
+          <td>${billDate}</td>
+          <td>${dueDate}</td>
+          <td><span class="ap3-stpill" data-st="${st}">${stLabel}</span></td>
+          <td class="ap3-actions-col">${ap3ActionMenuHTML(id, bill)}</td>
+        </tr>`;
+      }).join("");
+      bindAP3ActionMenus();
+    }
+
+    function ap3ActionMenuHTML(id, bill) {
+      const st = String(bill.status || "").toLowerCase();
+      const canEdit = ["draft"].includes(st);
+      const canAllocate = ["posted", "approved", "partial", "open"].includes(st) || num(bill.balance || bill.amount) > 0;
+      const canReverse = ["posted", "approved", "paid"].includes(st);
+      const canVoid = !["void", "voided", "cancelled"].includes(st);
+      return `
+        <div class="ap3-actwrap" style="position:relative;display:inline-block">
+          <button type="button" class="ap3-actbtn" data-ap3-act-toggle="${esc(id)}">
+            Actions
+            <svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>
+          </button>
+          <div class="ap3-actmenu" data-ap3-menu="${esc(id)}">
+            <button type="button" data-ap3-act="view" data-bill-id="${esc(id)}">👁 View Bill</button>
+            <button type="button" data-ap3-act="edit" data-bill-id="${esc(id)}" ${canEdit ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>✏ Edit Bill</button>
+            <hr>
+            <button type="button" data-ap3-act="allocate" data-bill-id="${esc(id)}" ${canAllocate ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>💵 Allocate Vendor Payment</button>
+            <button type="button" data-ap3-act="reverse" data-bill-id="${esc(id)}" ${canReverse ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>↩ Reverse Bill</button>
+            <button type="button" data-ap3-act="void" data-bill-id="${esc(id)}" class="ap3-act-danger" ${canVoid ? "" : "disabled style='opacity:.4;cursor:not-allowed'"}>⊘ Void Bill</button>
+          </div>
+        </div>
+      `;
+    }
+
+    function bindAP3ActionMenus() {
+      document.querySelectorAll("[data-ap3-act-toggle]").forEach(btn => {
+        if (btn.dataset.ap3bound === "1") return;
+        btn.dataset.ap3bound = "1";
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          const id = btn.dataset.ap3ActToggle;
+          const menu = document.querySelector(`[data-ap3-menu="${id}"]`);
+          if (!menu) return;
+          document.querySelectorAll(".ap3-actmenu.ap3-open").forEach(m => {
+            if (m !== menu) m.classList.remove("ap3-open");
+          });
+          menu.classList.toggle("ap3-open");
+        });
+      });
+      document.querySelectorAll("[data-ap3-act]").forEach(btn => {
+        if (btn.dataset.ap3actbound === "1") return;
+        btn.dataset.ap3actbound = "1";
+        btn.addEventListener("click", async (e) => {
+          e.stopPropagation();
+          const act = btn.dataset.ap3Act;
+          const billId = btn.dataset.billId;
+          document.querySelectorAll(".ap3-actmenu.ap3-open").forEach(m => m.classList.remove("ap3-open"));
+          await handleAP3Action(act, billId);
+        });
+      });
+    }
+
+    document.addEventListener("click", () => {
+      document.querySelectorAll(".ap3-actmenu.ap3-open").forEach(m => m.classList.remove("ap3-open"));
+    });
+
+    async function handleAP3Action(act, billId) {
+      const cid = getCid();
+      if (!cid || !billId) return;
+      if (act === "view") {
+        try { window.openBillViewer?.(billId); } catch (e) { console.warn("[AP3] view failed:", e); }
+        return;
+      }
+      if (act === "edit") {
+        window.showAP3FormGrid?.();
+        try { await window.loadBillForEdit?.(billId); } catch (e) {
+          console.warn("[AP3] edit load failed:", e);
+          alert("Could not load bill for editing: " + (e.message || ""));
+        }
+        return;
+      }
+      if (act === "allocate") {
+        try { window.openBillViewer?.(billId, { showPayment: true }); } catch (e) {
+          console.warn("[AP3] allocate failed:", e);
+          if (confirm("Allocate a vendor payment against this bill?")) {
+            const amount = prompt("Enter payment amount:");
+            if (amount && !isNaN(amount)) {
+              try {
+                await apiFetch(ENDPOINTS.ap.billAllocatePayment(cid, billId), {
+                  method: "POST",
+                  body: JSON.stringify({ amount: Number(amount) }),
+                });
+                alert("Payment allocated.");
+                window.renderAP3BillList?.();
+              } catch (err) { alert("Allocation failed: " + (err.message || "")); }
+            }
+          }
+        }
+        return;
+      }
+      if (act === "reverse") {
+        if (!confirm("Reverse this bill? This will create a reversing journal entry.")) return;
+        try {
+          await apiFetch(ENDPOINTS.ap.reverseBill(cid, billId), { method: "POST" });
+          alert("Bill reversed.");
+          window.renderAP3BillList?.();
+        } catch (e) { alert("Reverse failed: " + (e.message || "")); }
+        return;
+      }
+      if (act === "void") {
+        const reason = prompt("Reason for voiding this bill:") || "Manual void";
+        if (!confirm("Void this bill? This cannot be undone.")) return;
+        try {
+          await apiFetch(ENDPOINTS.ap.voidBill(cid, billId), {
+            method: "POST",
+            body: JSON.stringify({ reason }),
+          });
+          alert("Bill voided.");
+          window.renderAP3BillList?.();
+        } catch (e) { alert("Void failed: " + (e.message || "")); }
+        return;
+      }
+    }
+
+    // ── AP v3: bindAP3 (sub-tab clicks, New Bill, Back) ─────
+    window.bindAP3 = function bindAP3() {
+      const subTabs = document.querySelectorAll("#ap3SubTabs .ap3-subtab");
+      subTabs.forEach(tab => {
+        if (tab.dataset.ap3bound === "1") return;
+        tab.dataset.ap3bound = "1";
+        tab.addEventListener("click", () => {
+          const t = tab.dataset.ap3Tab;
+          window.showAP3Tab?.(t);
+          if (t === "bills") {
+            window.renderAP3BillList?.();
+          }
+        });
+      });
+
+      const newBtn = document.getElementById("ap3NewBillBtn");
+      if (newBtn && newBtn.dataset.ap3bound !== "1") {
+        newBtn.dataset.ap3bound = "1";
+        newBtn.addEventListener("click", () => {
+          try { window.resetBillForm?.(); } catch (_) {}
+          window.showAP3FormGrid?.();
+        });
+      }
+
+      const backBtn = document.getElementById("ap3BackToList");
+      if (backBtn && backBtn.dataset.ap3bound !== "1") {
+        backBtn.dataset.ap3bound = "1";
+        backBtn.addEventListener("click", () => {
+          window.showAP3Tab?.("bills");
+          window.renderAP3BillList?.();
+        });
+      }
+
+      const search = document.getElementById("ap3BillSearch");
+      if (search && search.dataset.ap3bound !== "1") {
+        search.dataset.ap3bound = "1";
+        search.addEventListener("input", () => { window.renderAP3BillList?.(); });
+      }
+      const filter = document.getElementById("ap3BillFilter");
+      if (filter && filter.dataset.ap3bound !== "1") {
+        filter.dataset.ap3bound = "1";
+        filter.addEventListener("change", () => { window.renderAP3BillList?.(); });
+      }
+    };
+
+    console.log("[AR3/AP3] list views + sub-tabs + action menus bound");
+  })();
+
   if (typeof loadDashboard === "function") loadDashboard();
   if (typeof bindCOA === "function") bindCOA();
   if (typeof initJournalUI === "function") initJournalUI();
@@ -165185,6 +166182,9 @@ async function bootstrapApp(currentUser) {
   if (typeof bindAR === "function") bindAR();
   if (typeof wireQuotesScreen === "function") wireQuotesScreen();
   if (typeof bindAP === "function") bindAP();
+  // AR v3 + AP v3: invoice/bills list + sub-tabs + KPIs + action menus
+  if (typeof bindAR3 === "function") bindAR3();
+  if (typeof bindAP3 === "function") bindAP3();
   if (typeof initUsersScreen === "function") initUsersScreen();
   if (typeof bindVatSettingsForm === "function") bindVatSettingsForm();
   if (typeof bindCoaFilters === "function") bindCoaFilters();

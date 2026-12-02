@@ -109,6 +109,7 @@ FREE_BLUEPRINTS = {
     "settings",           # settings_bp
     "support",            # support_bp
     "tickets",            # tickets_bp
+    "ai_copilot",         # ai_copilot_bp — Gemini Financial Copilot (tier 0 so all plans can try; move to BUSINESS/PREMIUM if desired)
     "entitlements",       # entitlements_endpoint.py — reads its own state
     "practice",           # practice_endpoint.py — reads its own state (Phase 5)
     # governance infrastructure — NEVER tier-gated (downgrade rule)
