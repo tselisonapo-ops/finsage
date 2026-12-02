@@ -139,6 +139,15 @@ def require_auth(_f=None, *, require_company: bool = True):
                 company_id=cid,
             )
 
+            if user and int(user.get("company_id") or 0) != int(cid):
+                current_app.logger.error(
+                    "AUTH COMPANY CONTEXT MISMATCH: user_id=%s requested_company_id=%s returned_company_id=%s",
+                    user_id,
+                    cid,
+                    user.get("company_id"),
+                )
+                user = None
+                
             if not user:
                 company = db_service.fetch_one(
                     "SELECT owner_user_id FROM public.companies WHERE id=%s",
