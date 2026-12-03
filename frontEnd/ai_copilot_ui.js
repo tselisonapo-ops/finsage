@@ -36,7 +36,8 @@
     interactionId: null,
     statusCheckedForCompany: null,
     configured: true,
-    model: "gemini-4-hydrogen",
+    model: "AI Copilot",
+    provider: null,
     attachment: null, // { name, mime_type, data_base64, size }
     messages: [], // { role: 'user'|'assistant', text, tools?, attachmentName?, brief? }
   };
@@ -97,9 +98,10 @@
       .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   }
 
+
   function renderMarkdown(raw) {
-    var safe = esc(raw || "");
-    var lines = safe.split(/\r?\n/);
+    var safe = esc(raw || "").replace(/\r\n?/g, "\n");
+    var lines = safe.split("\n");
     var html = [];
     var inList = false;
 
@@ -108,6 +110,24 @@
         html.push("</ul>");
         inList = false;
       }
+    }
+
+    function isTableRow(line) {
+      return /^\s*\|.*\|\s*$/.test(line);
+    }
+
+    function tableCells(line) {
+      return line.trim().replace(/^\|/, "").replace(/\|$/, "")
+        .split("|").map(function (cell) {
+          return cell.trim();
+        });
+    }
+
+    function isTableSeparator(line) {
+      return isTableRow(line) &&
+        tableCells(line).every(function (cell) {
+          return /^:?-{3,}:?$/.test(cell);
+        });
     }
 
     for (var i = 0; i < lines.length; i++) {
@@ -120,14 +140,50 @@
         continue;
       }
 
-      if (/^###\s+/.test(trimmed)) {
+      // Markdown tables
+      if (isTableRow(trimmed) && i + 1 < lines.length &&
+          isTableSeparator(lines[i + 1].trim())) {
         closeList();
-        html.push('<h5 class="fsc-h">' + formatInline(trimmed.replace(/^###\s+/, "")) + "</h5>");
+
+        var headers = tableCells(trimmed);
+        i += 2;
+
+        html.push('<div class="fsc-table-wrap"><table class="fsc-table"><thead><tr>');
+
+        headers.forEach(function (cell) {
+          html.push("<th>" + formatInline(cell) + "</th>");
+        });
+
+        html.push("</tr></thead><tbody>");
+
+        while (i < lines.length && isTableRow(lines[i].trim())) {
+          var cells = tableCells(lines[i]);
+          html.push("<tr>");
+
+          headers.forEach(function (_, index) {
+            html.push("<td>" + formatInline(cells[index] || "") + "</td>");
+          });
+
+          html.push("</tr>");
+          i++;
+        }
+
+        html.push("</tbody></table></div>");
+        i--;
         continue;
       }
+
+      if (/^###\s+/.test(trimmed)) {
+        closeList();
+        html.push('<h5 class="fsc-h">' +
+          formatInline(trimmed.replace(/^###\s+/, "")) + "</h5>");
+        continue;
+      }
+
       if (/^##\s+/.test(trimmed) || /^#\s+/.test(trimmed)) {
         closeList();
-        html.push('<h4 class="fsc-h">' + formatInline(trimmed.replace(/^#+\s+/, "")) + "</h4>");
+        html.push('<h4 class="fsc-h">' +
+          formatInline(trimmed.replace(/^#+\s+/, "")) + "</h4>");
         continue;
       }
 
@@ -136,6 +192,7 @@
           html.push('<ul class="fsc-ul">');
           inList = true;
         }
+
         var itemTxt = trimmed.replace(/^([-*•]|\d+\.)\s+/, "");
         html.push("<li>" + formatInline(itemTxt) + "</li>");
         continue;
@@ -270,6 +327,43 @@
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
       }
 
+      .fsc-table-wrap {
+        width: 100%;
+        overflow-x: auto;
+        margin: 8px 0;
+        border: 1px solid #e2e8f0;
+        border-radius: 8px;
+      }
+
+      .fsc-table {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 11.5px;
+        text-align: left;
+        background: #fff;
+      }
+
+      .fsc-table th {
+        background: #f1f5f9;
+        color: #00284F;
+        font-weight: 700;
+        white-space: nowrap;
+      }
+
+      .fsc-table th,
+      .fsc-table td {
+        padding: 7px 9px;
+        border-bottom: 1px solid #e2e8f0;
+      }
+
+      .fsc-table tbody tr:last-child td {
+        border-bottom: 0;
+      }
+
+      .fsc-table td {
+        color: #334155;
+      }
+
       .fsc-tools { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 4px; }
       .fsc-tool-pill {
         display: inline-flex; align-items: center; gap: 5px;
@@ -351,7 +445,7 @@
       '<aside id="fscDrawer" role="dialog" aria-label="FinSage AI Financial Copilot">',
       '  <div class="fsc-head">',
       '    <div class="fsc-title-wrap">',
-      '      <div class="fsc-title">FinSage AI Copilot <span class="fsc-badge" id="fscModelBadge">gemini-4-hydrogen</span></div>',
+      '      <div class="fsc-title">FinSage AI Copilot <span class="fsc-badge" id="fscModelBadge">AI Copilot<</span></div>',
       '      <div class="fsc-sub" id="fscCompanyLabel">Live Ledger Intelligence</div>',
       "    </div>",
       '    <div class="fsc-head-actions">',
@@ -373,8 +467,9 @@
       '    <span class="fsc-screen-pill" id="fscScreenPill">Screen: dashboard</span>',
       "  </div>",
       '  <div class="fsc-setup-warn" id="fscSetupWarn" style="display:none;">',
-      '    <strong>Gemini API key not configured.</strong> Add <code>GEMINI_API_KEY=...</code> to the backend root <code>.env</code> file and restart the FinSage backend service.',
-      "  </div>",
+      '    <strong>AI provider not configured.</strong>',
+      '    Configure at least one of NVIDIA_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY in the backend environment.',
+      '  </div>',
       '  <div class="fsc-messages" id="fscMessages"></div>',
       '  <div class="fsc-compose">',
       '    <div class="fsc-attach-preview" id="fscAttachPreview">',
@@ -779,12 +874,18 @@
             if (ev.interaction_id) {
               state.interactionId = ev.interaction_id;
             }
-            if (ev.provider) {
-              state.provider = ev.provider;
+          if (ev.provider) {
+            state.provider = ev.provider;
+          }
+
+          if (ev.model) {
+            state.model = ev.model;
+            var badge = document.getElementById("fscModelBadge");
+            if (badge) {
+              badge.textContent = ev.model;
+              badge.title = "AI provider: " + (state.provider || "configured");
             }
-            if (ev.model) {
-              state.model = ev.model;
-            }
+          }
           } else if (ev.type === "tool_call") {
             assistantMsg.tools.push({
               name: ev.name,
@@ -821,7 +922,31 @@
           }
         }
       }
+      // Flush any remaining UTF-8 bytes and process the final SSE event.
+      buffer += decoder.decode();
 
+      if (buffer.trim().startsWith("data:")) {
+        var finalBlock = buffer.trim();
+        var finalJson = finalBlock.slice(5).trim();
+
+        if (finalJson) {
+          try {
+            var finalEvent = JSON.parse(finalJson);
+
+            if (finalEvent.type === "delta" && finalEvent.text) {
+              assistantMsg.text += finalEvent.text;
+            } else if (finalEvent.type === "error") {
+              throw new Error(finalEvent.error || "AI Copilot streaming error");
+            }
+          } catch (e) {
+            if (e instanceof SyntaxError) {
+              console.warn("[AI Copilot] Ignored incomplete final SSE event.");
+            } else {
+              throw e;
+            }
+          }
+        }
+      }
       if (!assistantMsg.text) {
         assistantMsg.text = "_No response returned._";
       }
