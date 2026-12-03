@@ -1307,7 +1307,7 @@ def _stream_openai_chat(
         stream_error = None
 
         try:
-            for raw_line in response.iter_lines(decode_unicode=True):
+            for raw_line in response.iter_lines(decode_unicode=False):
                 if not raw_line:
                     continue
 
