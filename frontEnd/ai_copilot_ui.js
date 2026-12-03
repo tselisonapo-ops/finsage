@@ -98,9 +98,27 @@
       .replace(/\*([^*\n]+)\*/g, "<em>$1</em>");
   }
 
+  function repairUtf8Mojibake(value) {
+    return String(value == null ? "" : value).replace(
+      /[\u0080-\u00FF]{2,}/g,
+      function (sequence) {
+        try {
+          var bytes = new Uint8Array(
+            Array.from(sequence, function (char) {
+              return char.charCodeAt(0);
+            })
+          );
 
+          return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch (e) {
+          return sequence;
+        }
+      }
+    );
+  } 
+  
   function renderMarkdown(raw) {
-    var safe = esc(raw || "").replace(/\r\n?/g, "\n");
+    var safe = esc(repairUtf8Mojibake(raw)).replace(/\r\n?/g, "\n");
     var lines = safe.split("\n");
     var html = [];
     var inList = false;
@@ -445,7 +463,7 @@
       '<aside id="fscDrawer" role="dialog" aria-label="FinSage AI Financial Copilot">',
       '  <div class="fsc-head">',
       '    <div class="fsc-title-wrap">',
-      '      <div class="fsc-title">FinSage AI Copilot <span class="fsc-badge" id="fscModelBadge">AI Copilot<</span></div>',
+      '      <div class="fsc-title">FinSage AI Copilot <span class="fsc-badge" id="fscModelBadge">AI Copilot</span></div>',
       '      <div class="fsc-sub" id="fscCompanyLabel">Live Ledger Intelligence</div>',
       "    </div>",
       '    <div class="fsc-head-actions">',
@@ -1005,7 +1023,7 @@
     } catch (err) {
       assistantMsg.tools[0].done = true;
       assistantMsg.text = "**Error:** " + (err && err.message ? err.message : "Brief generation failed");
-      if (err && /GEMINI_API_KEY/i.test(err.message || "")) {
+      if (err && /(API_KEY|provider.*not configured|not currently available)/i.test(err.message || "")) {
         document.getElementById("fscSetupWarn").style.display = "block";
       }
       renderMessages();
