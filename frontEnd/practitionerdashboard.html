@@ -4730,16 +4730,39 @@
     return;
   }
 
-  var user = {};
-  try { user = JSON.parse(localStorage.getItem("fs_user") || "null") || {}; }
+  // Auth lives in cookies now (token_manager.js). Do NOT read the stale
+  // localStorage `fs_user` cache or feature flags here — they drift from the
+  // cookie session and that drift is what bounces you back to dashboard.html.
+  // Decode the in-memory access token instead, using the SAME signal
+  // dashboard.html's guard uses (dashboard.html ~line 43388-43402).
+  var token =
+    (typeof window.getToken === "function" && window.getToken()) ||
+    localStorage.getItem("fs_user_token") ||   // fallback during migration only
+    "";
+  var payload = null;
+  try { payload = token ? JSON.parse(atob(token.split(".")[1])) : null; }
   catch (_) {}
 
-  var canPractitioner =
-    !!user?.dashboards?.practitioner ||
-    localStorage.getItem("can_access_practitioner_dashboard") === "true";
+  var accessScope = String(payload?.access_scope || "").toLowerCase();
+  var isDelegated =
+    !!payload?.is_delegated_company_access ||
+    accessScope === "delegated_workspace";
+  var canEnterprise =
+    isDelegated ||
+    !!payload?.permissions?.can_access_enterprise_dashboard;
 
-  if (!canPractitioner) {
-    window.location.replace("dashboard.html");
+  // Only the urgent case belongs in this HTML guard: delegated / enterprise
+  // users must be on dashboard.html. Whether this user may actually USE the
+  // practitioner dashboard is decided authoritatively by
+  // practitionerdashboard.js AFTER loadMe() runs (bootstrapPractitionerApp,
+  // ~line 22492). That check already exists — don't duplicate it here with
+  // stale localStorage data.
+  if (isDelegated || canEnterprise) {
+    if (window.__STOP_REDIRECTS__) {
+      console.warn("[REDIRECT BLOCKED] html guard -> dashboard.html");
+    } else {
+      window.location.replace("dashboard.html");
+    }
   }
 })();
 </script>
