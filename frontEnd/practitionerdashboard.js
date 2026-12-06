@@ -2063,94 +2063,66 @@ function ensurePostingScreensHydrated() {
 /* ======================================================
   * Helpers
   * ==================================================== */
-if (!window.__FS_TOKEN_MANAGER_LOADED__) {
-  function AUTH_HEADER() {
-    const token = window.getToken();
-    return token ? { Authorization: `Bearer ${token}` } : {};
+function AUTH_HEADER() {
+  const token = (typeof window.getToken === "function" && window.getToken()) || "";
+  return token ? { Authorization: `Bearer ${token}` } : {};
+}
+
+function getAuthToken() {
+  return (typeof window.getToken === "function" && window.getToken()) || "";
+}
+
+function getStoredUser() {
+  try {
+    return window.currentUser || JSON.parse(localStorage.getItem("fs_user") || "null") || {};
+  } catch (_) {
+    return {};
   }
+}
 
-  function getAuthToken() {
-    return (
-      localStorage.getItem("fs_user_token") ||
-      sessionStorage.getItem("fs_user_token") ||
-      ""
-    );
-  }
+async function apiFetch(url, options = {}) {
+  const token = getAuthToken();
 
-  function getStoredUser() {
-    try {
-      return JSON.parse(localStorage.getItem("fs_user") || "null") || {};
-    } catch (_) {
-      return {};
-    }
-  }
-
-  async function apiFetch(url, options = {}) {
-    const token = getAuthToken();
-
-    let res;
-    try {
-      res = await fetch(url, {
-        ...options,
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          ...(options.headers || {})
-        }
-      });
-    } catch (err) {
-      throw new Error(err?.message || "Network request failed");
-    }
-
-    const text = await res.text();
-    let json = null;
-
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_) {
-      json = null;
-    }
-
-    if (!res.ok) {
-      console.error("API ERROR DETAILS:", {
-        url,
-        status: res.status,
-        statusText: res.statusText,
-        responseText: text,
-        responseJson: json,
-      });
-
-      let detail = "";
-
-      if (typeof json?.error === "string") {
-        detail = json.error;
-      } else if (json?.error?.message) {
-        detail = json.error.message;
-
-        if (Array.isArray(json.error.missing_fields)) {
-          detail += ` Missing: ${json.error.missing_fields.join(", ")}`;
-        }
-      } else if (json?.message) {
-        detail = json.message;
-      } else if (json?.detail) {
-        detail = json.detail;
-      } else if (text) {
-        detail = text;
-      } else {
-        detail = `${res.status} ${res.statusText}` || "Request failed";
+  let res;
+  try {
+    res = await fetch(url, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {})
       }
-
-      throw new Error(detail);
-    }
-
-    return json;
+    });
+  } catch (err) {
+    throw new Error(err?.message || "Network request failed");
   }
-  window.apiFetch = apiFetch;
-} else {
-  window.AUTH_HEADER = function () {
-    var t = window.getToken();
-    return t ? { Authorization: "Bearer " + t } : {};
-  };
+
+  const text = await res.text();
+  let json = null;
+  try {
+    json = text ? JSON.parse(text) : null;
+  } catch (_) {
+    json = null;
+  }
+
+  if (!res.ok) {
+    console.error("API ERROR DETAILS:", {
+      url, status: res.status, statusText: res.statusText,
+      responseText: text, responseJson: json,
+    });
+    let detail = "";
+    if (typeof json?.error === "string") detail = json.error;
+    else if (json?.error?.message) {
+      detail = json.error.message;
+      if (Array.isArray(json.error.missing_fields))
+        detail += ` Missing: ${json.error.missing_fields.join(", ")}`;
+    } else if (json?.message) detail = json.message;
+    else if (json?.detail) detail = json.detail;
+    else if (text) detail = text;
+    else detail = `${res.status} ${res.statusText}` || "Request failed";
+    throw new Error(detail);
+  }
+  return json;
 }
 
 function buildApiUrl(baseUrl, params = {}) {
