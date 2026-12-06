@@ -4,17 +4,27 @@ from BackEnd.Services.db_service import db_service
 
 def require_ops_access(fn):
     @wraps(fn)
-    def wrapper(company_id,*args,**kwargs):
-        user=getattr(g,"current_user",{}) or {}
-        user_id=int(user.get("id") or user.get("user_id") or 0)
+    def wrapper(company_id, *args, **kwargs):
+        user = getattr(g, "current_user", {}) or {}
+
+        user_id = int(
+            getattr(g, "user_id", None)
+            or user.get("user_id")
+            or user.get("id")
+            or 0
+        )
 
         if not user_id:
-            return jsonify({"error":"FinSage Nexus authentication required"}),401
+            return jsonify({
+                "error": "FinSage Nexus authentication required"
+            }), 401
 
-        if not db_service.user_has_ops_access(company_id,user_id):
-            return jsonify({"error":"You do not have access to FinSage Nexus"}),403
+        if not db_service.user_has_ops_access(company_id, user_id):
+            return jsonify({
+                "error": "You do not have access to FinSage Nexus"
+            }), 403
 
-        return fn(company_id,*args,**kwargs)
+        return fn(company_id, *args, **kwargs)
 
     return wrapper
 
@@ -113,31 +123,23 @@ def require_vendor_portal_auth(fn):
 
     return wrapper
 
-def require_ops_access(fn):
+def require_finsage_accounting_access(fn):
     @wraps(fn)
     def wrapper(company_id, *args, **kwargs):
         user = getattr(g, "current_user", {}) or {}
-
-        user_id = int(
-            getattr(g, "user_id", None)
-            or user.get("user_id")
-            or user.get("id")
-            or 0
-        )
+        user_id = int(user.get("id") or user.get("user_id") or 0)
 
         if not user_id:
-            return jsonify({
-                "error": "FinSage Nexus authentication required"
-            }), 401
+            return jsonify({"error": "Authentication required"}), 401
 
-        if not db_service.user_has_ops_access(company_id, user_id):
+        if not db_service.user_has_finsage_accounting_access(company_id, user_id):
             return jsonify({
-                "error": "You do not have access to FinSage Nexus"
+                "error": "Access denied: Only accountants and administrators with FinSage ERP access can perform asset and lease accounting handovers."
             }), 403
 
         return fn(company_id, *args, **kwargs)
-
     return wrapper
+
 
 def require_inquiry_token_auth(f):
     """
