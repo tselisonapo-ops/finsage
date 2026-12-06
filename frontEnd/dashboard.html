@@ -43314,16 +43314,6 @@ body{
 })();
 </script>
 
-
-
-
-
-
-
-
-
-
-
 <script>
   document.addEventListener("DOMContentLoaded", () => {
     const btn = document.getElementById("openGoogleFeedbackBtn");
@@ -43351,17 +43341,23 @@ window.safeRedirect = function (url, mode = "href") {
   else window.location.href = url;
 };
 
-(function () {
-  const TOKEN_KEY = "fs_user_token";
-
+(async function () {  
+  await window.bootstrapSession();   
+  // Auth lives in cookies now (token_manager.js, loaded at line 72). The
+  // earlier IIFE (~line 77) already called bootstrapSession() and bounced to
+  // signin if the cookie session was dead — so by here the session is valid.
+  // Read the in-memory access token via getToken(); do NOT read
+  // localStorage/sessionStorage, which are stale now that auth moved to
+  // cookies. That staleness is what was bouncing legitimate
+  // enterprise/delegated users to practitionerdashboard.html.
   const token =
-    sessionStorage.getItem(TOKEN_KEY) ||
-    localStorage.getItem(TOKEN_KEY) ||
-    sessionStorage.getItem("authToken") ||
-    localStorage.getItem("authToken") ||
+    (typeof window.getToken === "function" && window.getToken()) ||
+    sessionStorage.getItem("fs_user_token") ||   // fallback during migration only
+    localStorage.getItem("fs_user_token") ||
     "";
 
   if (!token) {
+    // bootstrapSession() should have caught this already; safety net only.
     if (!window.location.pathname.includes("signin")) {
       window.safeRedirect("/signin.html", "replace");
     }
@@ -43375,41 +43371,42 @@ window.safeRedirect = function (url, mode = "href") {
       payload = JSON.parse(atob(parts[1]));
     }
   } catch (e) {
-    console.warn("signin bootstrap: token decode failed", e);
+    console.warn("dashboard guard: token decode failed", e);
   }
 
-  let user = null;
-  try {
-    user = JSON.parse(localStorage.getItem("fs_user") || "null");
-  } catch (_) {
-    user = null;
-  }
-
-  const accessScope = String(
-    payload?.access_scope ||
-    user?.access_scope ||
-    ""
-  ).toLowerCase();
-
+  // Decide off the JWT only — mirrors practitionerdashboard-v1.html's guard
+  // (~line 4746). Do NOT read localStorage `fs_user` or
+  // `can_access_enterprise_dashboard`; they drift from the cookie session.
+  // The JWT carries permissions.can_access_enterprise_dashboard (used at
+  // dashboard.js:12122 and dashboard.js:164887), so this signal is sufficient.
+  const accessScope = String(payload?.access_scope || "").toLowerCase();
   const isDelegated =
     !!payload?.is_delegated_company_access ||
     accessScope === "delegated_workspace";
-
   const canEnterprise =
     isDelegated ||
-    !!payload?.permissions?.can_access_enterprise_dashboard ||
-    !!user?.dashboards?.enterprise ||
-    localStorage.getItem("can_access_enterprise_dashboard") === "true";
+    !!payload?.permissions?.can_access_enterprise_dashboard;
 
   if (isDelegated || canEnterprise) {
     if (!window.location.pathname.includes("dashboard.html")) {
-      window.safeRedirect("/dashboard.html", "replace");
+      if (window.__STOP_REDIRECTS__) {
+        console.warn("[REDIRECT BLOCKED] html guard -> /dashboard.html");
+      } else {
+        window.safeRedirect("/dashboard.html", "replace");
+      }
     }
     return;
   }
 
+  // Not delegated/enterprise -> practitioner side. The authoritative
+  // canPractitioner check (loadMe) lives in practitionerdashboard-v1.js
+  // bootstrapPractitionerApp (~line 22492); don't duplicate it here.
   if (!window.location.pathname.includes("practitionerdashboard.html")) {
-    window.safeRedirect("/practitionerdashboard.html", "replace");
+    if (window.__STOP_REDIRECTS__) {
+      console.warn("[REDIRECT BLOCKED] html guard -> /practitionerdashboard.html");
+    } else {
+      window.safeRedirect("/practitionerdashboard.html", "replace");
+    }
   }
 })();
 </script>
