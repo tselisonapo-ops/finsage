@@ -13139,7 +13139,7 @@ function wpBuildDetailHtml() {
 
           <div class="wp-note-card">
             <div class="wp-note-title">Linked records</div>
-            <div class="wp-note-body">Reporting item ID: ${wpEsc(row.linked_reporting_item_id || "—")}\nDeliverable ID: ${wpEsc(row.linked_deliverable_id || "—")}</div>
+            <div class="wp-note-body">Reporting item: ${wpEsc(row.linked_reporting_item_name || "—")}\nDeliverable: ${wpEsc(row.linked_deliverable_name || "—")}</div>
           </div>
         </div>
       </div>
@@ -13188,7 +13188,7 @@ function wpBindEvents() {
   });
 
   document.getElementById("wpCreateBtn")?.addEventListener("click", async () => {
-    wpOpenModal("create");
+    await wpOpenModal("create");
   });
 
   document.getElementById("wpSectionFilter")?.addEventListener("change", async (e) => {
@@ -13351,7 +13351,65 @@ function wpBindEvents() {
   });
 }
 
-function wpOpenModal(mode = "create", workingPaperId = null) {
+async function wpPopulateLinkedReportingItemSelect(companyId, engagementId, selectedId = null) {
+  const el = document.getElementById("wpFormLinkedReportingItemId");
+  if (!el) return;
+  const cur = String(selectedId ?? "");
+  el.innerHTML = "";
+  const ph = document.createElement("option");
+  ph.value = "";
+  ph.textContent = "Select reporting item";
+  el.appendChild(ph);
+  try {
+    const out = await apiFetch(
+      ENDPOINTS.engagementOps.reportingItemsList(companyId, engagementId, { limit: 200 }),
+      { method: "GET" }
+    );
+    const rows = Array.isArray(out?.rows) ? out.rows : [];
+    rows.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = String(r.id ?? "");
+      const code = r.item_code ? String(r.item_code) : "";
+      const name = r.item_name || `Item #${r.id}`;
+      opt.textContent = code ? `${code} — ${name}` : name;
+      el.appendChild(opt);
+    });
+  } catch (e) {
+    console.warn("wpPopulateLinkedReportingItemSelect failed", e);
+  }
+  if (cur && [...el.options].some(o => o.value === cur)) el.value = cur;
+}
+
+async function wpPopulateLinkedDeliverableSelect(companyId, engagementId, selectedId = null) {
+  const el = document.getElementById("wpFormLinkedDeliverableId");
+  if (!el) return;
+  const cur = String(selectedId ?? "");
+  el.innerHTML = "";
+  const ph = document.createElement("option");
+  ph.value = "";
+  ph.textContent = "Select deliverable";
+  el.appendChild(ph);
+  try {
+    const out = await apiFetch(
+      ENDPOINTS.engagementOps.deliverablesList(companyId, engagementId, { limit: 200 }),
+      { method: "GET" }
+    );
+    const rows = Array.isArray(out?.rows) ? out.rows : [];
+    rows.forEach((r) => {
+      const opt = document.createElement("option");
+      opt.value = String(r.id ?? "");
+      const code = r.deliverable_code ? String(r.deliverable_code) : "";
+      const name = r.deliverable_name || `Deliverable #${r.id}`;
+      opt.textContent = code ? `${code} — ${name}` : name;
+      el.appendChild(opt);
+    });
+  } catch (e) {
+    console.warn("wpPopulateLinkedDeliverableSelect failed", e);
+  }
+  if (cur && [...el.options].some(o => o.value === cur)) el.value = cur;
+}
+
+async function wpOpenModal(mode = "create", workingPaperId = null) {
   const backdrop = document.getElementById("wpModalBackdrop");
   const title = document.getElementById("wpModalTitle");
   const subtitle = document.getElementById("wpModalSubtitle");
@@ -13367,6 +13425,27 @@ function wpOpenModal(mode = "create", workingPaperId = null) {
     : "Create a structured working paper for the selected engagement.";
 
   wpResetModalForm();
+
+  // Populate name-based dropdowns: preparer/reviewer from the assignable-users
+  // cache; linked reporting item / linked deliverable from the engagement's own
+  // lists. Done before wpPopulateModalFromSelected so edit-mode selection
+  // resolves against a populated <option> set. Paper code is auto-generated
+  // server-side, so its field stays read-only/empty on create.
+  const companyId = getPractitionerActiveCompanyId();
+  const engagementId = getPractitionerActiveEngagementId();
+  if (companyId && engagementId) {
+    try {
+      await ensureUsersCacheLoaded();
+      populateAnyUserSelect("wpFormPreparerUserId", PR_USERS_CACHE, "Select preparer");
+      populateAnyUserSelect("wpFormReviewerUserId", PR_USERS_CACHE, "Select reviewer");
+      await Promise.all([
+        wpPopulateLinkedReportingItemSelect(companyId, engagementId),
+        wpPopulateLinkedDeliverableSelect(companyId, engagementId),
+      ]);
+    } catch (e) {
+      console.warn("wpOpenModal: dropdown population failed", e);
+    }
+  }
 
   if (mode === "edit" && workingPaperId) {
     wpPopulateModalFromSelected();
@@ -20787,6 +20866,14 @@ async function renderDeliverablesRegisterScreen(me) {
   const mount = document.getElementById("deliverablesRegisterMount");
   if (!mount) return;
 
+  // The dl-modal (Add/Edit Deliverable) Close/Cancel/Save buttons are handled
+  // by a document-level delegation attached inside bindDeliverablesScreen().
+  // That is normally called from renderDeliverablesScreen (pending view); this
+  // register screen renders via drRenderShell and never calls it, so without
+  // this the dlModal buttons have no handler and Close/Cancel do nothing.
+  // bindDeliverablesScreen is guarded (attaches once), so this is safe.
+  await bindDeliverablesScreen(me);
+
   const engagementId = getPractitionerActiveEngagementId?.();
   if (!engagementId) {
     mount.innerHTML = `
@@ -20950,8 +21037,13 @@ function drBindEvents() {
     });
   });
 
-  document.getElementById("drAddBtn")?.addEventListener("click", () => {
-    alert("Wire this button to your add-deliverable modal.");
+  document.getElementById("drAddBtn")?.addEventListener("click", async () => {
+    const me = window.__PR_ME__;
+    if (!me) {
+      alert("Session not loaded yet. Please reopen this screen.");
+      return;
+    }
+    await openDeliverableModal(me, null);
   });
 }
 
