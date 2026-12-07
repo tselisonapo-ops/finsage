@@ -113500,11 +113500,16 @@ class DatabaseService:
             row = self.get_account_row_for_posting(company_id, code)
             return row[0] if row else code 
 
+        bank_account_id = (
+            payment_row.get("bank_account_id")
+            or loan_row.get("bank_account_id")
+        )
+
         accounts = self.resolve_loan_gl_accounts(
             conn,
             company_id,
             loan_row=loan_row,
-            bank_account_id=loan_row.get("bank_account_id"),
+            bank_account_id=bank_account_id,
             required_fields={
                 "bank_account_code",
                 "loan_payable_current_account_code",
