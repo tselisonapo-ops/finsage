@@ -2157,6 +2157,21 @@ async function loadMe() {
     company_name: me.company_name || stored.company_name || localStorage.getItem("companyName") || "--"
   };
 
+  // Backfill company_id: the /me payload (and sometimes the stored user) omits
+  // it, which causes /api/companies/undefined/... 404s across the practitioner
+  // dashboard. Fall back to the active-company resolvers so downstream code
+  // that reads me.company_id keeps working.
+  if (!merged.company_id) {
+    const cid =
+      (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+      (typeof getActiveCompanyId === "function" && getActiveCompanyId()) ||
+      null;
+    if (cid) {
+      merged.company_id = cid;
+      merged.companyId = cid;
+    }
+  }
+
   setStoredUser(merged);
   return merged;
 }
@@ -11184,7 +11199,25 @@ async function fetchDeliverablesRows(me) {
     filters.status = "in_review";
   }
 
-  const url = ENDPOINTS.engagementOps.deliverablesList(me.company_id, engagement.id, filters);
+  // Resolve the company id robustly (me.company_id is often missing from /me);
+  // fall back through the engagement row and the active-company resolvers so we
+  // don't request /api/companies/undefined/.../deliverables (404).
+  const companyId =
+    me?.company_id ||
+    me?.companyId ||
+    engagement.company_id ||
+    engagement.companyId ||
+    (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+    (typeof getActiveCompanyId === "function" && getActiveCompanyId()) ||
+    null;
+
+  if (!companyId) {
+    PR_DELIVERABLES_VIEW_CACHE.rows = [];
+    PR_DELIVERABLES_VIEW_CACHE.selectedRow = null;
+    return [];
+  }
+
+  const url = ENDPOINTS.engagementOps.deliverablesList(companyId, engagement.id, filters);
   const json = await apiFetch(url);
   const rows = Array.isArray(json?.rows) ? json.rows : [];
 
@@ -11480,8 +11513,20 @@ async function bindDeliverablesScreen(me) {
     if (!selected?.id) return;
 
     async function setStatus(status, extra = {}) {
+      const companyId =
+        me?.company_id ||
+        me?.companyId ||
+        selected?.company_id ||
+        selected?.companyId ||
+        (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+        (typeof getActiveCompanyId === "function" && getActiveCompanyId()) ||
+        null;
+      if (!companyId) {
+        alert("No active company context. Please open an engagement first.");
+        return;
+      }
       await apiFetch(
-        ENDPOINTS.engagementOps.deliverablesSetStatus(me.company_id, selected.id),
+        ENDPOINTS.engagementOps.deliverablesSetStatus(companyId, selected.id),
         {
           method: "POST",
           body: JSON.stringify({ status, ...extra })
@@ -11503,8 +11548,20 @@ async function bindDeliverablesScreen(me) {
       const ok = window.confirm("Deactivate this deliverable?");
       if (!ok) return;
 
+      const companyId =
+        me?.company_id ||
+        me?.companyId ||
+        selected?.company_id ||
+        selected?.companyId ||
+        (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+        (typeof getActiveCompanyId === "function" && getActiveCompanyId()) ||
+        null;
+      if (!companyId) {
+        alert("No active company context. Please open an engagement first.");
+        return;
+      }
       await apiFetch(
-        ENDPOINTS.engagementOps.deliverablesDeactivate(me.company_id, selected.id),
+        ENDPOINTS.engagementOps.deliverablesDeactivate(companyId, selected.id),
         { method: "POST" }
       );
       await loadDeliverablesScreen(me);
@@ -12198,14 +12255,31 @@ function prFillUserSelect(selectId, users, { includeBlank = true, blankLabel = "
 async function prEnsureUsersCache(me) {
   if (Array.isArray(PR_USERS_CACHE) && PR_USERS_CACHE.length) return PR_USERS_CACHE;
 
+  // Resolve the company id robustly: me.company_id is often missing (the /me
+  // payload does not always include it), so fall back through the practitioner
+  // active-company resolver and the global resolver. Without this we request
+  // /api/companies/undefined/users and get a 404.
+  const companyId =
+    me?.company_id ||
+    me?.companyId ||
+    (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+    (typeof getActiveCompanyId === "function" && getActiveCompanyId()) ||
+    null;
+
+  if (!companyId) {
+    // No company context available — leave the cache empty rather than 404.
+    PR_USERS_CACHE = [];
+    return PR_USERS_CACHE;
+  }
+
   if (typeof ENDPOINTS?.users?.list === "function") {
-    const json = await apiFetch(ENDPOINTS.users.list(me.company_id));
+    const json = await apiFetch(ENDPOINTS.users.list(companyId));
     PR_USERS_CACHE = Array.isArray(json?.rows) ? json.rows : [];
     return PR_USERS_CACHE;
   }
 
   if (typeof ENDPOINTS?.settings?.usersList === "function") {
-    const json = await apiFetch(ENDPOINTS.settings.usersList(me.company_id));
+    const json = await apiFetch(ENDPOINTS.settings.usersList(companyId));
     PR_USERS_CACHE = Array.isArray(json?.rows) ? json.rows : [];
     return PR_USERS_CACHE;
   }
@@ -12259,6 +12333,23 @@ async function saveDeliverableModal(me) {
   const engagement = getSelectedEngagementOrAlert();
   if (!engagement) return;
 
+  // Resolve the company id robustly (me.company_id is often missing from /me);
+  // fall back through the engagement row, the practitioner resolver, and the
+  // global resolver so we don't POST to /api/companies/undefined/... (404).
+  const companyId =
+    me?.company_id ||
+    me?.companyId ||
+    engagement.company_id ||
+    engagement.companyId ||
+    (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+    (typeof getActiveCompanyId === "function" && getActiveCompanyId()) ||
+    null;
+
+  if (!companyId) {
+    alert("No active company context. Please open an engagement first.");
+    return;
+  }
+
   const id = document.getElementById("dlFormId")?.value?.trim() || "";
   const body = {
     deliverable_name: document.getElementById("dlFormName")?.value?.trim() || "",
@@ -12281,12 +12372,12 @@ async function saveDeliverableModal(me) {
 
   if (id) {
     await apiFetch(
-      ENDPOINTS.engagementOps.deliverablesUpdate(me.company_id, id),
+      ENDPOINTS.engagementOps.deliverablesUpdate(companyId, id),
       { method: "PATCH", body: JSON.stringify(body) }
     );
   } else {
     await apiFetch(
-      ENDPOINTS.engagementOps.deliverablesCreate(me.company_id, engagement.id),
+      ENDPOINTS.engagementOps.deliverablesCreate(companyId, engagement.id),
       { method: "POST", body: JSON.stringify(body) }
     );
   }
@@ -21038,12 +21129,12 @@ function drBindEvents() {
   });
 
   document.getElementById("drAddBtn")?.addEventListener("click", async () => {
-    const me = window.__PR_ME__;
-    if (!me) {
-      alert("Session not loaded yet. Please reopen this screen.");
-      return;
+    try {
+      const me = window.__PR_ME__ || await loadMe();
+      await openDeliverableModal(me, null);
+    } catch (err) {
+      alert(err?.message || "Failed to open the add-deliverable form.");
     }
-    await openDeliverableModal(me, null);
   });
 }
 
