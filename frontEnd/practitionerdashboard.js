@@ -7049,7 +7049,19 @@ async function renderReportingOverviewScreen(me) {
 }
 
 async function loadReportingItemsData(engagementId, { item_type = "", status = "", q = "", limit = 200, offset = 0 } = {}) {
-  const companyId = getActiveCompanyId();
+  // Resolve the company id robustly: getActiveCompanyId() can return 0 when
+  // neither window.currentUser.company_id nor localStorage["company_id"] is set
+  // yet (common right after login, before an engagement is opened). Fall back
+  // through the selected engagement row and the practitioner resolver so the
+  // reporting overview loads instead of throwing "Missing engagement context".
+  const engagementRow = (typeof getSelectedEngagementRow === "function" && getSelectedEngagementRow()) || null;
+  const companyId =
+    engagementRow?.company_id ||
+    engagementRow?.companyId ||
+    (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+    getActiveCompanyId() ||
+    null;
+
   if (!companyId || !engagementId) throw new Error("Missing engagement context.");
 
   const out = await apiFetch(
@@ -7063,7 +7075,13 @@ async function loadReportingItemsData(engagementId, { item_type = "", status = "
 }
 
 async function editReportingItem(itemId) {
-  const companyId = getActiveCompanyId();
+  const engagementRow = (typeof getSelectedEngagementRow === "function" && getSelectedEngagementRow()) || null;
+  const companyId =
+    engagementRow?.company_id ||
+    engagementRow?.companyId ||
+    (typeof getPractitionerActiveCompanyId === "function" && getPractitionerActiveCompanyId()) ||
+    getActiveCompanyId() ||
+    null;
   if (!companyId || !itemId) return;
 
   try {
@@ -12529,6 +12547,17 @@ window.setPractitionerActiveEngagement = function (row) {
   window.__PR_ACTIVE_COMPANY_ID__ = companyId || window.__PR_ACTIVE_COMPANY_ID__ || null;
   window.__PR_ACTIVE_CUSTOMER_ID__ = customerId || null;
   window.__PR_ACTIVE_TARGET_COMPANY_ID__ = targetCompanyId || null;
+
+  // Persist the company id so the global resolver (getActiveCompanyId) returns
+  // it on every screen. /me doesn't always include company_id, so without this
+  // localStorage["company_id"] stays unset after login and requests hit
+  // /api/companies/0/... or /api/companies/undefined/... (404 / empty results).
+  if (companyId) {
+    localStorage.setItem("company_id", String(companyId));
+    if (window.currentUser && window.currentUser.company_id == null) {
+      window.currentUser.company_id = companyId;
+    }
+  }
 
   window.__PR_CONTEXT__ = {
     ...(window.__PR_CONTEXT__ || {}),
