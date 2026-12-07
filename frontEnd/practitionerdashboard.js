@@ -22458,7 +22458,16 @@ async function bootstrapPractitionerApp(me) {
   }
 
   const userType = String(me?.user_type || "").toLowerCase();
-  const canPractitionerDashboard = !!me?.dashboards?.practitioner;
+  // Authoritative post-loadMe eligibility. Accept any of:
+  //   - me.dashboards.practitioner          (the /me "dashboards" object)
+  //   - me.permissions.can_access_practitioner_dashboard  (JWT-blessed perm, now in /me too)
+  //   - dual-access inference: has enterprise AND is not an internal-only user
+  // so a dual-access owner whose /me payload ever omits the dashboards object
+  // is not bounced back to dashboard.html.
+  const canPractitionerDashboard =
+    !!me?.dashboards?.practitioner ||
+    !!me?.permissions?.can_access_practitioner_dashboard ||
+    (!!me?.dashboards?.enterprise && userType !== "internal");
   const isPractitionerScope = userType === "practitioner";
 
   if (!canPractitionerDashboard && !isPractitionerScope) {

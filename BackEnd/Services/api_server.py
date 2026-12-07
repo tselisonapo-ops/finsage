@@ -3865,6 +3865,13 @@ def _finalize_signin_session(
             user_id,
         )
 
+    # Native signin is never delegated. Stamp permissions into the JWT so the
+    # frontend HTML guards (dashboard.html ~line 43388, practitionerdashboard-v1.html
+    # ~line 4752) can resolve canEnterprise from payload.permissions without
+    # waiting for /api/auth/me. Mirrors the delegated (line ~7051) and native
+    # restore (line ~7152) mint sites, which already pass these fields.
+    permissions = build_permissions(role=user_role, access_scope=access_scope)
+
     token = make_jwt(
         user_id=user_id,
         email=user["email"],
@@ -3873,6 +3880,8 @@ def _finalize_signin_session(
         company_id=company_id,
         access_scope=access_scope,
         allowed_company_ids=allowed_company_ids,
+        permissions=permissions,
+        is_delegated_company_access=False,
     )
 
     try:
@@ -4849,6 +4858,8 @@ def api_auth_signin_verify_otp():
                 user_id,
             )
 
+        permissions = build_permissions(role=user_role, access_scope=access_scope)
+
         token = make_jwt(
             user_id=user_id,
             email=user["email"],
@@ -4857,6 +4868,8 @@ def api_auth_signin_verify_otp():
             company_id=company_id,
             access_scope=access_scope,
             allowed_company_ids=allowed_company_ids,
+            permissions=permissions,
+            is_delegated_company_access=False,
         )
 
         # Update login activity only after OTP verification succeeds.
@@ -5958,9 +5971,13 @@ def api_force_change_password():
         except Exception:
             pass
 
+        permissions = build_permissions(role=user_role, access_scope=access_scope)
+
         token = make_jwt(
             user_id=user_id, email=user["email"], role=user_role, user_type=user_type,
             company_id=company_id, access_scope=access_scope, allowed_company_ids=allowed_company_ids,
+            permissions=permissions,
+            is_delegated_company_access=False,
         )
 
         return jsonify({
@@ -6605,6 +6622,8 @@ def api_accept_invite():
         db_service.apply_ops_invite_context(token=token, user_id=user_id)
         db_service.mark_invite_accepted(token=token, user_id=user_id)
 
+        permissions = build_permissions(role=user_role, access_scope=access_scope)
+
         jwt_token = make_jwt(
             user_id=user_id,
             email=email,
@@ -6612,6 +6631,8 @@ def api_accept_invite():
             user_type=existing_user_type,
             company_id=jwt_company_id,
             access_scope=access_scope,
+            permissions=permissions,
+            is_delegated_company_access=False,
         )
 
         return jsonify({
@@ -6668,6 +6689,8 @@ def api_accept_invite():
     db_service.apply_ops_invite_context(token=token, user_id=int(new_id))
     db_service.mark_invite_accepted(token=token, user_id=int(new_id))
 
+    permissions = build_permissions(role=user_role, access_scope=access_scope)
+
     jwt_token = make_jwt(
         user_id=new_id,
         email=email,
@@ -6675,6 +6698,8 @@ def api_accept_invite():
         user_type=invited_user_type,
         company_id=company_id,
         access_scope=access_scope,
+        permissions=permissions,
+        is_delegated_company_access=False,
     )
 
     return jsonify({
@@ -7637,6 +7662,9 @@ def api_auth_switch_company():
     except Exception:
         pass
 
+    # `permissions` already computed above (line ~7619) alongside `dashboards`.
+    # Pass it into the JWT so the frontend HTML guards can resolve canEnterprise
+    # from the token without waiting for /api/auth/me.
     token = make_jwt(
         user_id=int(user_id),
         email=user.get("email"),
@@ -7645,6 +7673,8 @@ def api_auth_switch_company():
         company_id=int(company_id),
         access_scope=access_scope,
         allowed_company_ids=allowed_company_ids,
+        permissions=permissions,
+        is_delegated_company_access=False,
     )
 
     return jsonify({

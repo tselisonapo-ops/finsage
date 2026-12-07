@@ -43374,7 +43374,7 @@ window.safeRedirect = function (url, mode = "href") {
     console.warn("dashboard guard: token decode failed", e);
   }
 
-  // Decide off the JWT only — mirrors practitionerdashboard-v1.html's guard
+  // Decide off the JWT only — mirrors practitionerdashboard.html's guard
   // (~line 4746). Do NOT read localStorage `fs_user` or
   // `can_access_enterprise_dashboard`; they drift from the cookie session.
   // The JWT carries permissions.can_access_enterprise_dashboard (used at
@@ -43387,7 +43387,18 @@ window.safeRedirect = function (url, mode = "href") {
     isDelegated ||
     !!payload?.permissions?.can_access_enterprise_dashboard;
 
-  if (isDelegated || canEnterprise) {
+  // Only the genuinely urgent case belongs in this pre-loadMe HTML guard: a
+  // DELEGATED workspace token must stay on dashboard.html. Dual-access native
+  // users (e.g. an owner with both dashboards) may open practitionerdashboard.html
+  // by choice, and whether a non-delegated user MAY use the enterprise dashboard
+  // is decided authoritatively by dashboard.js bootstrapApp AFTER loadMe()
+  // (~line 164916, canUseDashboardShell). The signin JWT now carries
+  // permissions.can_access_enterprise_dashboard (api_server.py make_jwt), but
+  // that flag cannot distinguish practitioner-only from dual-access — so do NOT
+  // route non-delegated users away from dashboard.html here. That routing was
+  // what bounced legitimate dual-access owners to practitionerdashboard.html
+  // and then straight back.
+  if (isDelegated) {
     if (!window.location.pathname.includes("dashboard.html")) {
       if (window.__STOP_REDIRECTS__) {
         console.warn("[REDIRECT BLOCKED] html guard -> /dashboard.html");
@@ -43396,17 +43407,6 @@ window.safeRedirect = function (url, mode = "href") {
       }
     }
     return;
-  }
-
-  // Not delegated/enterprise -> practitioner side. The authoritative
-  // canPractitioner check (loadMe) lives in practitionerdashboard-v1.js
-  // bootstrapPractitionerApp (~line 22492); don't duplicate it here.
-  if (!window.location.pathname.includes("practitionerdashboard.html")) {
-    if (window.__STOP_REDIRECTS__) {
-      console.warn("[REDIRECT BLOCKED] html guard -> /practitionerdashboard.html");
-    } else {
-      window.safeRedirect("/practitionerdashboard.html", "replace");
-    }
   }
 })();
 </script>
