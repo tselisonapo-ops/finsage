@@ -13546,11 +13546,19 @@ async function wpOpenModal(mode = "create", workingPaperId = null) {
 
   wpResetModalForm();
 
+  // Auto-generate the next sequential paper code (appended after the highest
+  // existing one in the engagement) so the user sees it before saving. The
+  // field is editable, so they can override the suggestion.
+  if (mode === "create") {
+    const suggested = wpSuggestNextPaperCode(state.rows);
+    const codeEl = document.getElementById("wpFormPaperCode");
+    if (codeEl) codeEl.value = suggested;
+  }
+
   // Populate name-based dropdowns: preparer/reviewer from the assignable-users
   // cache; linked reporting item / linked deliverable from the engagement's own
   // lists. Done before wpPopulateModalFromSelected so edit-mode selection
-  // resolves against a populated <option> set. Paper code is auto-generated
-  // server-side, so its field stays read-only/empty on create.
+  // resolves against a populated <option> set.
   const companyId = getPractitionerActiveCompanyId();
   const engagementId = getPractitionerActiveEngagementId();
   if (companyId && engagementId) {
@@ -13593,6 +13601,36 @@ function wpResetModalForm() {
   document.getElementById("wpFormPaperType").value = "working_paper";
   document.getElementById("wpFormVersionNo").value = "1";
   document.getElementById("wpFormDocumentCount").value = "0";
+}
+
+// Suggest the next sequential paper code by appending 1 to the highest numeric
+// suffix found in the existing working papers for this engagement. Preserves
+// the prefix and zero-padding of the highest existing code (e.g. WP-001 ->
+// WP-002); defaults to "WP-001" when there are no codes yet.
+function wpSuggestNextPaperCode(rows) {
+  const codes = (Array.isArray(rows) ? rows : [])
+    .map((r) => r?.paper_code)
+    .filter((c) => c != null && String(c).trim() !== "");
+
+  let maxNum = 0;
+  let prefix = "WP-";
+  let width = 3;
+
+  for (const code of codes) {
+    const s = String(code).trim();
+    const m = s.match(/^(.*?)(\d+)\s*$/);
+    if (m) {
+      const num = parseInt(m[2], 10);
+      if (!Number.isNaN(num) && num > maxNum) {
+        maxNum = num;
+        prefix = m[1] != null ? m[1] : prefix;
+        width = m[2].length;
+      }
+    }
+  }
+
+  const next = maxNum + 1;
+  return `${prefix}${String(next).padStart(width, "0")}`;
 }
 
 function wpPopulateModalFromSelected() {
