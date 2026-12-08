@@ -18,7 +18,6 @@ ALLOWED_LOGO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 
 import json as _json
 import json
-from __future__ import annotations
 
 import logging
 
