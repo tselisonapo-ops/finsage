@@ -842,11 +842,15 @@ RSL_CSV_COLUMNS = [
     'other_deductions', 'net_salary'
 ]
 
+# PATCHED-BW-TAX-G13: 'snpf_contribution' was a Lesotho (RSL) mislabel.
+# Botswana's equivalent is the Botswana Public Officers Pension Fund
+# (BPOBF); we keep the generic 'pension_fund_contribution' label so the
+# column works for BPOBF, BPF and any other approved superannuation fund.
 BURS_CSV_COLUMNS = [
     'employer_tin', 'employer_name', 'return_period', 'employee_id', 'first_name',
     'last_name', 'id_passport_number', 'tax_pin', 'basic_salary', 'overtime_pay',
     'bonus', 'commission', 'allowances', 'benefits_in_kind', 'gross_emoluments',
-    'paye_deducted', 'snpf_contribution', 'medical_aid', 'net_salary'
+    'paye_deducted', 'pension_fund_contribution', 'medical_aid', 'net_salary'
 ]
 
 def normalize_date_value(value):
@@ -894,7 +898,8 @@ def transform_record_for_csv(
         'sdl_deducted': lambda r: r.get('sdl_deducted') or 0,
         'pension_fund_contributions': 'pension_fund_contributions',
         'pension_contribution': 'pension_fund_contributions',
-        'snpf_contribution': 'pension_fund_contributions',  # Map pension to SNPF for BURS
+        'snpf_contribution': 'pension_fund_contributions',  # Legacy alias - retained for backward compatibility (PATCHED-BW-TAX-G13)
+        'pension_fund_contribution': 'pension_fund_contributions',  # BURS - BPOBF / approved superannuation fund
         'medical_scheme_contributions': 'medical_scheme_contributions',
         'medical_aid': 'medical_scheme_contributions',
         'other_deductions': 'other_deductions',

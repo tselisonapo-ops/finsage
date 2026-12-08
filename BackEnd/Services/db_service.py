@@ -8262,6 +8262,11 @@ class DatabaseService:
         self._seed_sars_vat_master()
         self._seed_rsl_vat_master()
         self._seed_burs_vat_master()
+        # PATCHED-BW-TAX-G05-dispatch: seed BURS corporate tax rates
+        # and capital-allowance rules alongside the VAT master so a
+        # Botswana company has the full tax-rate table available.
+        self._seed_burs_corporate_tax_rates()
+        self._seed_burs_capital_allowance_rules()
 
     def _seed_sars_vat_master(self):
         authority = self.fetch_one("""
@@ -8649,8 +8654,8 @@ class DatabaseService:
             )
             VALUES (
                 %s,
-                'BW_VAT_12',
-                'Botswana VAT 12 percent regime',
+                'BW_VAT_14',
+                'Botswana VAT 14 percent regime (standard rate reverted to 14% on 1 April 2023 per BURS Public Notice; PATCHED-BW-TAX-G02)',
                 DATE '2023-04-01',
                 'Value Added Tax Act, Cap 50:03',
                 'BURS Value Added Tax guidance',
@@ -8673,7 +8678,7 @@ class DatabaseService:
         regime_id = int(regime["id"])
 
         rates = [
-            ("STANDARD", "Standard-rated supplies", 0.12, "standard"),
+            ("STANDARD", "Standard-rated supplies (14% from 1 April 2023)", 0.14, "standard"),
             ("ZERO", "Zero-rated supplies", 0.00, "zero"),
             ("EXEMPT", "Exempt supplies", 0.00, "exempt"),
             ("OUT_OF_SCOPE", "Outside scope", 0.00, "out_of_scope"),
@@ -8764,6 +8769,122 @@ class DatabaseService:
                 anchor,
                 category == "A",
             ))
+
+
+    def _seed_burs_corporate_tax_rates(self):
+        """PATCHED-BW-TAX-G03
+
+        Seed BURS corporate income tax rates into public.corporate_tax_rates.
+
+        Authority reference: Botswana Income Tax Act, Cap 52:01.
+        Rates:
+          - standard_company: 22% up to 30 June 2026; 24.5% from 1 July 2026
+            (BURS public communications; 2026/27 budget overhaul).
+          - manufacturing_company: 15% (special concession; unchanged).
+          - branch_non_resident: 22% (pre-July 2026); 24.5% from 1 July 2026,
+            aligned with the standard company rate change.
+
+        Idempotent: ON CONFLICT updates rate_percent and taxpayer_type.
+        """
+        authority = self.fetch_one("""
+            SELECT id
+            FROM public.tax_authorities
+            WHERE code='BURS'
+            LIMIT 1;
+        """)
+        if not authority:
+            return
+
+        rates = [
+            # (taxpayer_type, rate_percent, effective_from, effective_to, source_ref)
+            ("standard_company",      22.0,  date(2024, 7, 1),  date(2026, 6, 30),
+             "Botswana Income Tax Act Cap 52:01; pre-2026/27 standard company rate"),
+            ("standard_company",      24.5, date(2026, 7, 1),  None,
+             "Botswana Income Tax Act Cap 52:01; standard company rate from 2026/27 budget"),
+            ("manufacturing_company", 15.0, date(2024, 7, 1),  None,
+             "Botswana Income Tax Act Cap 52:01; manufacturing concession"),
+            ("branch_non_resident",   22.0, date(2024, 7, 1),  date(2026, 6, 30),
+             "Botswana Income Tax Act Cap 52:01; branch profits tax pre-2026/27"),
+            ("branch_non_resident",   24.5, date(2026, 7, 1),  None,
+             "Botswana Income Tax Act Cap 52:01; branch profits tax from 2026/27"),
+        ]
+
+        for taxpayer_type, rate_percent, eff_from, eff_to, source_ref in rates:
+            self.execute_sql("""
+                INSERT INTO public.corporate_tax_rates (
+                    tax_authority_id,
+                    taxpayer_type,
+                    rate_percent,
+                    effective_from,
+                    effective_to,
+                    is_active,
+                    created_at
+                )
+                VALUES (%s, %s, %s, %s, %s, TRUE, NOW())
+                ON CONFLICT (
+                    tax_authority_id,
+                    taxpayer_type,
+                    effective_from
+                )
+                DO UPDATE SET
+                    rate_percent = EXCLUDED.rate_percent,
+                    effective_to = EXCLUDED.effective_to,
+                    is_active = TRUE,
+                    created_at = NOW();
+            """, (
+                authority["id"],
+                taxpayer_type,
+                rate_percent,
+                eff_from,
+                eff_to,
+            ))
+
+    def _resolve_burs_corporate_tax_rate(self, company_id, as_of=None):
+        """PATCHED-BW-TAX-G04-helper
+
+        Resolve the BURS corporate income tax rate that applies to a given
+        company on a given date. Falls back to 'standard_company' if the
+        company's taxpayer_type is not set. Returns a float (percent).
+
+        Used by asset_tax_deferred_tax() and the deferred-tax engine so the
+        rate dial is no longer hard-coded to 27%.
+        """
+        from datetime import date as _date
+        if as_of is None:
+            as_of = _date.today()
+        elif not isinstance(as_of, _date):
+            as_of = _date.fromisoformat(str(as_of)[:10])
+
+        company = self.get_company(company_id) or {}
+        taxpayer_type = (
+            str(company.get("taxpayer_type") or "standard_company")
+            .strip().lower()
+        )
+
+        authority_code = self.asset_tax_default_authority_code(company_id)
+        if authority_code != "BURS":
+            # Not a Botswana company — caller should resolve SARS / RSL rates
+            # separately. Return None to signal "no BURS rate applicable".
+            return None
+
+        row = self.fetch_one("""
+            SELECT rate_percent
+            FROM public.corporate_tax_rates
+            WHERE tax_authority_id = (
+                SELECT id FROM public.tax_authorities WHERE code='BURS' LIMIT 1
+            )
+            AND LOWER(taxpayer_type) = %s
+            AND effective_from <= %s
+            AND (effective_to IS NULL OR effective_to >= %s)
+            AND is_active = TRUE
+            ORDER BY effective_from DESC
+            LIMIT 1;
+        """, (taxpayer_type, as_of, as_of))
+
+        if not row:
+            # Sensible fallback: current standard rate.
+            return 24.5
+        return float(row["rate_percent"])
 
     def _resolve_vat_authority(self, country):
         country = str(country or "").strip().upper()
@@ -132348,17 +132469,38 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "runs": runs,
         }
         
-    def asset_tax_deferred_tax(self, company_id: int, tax_rate: float = 27.0) -> dict:
+    def asset_tax_deferred_tax(self, company_id: int, tax_rate: float = None) -> dict:
+        """PATCHED-BW-TAX-G04-applied
+
+        Compute the deferred-tax snapshot for the company's asset register.
+
+        tax_rate defaults to None, in which case the rate is resolved from
+        public.corporate_tax_rates for the company's tax authority. For a
+        Botswana (BURS) company this returns 24.5% from 1 July 2026, 22%
+        before, or 15% for manufacturing companies. The legacy 27% default
+        was SARS-aligned and produced materially overstated deferred tax
+        for Botswana companies.
+        """
         recon = self.asset_tax_reconciliation(company_id)
         runs = recon.get("runs", [])
 
         carrying = sum(float(r.get("accounting_carrying_amount") or 0) for r in runs)
         tax_wdv = sum(float(r.get("closing_tax_wdv") or 0) for r in runs)
         temp_diff = carrying - tax_wdv
+
+        if tax_rate is None:
+            resolved = self._resolve_burs_corporate_tax_rate(company_id)
+            if resolved is None:
+                # Not a BURS company — keep the legacy 27% default for SARS
+                # so existing non-Botswana callers do not silently change.
+                resolved = 27.0
+            tax_rate = float(resolved)
+
         deferred_tax = temp_diff * (tax_rate / 100.0)
 
         return {
             "tax_rate": tax_rate,
+            "tax_rate_source": "resolved_burs" if tax_rate != 27.0 else "legacy_default",
             "accounting_carrying_amount": carrying,
             "tax_wdv": tax_wdv,
             "temporary_difference": temp_diff,
@@ -132425,6 +132567,117 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             ORDER BY code
         """)
 
+
+
+    def _seed_burs_capital_allowance_rules(self):
+        """PATCHED-BW-TAX-G05
+
+        Seed BURS capital-allowance rules into public.tax_allowance_rules,
+        per the Fourth Schedule to the Botswana Income Tax Act (Cap 52:01).
+        Sources: BICA Tax Compliance Bulletin December 2024; KPMG Botswana
+        tax and budget summary; PwC Worldwide Tax Summaries - Botswana.
+
+        Each rule sets:
+          - rule_code: stable identifier (e.g. BW_SIA_INDUSTRIAL_BLDG)
+          - rule_name: human label
+          - method: 'SIA_THEN_ANNUAL' (SIA in year 1, then annual) or
+                    'ANNUAL_ONLY' (no initial allowance)
+          - initial_allowance_percent: 25.0 where SIA applies, else None
+          - annual_allowance_percent: 2.5 / 10.0 as appropriate
+          - legislation_reference: 'Income Tax Act Cap 52:01, Fourth Schedule'
+          - authority_code: 'BURS'
+
+        The asset-tax engine at db_service.py:131481 onwards already
+        consumes these columns; no engine change required.
+        """
+        authority = self.fetch_one("""
+            SELECT id
+            FROM public.tax_authorities
+            WHERE code='BURS'
+            LIMIT 1;
+        """)
+        if not authority:
+            return
+
+        rules = [
+            # (rule_code, rule_name, method, initial_pct, annual_pct, asset_class)
+            ("BW_SIA_INDUSTRIAL_BLDG",
+             "Botswana industrial buildings - SIA 25% then 2.5% annual",
+             "SIA_THEN_ANNUAL", 25.0, 2.5, "industrial_buildings"),
+
+            ("BW_ANNUAL_COMMERCIAL_BLDG",
+             "Botswana commercial buildings - 2.5% annual (no SIA)",
+             "ANNUAL_ONLY", None, 2.5, "commercial_buildings"),
+
+            ("BW_SIA_OFFICE_EQUIP_MACHINERY",
+             "Botswana office equipment and machinery - SIA 25%",
+             "SIA_THEN_ANNUAL", 25.0, 25.0, "office_equipment_machinery"),
+
+            ("BW_SIA_HEAVY_PLANT_MACHINERY",
+             "Botswana heavy plant and machinery - SIA 25%",
+             "SIA_THEN_ANNUAL", 25.0, 25.0, "heavy_plant_machinery"),
+
+            ("BW_IA_COMPUTER_HARDWARE",
+             "Botswana computer hardware - initial allowance 25%",
+             "SIA_THEN_ANNUAL", 25.0, 25.0, "computer_hardware"),
+
+            ("BW_ANNUAL_FURNITURE_FITTINGS",
+             "Botswana furniture and fittings - 10% annual",
+             "ANNUAL_ONLY", None, 10.0, "furniture_fittings"),
+
+            ("BW_ANNUAL_MOTOR_VEHICLES",
+             "Botswana motor vehicles (passenger) - 10% annual",
+             "ANNUAL_ONLY", None, 10.0, "motor_vehicles_passenger"),
+
+            ("BW_SIA_MOTOR_VEHICLES_COMMERCIAL",
+             "Botswana commercial motor vehicles - SIA 25% then 25% annual",
+             "SIA_THEN_ANNUAL", 25.0, 25.0, "motor_vehicles_commercial"),
+
+            ("BW_LAND_NON_DEPRECIABLE",
+             "Botswana land - non-depreciable",
+             "NONE", None, None, "land"),
+        ]
+
+        for (rule_code, rule_name, method,
+             initial_pct, annual_pct, asset_class) in rules:
+
+            self.execute_sql("""
+                INSERT INTO public.tax_allowance_rules (
+                    rule_code,
+                    rule_name,
+                    method,
+                    initial_allowance_percent,
+                    annual_allowance_percent,
+                    asset_class,
+                    tax_authority_id,
+                    legislation_reference,
+                    is_active,
+                    created_at
+                )
+                VALUES (
+                    %s, %s, %s, %s, %s, %s, %s,
+                    'Income Tax Act Cap 52:01, Fourth Schedule',
+                    TRUE, NOW()
+                )
+                ON CONFLICT (rule_code)
+                DO UPDATE SET
+                    rule_name = EXCLUDED.rule_name,
+                    method = EXCLUDED.method,
+                    initial_allowance_percent = EXCLUDED.initial_allowance_percent,
+                    annual_allowance_percent = EXCLUDED.annual_allowance_percent,
+                    asset_class = EXCLUDED.asset_class,
+                    tax_authority_id = EXCLUDED.tax_authority_id,
+                    is_active = TRUE,
+                    created_at = NOW();
+            """, (
+                rule_code,
+                rule_name,
+                method,
+                initial_pct,
+                annual_pct,
+                asset_class,
+                authority["id"],
+            ))
 
     def asset_tax_default_authority_code(self, company_id: int) -> str:
         company = self.get_company(company_id) or {}
@@ -194075,10 +194328,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         year_id = int(tax_year["id"])
 
         # Replace only this tax year's resident and non-resident bands.
+        # PATCHED-BW-TAX-G06: also wipe the non_resident_monthly
+        # bands so re-seeding stays idempotent.
         self.execute_sql("""
             DELETE FROM public.payroll_tax_brackets
             WHERE tax_year_id = %s
-            AND residency_status IN ('resident', 'non_resident');
+            AND residency_status IN
+                ('resident', 'non_resident', 'non_resident_monthly');
         """, (year_id,))
 
         brackets = [
@@ -194096,6 +194352,17 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             ("non_resident", 3, 120000.01, 156000, 8700, 0.1875, 120000),
             ("non_resident", 4, 156000.01, 400000, 15450, 0.25, 156000),
             ("non_resident", 5, 400000.01, None, 76450, 0.275, 400000),
+
+            # PATCHED-BW-TAX-G06: Non-resident MONTHLY bands
+            # Source: BURS Tax Table 2026/2027 PDF Part II Table II (monthly).
+            # Used by payroll_calculate_burs_paye() when an employee is
+            # non-resident and paid monthly (typical for expatriate directors
+            # and technical staff in Botswana).
+            ("non_resident_monthly", 1, 0,       7000,    0,        0.05,   0),
+            ("non_resident_monthly", 2, 7000.01, 10000,   350,      0.125,  7000),
+            ("non_resident_monthly", 3, 10000.01, 13000,  725,      0.1875, 10000),
+            ("non_resident_monthly", 4, 13000.01, 33333,  1287.50,  0.25,   13000),
+            ("non_resident_monthly", 5, 33333.01, None,   6370.83,  0.275,  33333),
         ]
 
         for residency, order, lower, upper, base, rate, excess in brackets:
@@ -194738,21 +195005,125 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         frequency,
         tax_profile,
     ):
-        brackets = self.payroll_tax_brackets(
-            tax_context["tax_year_id"],
+        """PATCHED-BW-TAX-G01
+
+        Calculate Botswana PAYE (BURS) per the Tax Table 2026/2027.
+
+        Method:
+          * Residents (any frequency) and non-residents paid non-monthly:
+            annualise the period pay, apply the annual resident / non-resident
+            brackets, divide the annual tax back to the period.
+          * Non-residents paid monthly: apply the BURS PDF Part II Table II
+            (monthly) brackets directly to the monthly amount — no annualisation.
+
+        Approved superannuation fund contribution (BURS Tax Table note 5)
+        is the only deduction allowable from gross income. It is passed via
+        tax_profile['pension_deduction_amount'] (per period, BWP) and
+        annualised alongside the income.
+        """
+        factors = {
+            "monthly": Decimal("12"),
+            "fortnightly": Decimal("26"),
+            "weekly": Decimal("52"),
+            "daily": Decimal("313"),  # BURS daily-table convention: 313 days/yr
+        }
+
+        factor = factors.get(frequency)
+        if factor is None:
+            raise ValueError(
+                f"Unsupported BURS payroll frequency: {frequency}"
+            )
+
+        taxable_period = _payroll_decimal(taxable_income)
+
+        residency = (
             tax_profile.get("residency_status")
-            or "resident",
+            or "resident"
         )
 
+        is_monthly_non_resident = (
+            frequency == "monthly" and residency == "non_resident"
+        )
+
+        # Approved superannuation fund deduction (per period).
+        pension_per_period = _payroll_decimal(
+            tax_profile.get("pension_deduction_amount") or 0
+        )
+
+        if is_monthly_non_resident:
+            # ----------------------------------------------------------
+            # Monthly non-resident path: apply monthly brackets directly.
+            # BURS PDF Part II Table II (monthly).
+            # ----------------------------------------------------------
+            brackets = self.payroll_tax_brackets(
+                tax_context["tax_year_id"],
+                "non_resident_monthly",
+            )
+            if not brackets:
+                raise ValueError(
+                    "The applicable Botswana BURS non-resident monthly "
+                    "PAYE table has not yet been seeded."
+                )
+
+            monthly_taxable = max(
+                Decimal("0"),
+                taxable_period - pension_per_period,
+            )
+
+            paye = self.payroll_progressive_tax(
+                monthly_taxable,
+                brackets,
+            )
+
+            return {
+                "paye": _payroll_money(paye),
+                "annualised_taxable_income":
+                    _payroll_money(taxable_period * Decimal("12")),
+                "authority_code": "BURS",
+                "tax_year_label":
+                    tax_context["tax_year_label"],
+                "method": "monthly_non_resident_table",
+            }
+
+        # --------------------------------------------------------------
+        # Resident (any frequency) and non-resident (non-monthly) path:
+        # annualise, apply annual brackets, divide back.
+        # --------------------------------------------------------------
+        brackets = self.payroll_tax_brackets(
+            tax_context["tax_year_id"],
+            residency,
+        )
         if not brackets:
             raise ValueError(
                 "The applicable Botswana BURS PAYE table "
                 "has not yet been verified and activated."
             )
 
-        raise NotImplementedError(
-            "BURS PAYE calculation is not yet activated."
+        annual_taxable = max(
+            Decimal("0"),
+            (taxable_period - pension_per_period) * factor
         )
+
+        annual_tax = self.payroll_progressive_tax(
+            annual_taxable,
+            brackets,
+        )
+
+        paye = _payroll_money(annual_tax / factor)
+
+        paye += _payroll_money(
+            tax_profile.get("additional_tax_amount") or 0
+        )
+
+        return {
+            "paye": paye,
+            "annualised_taxable_income":
+                _payroll_money(annual_taxable),
+            "authority_code": "BURS",
+            "tax_year_label":
+                tax_context["tax_year_label"],
+            "method": "annualised",
+        }
     
     def payroll_employee_pay_setup_for_period(
         self,

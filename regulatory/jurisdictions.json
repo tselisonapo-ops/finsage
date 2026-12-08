@@ -1,0 +1,182 @@
+{
+  "_comment": "FinSage AAR jurisdiction configuration. Standards are data, not code: the audit_report_service / report_templates read this to drive materiality benchmarks, applicable reporting frameworks, opinion rules, signing requirements and retention. Add a market by adding a key here and a matching report_templates row — no code change. Regulator names and standard sources are stated at the level of the recognised national bodies; exact clause references must be confirmed against the current rules of each regulator at implementation time.",
+  "version": "1.0",
+  "default_jurisdiction": "LS",
+  "jurisdictions": {
+    "LS": {
+      "name": "Lesotho",
+      "iso": "LS",
+      "audit_standard": "International Standards on Auditing (ISA)",
+      "standard_source": "IAASB ISA as adopted",
+      "regulator": {
+        "name": "Lesotho Institute of Accountants (LIA)",
+        "role": "Professional accountancy body and auditor oversight",
+        "website": "https://www.lia.org.ls"
+      },
+      "reporting_frameworks": ["IFRS", "IFRS for SMEs"],
+      "applicable_isas": {
+        "unmodified_opinion": "ISA 700",
+        "modified_opinion": "ISA 705",
+        "emphasis_other_matter": "ISA 706",
+        "going_concern": "ISA 570",
+        "subsequent_events": "ISA 560",
+        "related_parties": "ISA 550"
+      },
+      "engagement_types": {
+        "statutory_audit": { "report": "Independent auditor's report", "standards": ["ISA 700", "ISA 705", "ISA 706"] },
+        "voluntary_audit": { "report": "Independent auditor's report", "standards": ["ISA 700", "ISA 705", "ISA 706"] },
+        "review": { "report": "Independent review conclusion", "standards": ["ISRE 2400"] },
+        "compilation": { "report": "Compilation report", "standards": ["ISRS 4410"] },
+        "agreed_upon_procedures": { "report": "Findings report", "standards": ["ISRS 4400"] },
+        "internal": { "report": "Internal audit report", "standards": ["IIA IPPF"] }
+      },
+      "materiality": {
+        "default_benchmarks": [
+          { "benchmark": "profit_before_tax", "percentage_range": [5, 10] },
+          { "benchmark": "revenue", "percentage_range": [0.5, 1] },
+          { "benchmark": "total_assets", "percentage_range": [1, 2] },
+          { "benchmark": "equity", "percentage_range": [1, 2] }
+        ],
+        "performance_materiality_default_pct": 75,
+        "documentation_required": true
+      },
+      "signing": {
+        "requires_registered_auditor": true,
+        "credential_field": "lia_practising_certificate",
+        "signatory_roles": ["audit_partner", "engagement_partner"],
+        "mutual_exclusion_reviewer_partner": true,
+        "digital_signature_accepted": true
+      },
+      "retention": {
+        "engagement_years": 7,
+        "working_papers_years": 7,
+        "issued_reports": "permanent"
+      },
+      "reportable_arrangements": {
+        "applicable": false,
+        "_note": "Confirm any LIA-specific reporting obligations at implementation time."
+      }
+    },
+    "BW": {
+      "name": "Botswana",
+      "iso": "BW",
+      "audit_standard": "International Standards on Auditing (ISA)",
+      "standard_source": "IAASB ISA as adopted",
+      "regulator": {
+        "name": "Botswana Accountancy Oversight Authority (BAOA)",
+        "role": "Auditor oversight and public-interest-entity regulation",
+        "website": "https://www.baoa.co.bw"
+      },
+      "professional_body": {
+        "name": "Botswana Institute of Accountants (BIA)",
+        "role": "Professional accountancy body"
+      },
+      "reporting_frameworks": ["IFRS", "IFRS for SMEs"],
+      "applicable_isas": {
+        "unmodified_opinion": "ISA 700",
+        "modified_opinion": "ISA 705",
+        "emphasis_other_matter": "ISA 706",
+        "going_concern": "ISA 570",
+        "subsequent_events": "ISA 560",
+        "related_parties": "ISA 550"
+      },
+      "engagement_types": {
+        "statutory_audit": { "report": "Independent auditor's report", "standards": ["ISA 700", "ISA 705", "ISA 706"] },
+        "voluntary_audit": { "report": "Independent auditor's report", "standards": ["ISA 700", "ISA 705", "ISA 706"] },
+        "review": { "report": "Independent review conclusion", "standards": ["ISRE 2400"] },
+        "compilation": { "report": "Compilation report", "standards": ["ISRS 4410"] },
+        "agreed_upon_procedures": { "report": "Findings report", "standards": ["ISRS 4400"] },
+        "internal": { "report": "Internal audit report", "standards": ["IIA IPPF"] }
+      },
+      "materiality": {
+        "default_benchmarks": [
+          { "benchmark": "profit_before_tax", "percentage_range": [5, 10] },
+          { "benchmark": "revenue", "percentage_range": [0.5, 1] },
+          { "benchmark": "total_assets", "percentage_range": [1, 2] },
+          { "benchmark": "equity", "percentage_range": [1, 2] }
+        ],
+        "performance_materiality_default_pct": 75,
+        "documentation_required": true
+      },
+      "signing": {
+        "requires_registered_auditor": true,
+        "credential_field": "baoa_registration",
+        "signatory_roles": ["audit_partner", "engagement_partner"],
+        "mutual_exclusion_reviewer_partner": true,
+        "digital_signature_accepted": true
+      },
+      "retention": {
+        "engagement_years": 7,
+        "working_papers_years": 7,
+        "issued_reports": "permanent"
+      },
+      "reportable_arrangements": {
+        "applicable": true,
+        "authority": "BAOA",
+        "_note": "PIE and BAOA reportable-arrangement thresholds must be confirmed at implementation time."
+      }
+    },
+    "ZA": {
+      "name": "South Africa",
+      "iso": "ZA",
+      "audit_standard": "International Standards on Auditing (ISA) as issued by IRBA",
+      "standard_source": "IRBA-issued ISA",
+      "regulator": {
+        "name": "Independent Regulatory Board for Auditors (IRBA)",
+        "role": "Auditor regulation, registration and public-interest-entity oversight",
+        "website": "https://www.irba.co.za"
+      },
+      "reporting_frameworks": ["IFRS", "IFRS for SMEs"],
+      "applicable_isas": {
+        "unmodified_opinion": "ISA 700",
+        "modified_opinion": "ISA 705",
+        "emphasis_other_matter": "ISA 706",
+        "going_concern": "ISA 570",
+        "subsequent_events": "ISA 560",
+        "related_parties": "ISA 550",
+        "key_audit_matters": "ISA 701"
+      },
+      "engagement_types": {
+        "statutory_audit": { "report": "Independent auditor's report", "standards": ["ISA 700", "ISA 701", "ISA 705", "ISA 706"] },
+        "voluntary_audit": { "report": "Independent auditor's report", "standards": ["ISA 700", "ISA 701", "ISA 705", "ISA 706"] },
+        "review": { "report": "Independent review conclusion", "standards": ["ISRE 2400"] },
+        "compilation": { "report": "Compilation report", "standards": ["ISRS 4410"] },
+        "agreed_upon_procedures": { "report": "Findings report", "standards": ["ISRS 4400"] },
+        "internal": { "report": "Internal audit report", "standards": ["IIA IPPF"] }
+      },
+      "materiality": {
+        "default_benchmarks": [
+          { "benchmark": "profit_before_tax", "percentage_range": [5, 10] },
+          { "benchmark": "revenue", "percentage_range": [0.5, 1] },
+          { "benchmark": "total_assets", "percentage_range": [1, 2] },
+          { "benchmark": "equity", "percentage_range": [1, 2] }
+        ],
+        "performance_materiality_default_pct": 75,
+        "documentation_required": true
+      },
+      "signing": {
+        "requires_registered_auditor": true,
+        "credential_field": "irba_registration",
+        "signatory_roles": ["audit_partner", "engagement_partner"],
+        "mutual_exclusion_reviewer_partner": true,
+        "digital_signature_accepted": true,
+        "registered_auditor_practice_number_required": true
+      },
+      "retention": {
+        "engagement_years": 7,
+        "working_papers_years": 7,
+        "issued_reports": "permanent"
+      },
+      "reportable_arrangements": {
+        "applicable": true,
+        "authority": "IRBA",
+        "_note": "IRBA reportable irregularities (s45 Companies Act 2008 read with IRBA rules) and PIE KAM requirements must be confirmed at implementation time."
+      },
+      "public_interest_entity": {
+        "applicable": true,
+        "kams_required": true,
+        "kams_standard": "ISA 701"
+      }
+    }
+  }
+}

@@ -1,4 +1,4 @@
-print("[BOOT] api_server.py import started")
+﻿print("[BOOT] api_server.py import started")
 
 # ────────────────────────────────────────────────────────────────
 # Load environment FIRST (before ANY BackEnd.Services imports)
@@ -18,6 +18,14 @@ ALLOWED_LOGO_EXTS = {".png", ".jpg", ".jpeg", ".webp"}
 
 import json as _json
 import json
+from __future__ import annotations
+
+import logging
+
+from flask import Blueprint, jsonify, request, g
+
+logger = logging.getLogger("finSage.aar")
+
 # ----------------------------------------------------------------
 # Environment loading
 # ----------------------------------------------------------------
@@ -308,6 +316,30 @@ except ModuleNotFoundError as exc:
         raise
     desktop_ui_bp = None
     print("[BOOT] Desktop UI blueprint not installed; skipping")
+
+_AUDIT_BLUEPRINTS = [
+    "BackEnd.Services.practitioner.audit_assurance.engagement_ext_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.planning_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.materiality_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.risk_assessment_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.procedure_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.evidence_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.findings_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.adjustments_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.conclusion_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.audit_report_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.management_letter_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.review_routes:bp",
+    "BackEnd.Services.practitioner.audit_assurance.archive_routes:bp",
+]
+_FINANCIAL_BLUEPRINTS = [
+    "BackEnd.Services.practitioner.financial_reporting.report_routes:bp",
+]
+
+# Firms whose AAR schema has already been ensured this boot — avoids re-running
+# the idempotent DDL on every request.
+_ENSURED_FIRMS: set[int] = set()
+
 # ────────────────────────────────────────────────────────────────
 # Flask app + CORS
 # ────────────────────────────────────────────────────────────────
@@ -713,6 +745,98 @@ def handle_any_exception(e):
         "type": e.__class__.__name__,
     }), 500
 
+def _import_blueprint(dotted: str):
+    """Resolve 'pkg.module:attr' to the blueprint object."""
+    module_path, _, attr = dotted.partition(":")
+    import importlib
+    mod = importlib.import_module(module_path)
+    return getattr(mod, attr)
+
+
+def register_aar_blueprints(app, db_service) -> dict:
+    """Register every AAR blueprint with ``app`` and attach the AAR health hook.
+
+    Returns a small report dict: {registered: [...], skipped: [...], errors: [...]}.
+    """
+    registered, skipped, errors = [], [], []
+    for dotted in _AUDIT_BLUEPRINTS + _FINANCIAL_BLUEPRINTS:
+        try:
+            bp = _import_blueprint(dotted)
+            if bp.name in {b.name for b in app.blueprints.values()} if hasattr(app, "blueprints") else False:
+                skipped.append(bp.name)
+                continue
+            app.register_blueprint(bp)
+            registered.append(bp.name)
+        except Exception as exc:  # noqa: BLE001 — never break app boot
+            errors.append(f"{dotted}: {exc}")
+            logger.warning("AAR blueprint registration failed for %s: %s", dotted, exc)
+
+    # AAR health + on-demand migration endpoint (firm-scoped).
+    aar_health_bp = Blueprint("aar_health_bp", __name__)
+
+    @aar_health_bp.route("/api/companies/<int:cid>/aar/health", methods=["GET", "OPTIONS"])
+    def aar_health(cid):
+        if request.method == "OPTIONS":
+            from BackEnd.Services.practitioner.audit_assurance.aar_common import _options
+            return _options()
+        try:
+            from BackEnd.Services.practitioner.audit_assurance.aar_common import _check_company, _can_view_audit
+            from BackEnd.Services.practitioner.audit_assurance.aar_common import _payload as _aar_payload
+            payload = getattr(g, "current_user", None) or {}
+            denied = _check_company(payload, cid)
+            if denied:
+                return denied
+            if not _can_view_audit(payload):
+                from BackEnd.Services.practitioner.audit_assurance.aar_common import _json_err
+                return _json_err("Not permitted.", 403)
+        except Exception as exc:  # noqa: BLE001
+            return jsonify({"ok": False, "error": f"health check failed: {exc}"}), 500
+
+        # Lazily ensure the AAR schema for this firm on first contact.
+        ensured = _ensure_firm_schema(db_service, cid)
+        return jsonify({
+            "ok": True,
+            "module": "Audit, Assurance & Reporting",
+            "company_id": cid,
+            "schema_ensured": ensured,
+            "registered_blueprints": registered,
+        })
+
+    try:
+        app.register_blueprint(aar_health_bp)
+        registered.append("aar_health_bp")
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"aar_health_bp: {exc}")
+
+    logger.info("AAR registered: %d blueprints, %d skipped, %d errors",
+                len(registered), len(skipped), len(errors))
+    return {"registered": registered, "skipped": skipped, "errors": errors}
+
+
+def _ensure_firm_schema(db_service, company_id: int) -> bool:
+    """Idempotently create the AAR tables in the firm schema on first contact.
+    Safe to call on every health check; the DDL is all IF NOT EXISTS."""
+    if company_id in _ENSURED_FIRMS:
+        return True
+    try:
+        from BackEnd.migrations.aar_schema import ensure_aar_schema
+        rep = ensure_aar_schema(db_service, company_id)
+        if not rep.get("errors"):
+            _ENSURED_FIRMS.add(company_id)
+            return True
+        logger.warning("AAR schema ensure for company %s reported errors: %s",
+                       company_id, rep.get("errors"))
+        return False
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("AAR schema ensure failed for company %s: %s", company_id, exc)
+        return False
+
+
+def ensure_aar_schema_for_all_firms(db_service) -> list[dict]:
+    """Admin one-off: create the AAR tables in every firm schema. Call from a
+    migration script or a CLI, not from request handling."""
+    from BackEnd.migrations.aar_schema import ensure_aar_schema_for_all_firms as _run
+    return _run(db_service)
 
 app.register_blueprint(leases_bp)
 app.register_blueprint(receipts_bp)
@@ -9480,10 +9604,17 @@ def api_vat_settings(company_id: int):
     except (TypeError, ValueError):
         vat_rate = 15.0
 
+    # PATCHED-BW-TAX-G04: legacy default of 27 (SARS-aligned) produced
+    # materially overstated deferred tax for Botswana companies. Default
+    # to None so the rate is resolved per company country at use time
+    # via _resolve_burs_corporate_tax_rate (BURS: 24.5% from 1 July 2026,
+    # 22% prior, 15% manufacturing). A non-None value submitted by the
+    # client still wins.
     try:
-        corp_tax_rate = float(data.get("corp_tax_rate") or 27)
+        raw_corp = data.get("corp_tax_rate")
+        corp_tax_rate = float(raw_corp) if raw_corp not in (None, "", 0) else None
     except (TypeError, ValueError):
-        corp_tax_rate = 27.0
+        corp_tax_rate = None
 
     cfg = db_service.get_vat_settings(company_id) or {}
     cfg.update({
