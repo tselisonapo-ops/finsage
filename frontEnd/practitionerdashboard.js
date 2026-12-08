@@ -68,8 +68,8 @@ const ENDPOINTS = {
   // Practitioner: lookup of a provisioned client company's basic
   // details (currency, country, etc). Used to format posting-module
   // totals with the correct client currency.
-  provisionedClient: (firmCompanyId, targetCompanyId) =>
-    `${API_BASE}/api/companies/${encodeURIComponent(firmCompanyId)}/provisioned-clients/${encodeURIComponent(targetCompanyId)}`,
+  provisionedClient: (firmCompanyId, targetCompanyId, engagementId) =>
+    `${API_BASE}/api/companies/${encodeURIComponent(firmCompanyId)}/provisioned-clients/${encodeURIComponent(targetCompanyId)}${engagementId ? `?engagement_id=${encodeURIComponent(engagementId)}` : ""}`,
 
   users: {
     list: (companyId) =>
@@ -728,8 +728,11 @@ const ENDPOINTS = {
   },
 
   reviewQueue: {
+    // Backend routes are company-scoped (/api/companies/<cid>/review-queue/...)
+    // and read engagement_id from the query string, so pass it as ?engagement_id=
+    // instead of embedding /engagements/<eid>/ in the path (which 404s).
     summary: (companyId, engagementId) =>
-      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/engagements/${encodeURIComponent(engagementId)}/review-queue/summary`,
+      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/review-queue/summary?engagement_id=${encodeURIComponent(engagementId)}`,
 
     list: (companyId, engagementId, {
       queue_type = "",
@@ -741,6 +744,7 @@ const ENDPOINTS = {
       offset = 0
     } = {}) => {
       const params = new URLSearchParams();
+      params.set("engagement_id", String(engagementId));
       if (queue_type) params.set("queue_type", queue_type);
       if (status) params.set("status", status);
       if (priority) params.set("priority", priority);
@@ -748,21 +752,20 @@ const ENDPOINTS = {
       if (q) params.set("q", q);
       params.set("limit", String(limit));
       params.set("offset", String(offset));
-      const qs = params.toString();
-      return `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/engagements/${encodeURIComponent(engagementId)}/review-queue/items${qs ? `?${qs}` : ""}`;
+      return `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/review-queue/items?${params.toString()}`;
     },
 
     get: (companyId, engagementId, queueType, sourceId) =>
-      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/engagements/${encodeURIComponent(engagementId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}`,
+      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}?engagement_id=${encodeURIComponent(engagementId)}`,
 
     setStatus: (companyId, engagementId, queueType, sourceId) =>
-      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/engagements/${encodeURIComponent(engagementId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}/status`,
+      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}/status?engagement_id=${encodeURIComponent(engagementId)}`,
 
     assign: (companyId, engagementId, queueType, sourceId) =>
-      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/engagements/${encodeURIComponent(engagementId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}/assign`,
+      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}/assign?engagement_id=${encodeURIComponent(engagementId)}`,
 
     deactivate: (companyId, engagementId, queueType, sourceId) =>
-      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/engagements/${encodeURIComponent(engagementId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}/deactivate`
+      `${API_BASE}/api/companies/${encodeURIComponent(companyId)}/review-queue/items/${encodeURIComponent(queueType)}/${encodeURIComponent(sourceId)}/deactivate?engagement_id=${encodeURIComponent(engagementId)}`
   },
 
   workingPapers: {
@@ -1303,7 +1306,7 @@ window.endpoints = ENDPOINTS;
 
     try {
       const out = await apiFetch(
-        ENDPOINTS.provisionedClient(firmCid, tid),
+        ENDPOINTS.provisionedClient(firmCid, tid, engagementId),
         { method: "GET" }
       );
       const row = out?.row || out;  // tolerate either {row: ...} or bare

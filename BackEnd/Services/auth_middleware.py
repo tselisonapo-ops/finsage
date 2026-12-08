@@ -213,6 +213,22 @@ def require_auth(_f=None, *, require_company: bool = True):
                         request.headers.get("X-FS-Engagement-Id")
                         or payload.get("engagement_id")
                     )
+                    # Fallback: extract engagement_id from the URL path or query
+                    # string. The frontend apiFetch() does not send the
+                    # X-FS-Engagement-Id header, so engagement-scoped routes
+                    # (/api/companies/<cid>/engagements/<eid>/...) would otherwise
+                    # resolve engagement_id=None and fail the delegated-workspace
+                    # access check -> 403 "User has no access to this company".
+                    if not engagement_id:
+                        import re as _re
+                        _m = _re.search(
+                            r"/companies/\d+/engagements/(\d+)(?:/|$|\?)",
+                            request.path or "",
+                        )
+                        if _m:
+                            engagement_id = _m.group(1)
+                        elif request.args.get("engagement_id"):
+                            engagement_id = request.args.get("engagement_id")
                     try:
                         engagement_id = int(engagement_id) if engagement_id else None
                     except Exception:
