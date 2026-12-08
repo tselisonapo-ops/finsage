@@ -13186,12 +13186,14 @@ function wpBuildDetailHtml() {
             <button class="wp-btn" data-wp-status-action="cleared">Clear</button>
             <button class="wp-btn" id="wpEditSelectedBtn">Edit</button>
             <button class="wp-btn wp-btn-danger" id="wpDeactivateSelectedBtn">Deactivate</button>
+            ${row.linked_deliverable_id ? `
             <button
               class="px-3 py-1 text-xs bg-slate-50 border rounded"
-              data-wp-open-deliverable="${wp.id}"
+              data-wp-open-deliverable="${row.id}"
             >
               Open Deliverable
             </button>
+            ` : ""}
           </div>
         </div>
 
