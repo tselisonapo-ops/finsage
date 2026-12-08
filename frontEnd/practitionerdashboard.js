@@ -1784,7 +1784,7 @@ const PRACTITIONER_POSTING_MODULES = {
   },
   leases: {
     screen: "leases",
-    prefix: "lease",
+    prefix: "le",
     moduleName: "leases",
     title: "Leases",
     emptyText: "No lease posting activity available for the selected engagement."
