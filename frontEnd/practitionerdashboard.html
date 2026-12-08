@@ -4751,15 +4751,12 @@
     isDelegated ||
     !!payload?.permissions?.can_access_enterprise_dashboard;
 
-  // Only the genuinely urgent case belongs in this pre-loadMe HTML guard: a
-  // DELEGATED workspace token must never render the practitioner dashboard.
-  // Dual-access native users (e.g. an owner with both dashboards) may open this
-  // page by choice; whether they MAY is decided authoritatively by
-  // bootstrapPractitionerApp after loadMe() runs (~line 22461). The signin JWT
-  // now carries permissions.can_access_enterprise_dashboard, but "can enterprise"
-  // is not "must be on enterprise" — bouncing on it sent dual-access owners
-  // straight back to dashboard.html. Route only delegated sessions here.
-  if (isDelegated) {
+  // Only redirect delegated users who DON'T have practitioner dashboard access.
+  // Users who have BOTH delegated AND practitioner access may choose their dashboard.
+  // The signin JWT carries permissions.can_access_practitioner_dashboard.
+  var canPractitioner = !!payload?.permissions?.can_access_practitioner_dashboard;
+
+  if (isDelegated && !canPractitioner) {
     if (window.__STOP_REDIRECTS__) {
       console.warn("[REDIRECT BLOCKED] html guard -> dashboard.html");
     } else {
@@ -10421,7 +10418,6 @@
 })();
 </script>
 
-<script src="token_manager.js"></script>
 <script src="practitionerdashboard.js" defer></script>
 </body>
 </html>
