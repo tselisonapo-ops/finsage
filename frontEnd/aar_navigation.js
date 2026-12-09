@@ -289,6 +289,9 @@
     financialReports: (cid, { engagement_id = "", limit = 100, offset = 0 } = {}) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/financial-reports${aarQs({ engagement_id, limit, offset })}`,
 
+    financialReport: (cid, reportId) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/financial-reports/${encodeURIComponent(reportId)}`,
+
     financialAnalysis: (cid, { engagement_id = "", limit = 100, offset = 0 } = {}) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/financial-analysis${aarQs({ engagement_id, limit, offset })}`,
 

@@ -86,6 +86,14 @@
       .replace(/\b\w/g, (c) => c.toUpperCase());
   }
 
+  // Extract list rows across backend envelopes ({ items }, { rows }, { data }).
+  function aarExtractRows(json) {
+    if (Array.isArray(json?.items)) return json.items;
+    if (Array.isArray(json?.rows)) return json.rows;
+    if (Array.isArray(json?.data)) return json.data;
+    return [];
+  }
+
   // Build the standard screen hero (title + subtitle + actions slot).
   function aarHero(title, subtitle, actionsHtml) {
     return `
@@ -235,7 +243,7 @@
       try {
         const url = AAR_ENDPOINTS.financialReports(cid, { engagement_id: eid });
         const json = await aarFetch(url, { method: "GET" });
-        const rows = Array.isArray(json?.rows) ? json.rows : (Array.isArray(json?.data) ? json.data : []);
+        const rows = aarExtractRows(json);
         const summary = json?.summary || { total: rows.length };
 
         const kpis = `
@@ -308,7 +316,7 @@
               payload.engagement_id = eid;
               try {
                 const url = id
-                  ? AAR_ENDPOINTS.financialReports(cid, { engagement_id: eid }) // list base; PATCH supported by backend on /<id>
+                  ? AAR_ENDPOINTS.financialReport(cid, id)
                   : AAR_ENDPOINTS.financialReports(cid, { engagement_id: eid });
                 await aarFetch(url, {
                   method: id ? "PATCH" : "POST",
@@ -351,7 +359,7 @@
       try {
         const url = AAR_ENDPOINTS.auditEngagements(cid, filters);
         const json = await aarFetch(url, { method: "GET" });
-        const rows = Array.isArray(json?.rows) ? json.rows : (Array.isArray(json?.data) ? json.data : []);
+        const rows = aarExtractRows(json);
 
         const stageCounts = rows.reduce((acc, r) => {
           const s = r.stage || r.workflow_stage || "unknown";
@@ -397,7 +405,7 @@
         onMount: async (body) => {
           try {
             const json = await aarFetch(AAR_ENDPOINTS.auditEngagement(cid, id), { method: "GET" });
-            const r = json?.data || json || {};
+            const r = json?.engagement || json?.data || json || {};
             body.innerHTML = `
               <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div><div class="text-xs text-slate-500">Engagement</div><div class="font-medium">${aarEsc(r.engagement_name || r.name)}</div></div>
@@ -502,7 +510,7 @@
       try {
         const url = AAR_ENDPOINTS.auditFindings(cid, { engagement_id: eid });
         const json = await aarFetch(url, { method: "GET" });
-        const rows = Array.isArray(json?.rows) ? json.rows : (Array.isArray(json?.data) ? json.data : []);
+        const rows = aarExtractRows(json);
         const sevClass = (s) => /critical|high/i.test(s) ? "is-danger" : /medium/i.test(s) ? "is-warning" : "is-good";
 
         const kpis = `
@@ -629,7 +637,7 @@
       try {
         const url = AAR_ENDPOINTS.auditReports(cid, { engagement_id: eid });
         const json = await aarFetch(url, { method: "GET" });
-        const rows = Array.isArray(json?.rows) ? json.rows : (Array.isArray(json?.data) ? json.data : []);
+        const rows = aarExtractRows(json);
 
         const kpis = `
           <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 mb-4">
@@ -744,7 +752,7 @@
       try {
         const url = AAR_ENDPOINTS.auditArchive(cid, filters);
         const json = await aarFetch(url, { method: "GET" });
-        const rows = Array.isArray(json?.rows) ? json.rows : (Array.isArray(json?.data) ? json.data : []);
+        const rows = aarExtractRows(json);
 
         const kpis = `
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
@@ -785,7 +793,7 @@
         onMount: async (body) => {
           try {
             const json = await aarFetch(AAR_ENDPOINTS.auditReportVersions(cid, id), { method: "GET" });
-            const rows = Array.isArray(json?.rows) ? json.rows : (Array.isArray(json?.data) ? json.data : []);
+            const rows = Array.isArray(json?.versions) ? json.versions : aarExtractRows(json);
             body.innerHTML = aarBuildTable(
               ["Version", "Status", "Issued", "Author"],
               rows.map((r) => [aarEsc(r.version || "v1"), aarEsc(aarPretty(r.status || "issued")), aarEsc(r.issued_at || "--"), aarEsc(r.author_name || "--")]),

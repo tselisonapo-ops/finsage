@@ -774,6 +774,7 @@ def register_aar_blueprints(app, db_service) -> dict:
     aar_health_bp = Blueprint("aar_health_bp", __name__)
 
     @aar_health_bp.route("/api/companies/<int:cid>/aar/health", methods=["GET", "OPTIONS"])
+    @require_auth
     def aar_health(cid):
         if request.method == "OPTIONS":
             from BackEnd.Services.practitioner.audit_assurance.aar_common import _options
@@ -917,6 +918,7 @@ app.register_blueprint(marketplace_bp)
 register_practice(app, db_service)              # delegation uplift + client metering
 register_entitlement_gate(app, db_service)      # stash app.extensions["entitlements"]
 register_audit_ridealong(app, db_service)
+register_aar_blueprints(app, db_service)        # Audit, Assurance & Reporting routes
 
 if offline_sync_bp is not None:
     app.register_blueprint(offline_sync_bp)

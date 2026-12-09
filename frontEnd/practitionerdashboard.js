@@ -2629,10 +2629,6 @@ function guardPractitionerScreenAccess(name, me) {
   return { ok: true, resolved };
 }
 
-function getPractitionerRole(me) {
-  return String(me?.role || "").trim().toLowerCase();
-}
-
 function canAccessPractitionerScreen(me, screen) {
   const role = getPractitionerRole(me);
   const policy = PR_SCREEN_POLICY?.[screen];
