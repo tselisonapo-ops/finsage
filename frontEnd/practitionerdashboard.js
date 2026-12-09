@@ -3306,6 +3306,21 @@ async function switchPractitionerScreen(name, me, opts = {}) {
 }
 
 function renderPractitionerScreenTitle(screen, me) {
+  // AAR: short-circuit title/subtitle for Audit, Assurance & Reporting screens.
+  // aar_navigation.js exposes window.AAR_TITLES / window.AAR_SUBTITLES. If the
+  // requested screen is an AAR screen, set the header copy via the same bindText
+  // helper the map below uses and return; otherwise fall through to the existing
+  // titles/subtitles maps.
+  if (typeof window.AAR_TITLES !== "undefined" && window.AAR_TITLES && window.AAR_TITLES[screen]) {
+    try {
+      bindText("header.workspace_label", "Practitioner Workspace");
+      bindText("header.dashboard_title", window.AAR_TITLES[screen]);
+      bindText("header.dashboard_subtitle",
+        (window.AAR_SUBTITLES && window.AAR_SUBTITLES[screen]) || "Practitioner workflow screen.");
+    } catch (_) {}
+    return;
+  }
+
   const titles = {
     dashboard: "Assignment Dashboard",
     assignments: "Assignments",
@@ -4579,6 +4594,28 @@ function setupPractitionerNav(me) {
 
 async function runPractitionerScreenBinder(screen, me) {
   window.__PR_ME__ = me;
+
+  // AAR: route Audit, Assurance & Reporting screens to their own render fns.
+  // aar_screens.js (loaded as a defer script after this one) exposes
+  // window.AAR_BINDER = { "aar-<id>": async (me) => {...} }. If the requested
+  // screen is an AAR screen, render it and return; otherwise fall through to
+  // the existing switch (whose default would otherwise render the Clients screen).
+  if (typeof window.AAR_BINDER !== "undefined" && window.AAR_BINDER && window.AAR_BINDER[screen]) {
+    try {
+      await window.AAR_BINDER[screen](me);
+    } catch (err) {
+      console.error("[AAR] render failed for", screen, err && err.message);
+      try {
+        const host = document.getElementById("screen-" + screen);
+        if (host) host.innerHTML =
+          '<div class="card p-6"><div class="panel-title">AAR screen error</div>' +
+          '<div class="panel-subtitle mt-1">Could not render ' + String(screen) + '.</div>' +
+          '<pre class="mt-4 text-xs text-rose-600 whitespace-pre-wrap">' +
+          String((err && err.stack) || (err && err.message) || err) + '</pre></div>';
+      } catch (_) {}
+    }
+    return;
+  }
 
   switch (screen) {
     case PR_NAV.dashboard:
@@ -11837,6 +11874,56 @@ function prBindChangeEmailForm() {
     });
   }
 }
+
+/* --- AAR (Audit, Assurance & Reporting) integration bootstrap --------------
+ * The AAR frontend (aar_navigation.js / aar_report_viewer.js / aar_screens.js)
+ * is loaded as separate <script defer> files AFTER this one. Because this whole
+ * file body is wrapped in the IIFE opened at line 43, those external scripts
+ * cannot see the consts/helpers below unless we leak them to window here.
+ *
+ * Exposure runs now (at script load) so the AAR files — which execute next,
+ * still before DOMContentLoaded — can read window.API_BASE, call
+ * window.canAccessPractitionerScreen from their nav `visible` callbacks, and use
+ * window.apiFetch / window.escapeHtml / window.getAuthToken from their render fns.
+ *
+ * The data merges run on DOMContentLoaded (after the AAR files have exposed
+ * AAR_NAV / AAR_NAV_MENU / AAR_SCREEN_POLICY / AAR_ENDPOINTS on window). This
+ * listener is registered on `document` before the existing DOMContentLoaded
+ * listeners, and initPractitioner() runs from the `window` DOMContentLoaded
+ * listener (bubble phase, later), so the merges are in place before the first
+ * nav render. Screen routing + titles are handled directly inside
+ * runPractitionerScreenBinder / renderPractitionerScreenTitle (see edits there).
+ * --------------------------------------------------------------------------- */
+try {
+  window.API_BASE = API_BASE;
+  window.PR_NAV = PR_NAV;
+  window.PR_NAV_MENU = PR_NAV_MENU;
+  window.PR_SCREEN_POLICY = PR_SCREEN_POLICY;
+  window.canAccessPractitionerScreen = canAccessPractitionerScreen;
+  window.getPractitionerRole = getPractitionerRole;
+  window.bindText = bindText;
+  window.escapeHtml = escapeHtml;
+  window.getAuthToken = getAuthToken;
+  window.apiFetch = apiFetch;
+} catch (e) { console.error("[AAR bootstrap] exposure failed:", e); }
+
+document.addEventListener("DOMContentLoaded", function () {
+  try {
+    if (typeof window.AAR_NAV === "undefined") return; // AAR frontend not loaded
+    // 1. fold AAR screen ids into PR_NAV
+    Object.assign(PR_NAV, window.AAR_NAV);
+    // 2. append the AAR parent group to PR_NAV_MENU (deduped)
+    if (Array.isArray(window.AAR_NAV_MENU) &&
+        !PR_NAV_MENU.some(function (g) { return g && g.isParent && g.name === "Audit, Assurance & Reporting"; })) {
+      window.AAR_NAV_MENU.forEach(function (g) { PR_NAV_MENU.push(g); });
+    }
+    // 3. merge AAR role policy so canAccessPractitionerScreen gates the AAR items
+    Object.assign(PR_SCREEN_POLICY, window.AAR_SCREEN_POLICY);
+    // 4. merge AAR endpoint builders into the shared ENDPOINTS object
+    Object.assign(ENDPOINTS, window.AAR_ENDPOINTS);
+    console.info("[AAR bootstrap] merged AAR nav/policy/endpoints");
+  } catch (e) { console.error("[AAR bootstrap] merge failed:", e); }
+});
 
 // Bind signout and settings buttons globally
 document.addEventListener("DOMContentLoaded", () => {

@@ -481,6 +481,47 @@ window.ENDPOINTS = ENDPOINTS;
 ---- END AAR MERGE RECIPE ---- */`;
 
   /* -------------------------------------------------------------------------
+   * AAR_TITLES / AAR_SUBTITLES — header copy per AAR screen. Read by the AAR
+   * short-circuit at the top of renderPractitionerScreenTitle in
+   * practitionerdashboard.js (set via bindText("header.dashboard_title", ...)).
+   * ----------------------------------------------------------------------- */
+  const AAR_TITLES = {
+    "aar-financial-reports": "Financial Reports",
+    "aar-financial-analysis": "Financial Analysis",
+    "aar-audit-engagements": "Audit Engagements",
+    "aar-planning": "Audit Planning",
+    "aar-materiality": "Materiality",
+    "aar-risk-register": "Risk & Materiality",
+    "aar-working-papers": "Working Papers",
+    "aar-evidence": "Audit Evidence",
+    "aar-procedures": "Procedures & Testing",
+    "aar-findings": "Findings & Adjustments",
+    "aar-conclusions": "Conclusions & Opinion",
+    "aar-audit-reports": "Audit Reports",
+    "aar-management-letters": "Management Letters",
+    "aar-review-approval": "Review & Approval",
+    "aar-archive": "Report Archive"
+  };
+
+  const AAR_SUBTITLES = {
+    "aar-financial-reports": "Compiled financial statements and disclosure drafts for the engagement.",
+    "aar-financial-analysis": "Ratio, trend, and analytical-procedure review over the compiled FS.",
+    "aar-audit-engagements": "Audit engagement register, stage tracking, and engagement team assignment.",
+    "aar-planning": "Strategy, scope, approach, timeline, and reporting framework for the audit.",
+    "aar-materiality": "Benchmark, overall and performance materiality determination.",
+    "aar-risk-register": "Risk register: risk type, area, rating, response, and resolution status.",
+    "aar-working-papers": "Schedules, reconciliations, and memos linked to audit procedures.",
+    "aar-evidence": "Evidence inventory collected against each audit procedure.",
+    "aar-procedures": "Audit procedures, assertions, sampling, and completion status.",
+    "aar-findings": "Audit findings, proposed adjustments, and uncorrected misstatements.",
+    "aar-conclusions": "Going concern, subsequent events, evidence sufficiency, and opinion type.",
+    "aar-audit-reports": "Audit report drafts, authorisation, issue, and version history.",
+    "aar-management-letters": "Management and representation letters, recipients, and status.",
+    "aar-review-approval": "Independent review and partner / EQCR approval queue.",
+    "aar-archive": "Issued, archived, and superseded audit reports and supporting packs."
+  };
+
+  /* -------------------------------------------------------------------------
    * Expose on window so practitionerdashboard.js and aar_screens.js can read
    * them. Mirrors how the existing file ends with window.ENDPOINTS = ENDPOINTS.
    * ----------------------------------------------------------------------- */
@@ -488,5 +529,7 @@ window.ENDPOINTS = ENDPOINTS;
   root.AAR_NAV_MENU = AAR_NAV_MENU;
   root.AAR_SCREEN_POLICY = AAR_SCREEN_POLICY;
   root.AAR_ENDPOINTS = AAR_ENDPOINTS;
+  root.AAR_TITLES = AAR_TITLES;
+  root.AAR_SUBTITLES = AAR_SUBTITLES;
   root.AAR_MERGE_HINTS = AAR_MERGE_HINTS;
 })(typeof window !== "undefined" ? window : this);

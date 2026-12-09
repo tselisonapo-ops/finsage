@@ -10468,12 +10468,16 @@
 
 <script src="practitionerdashboard.js" defer></script>
 
-<!-- AAR: Audit, Assurance & Reporting frontend (all defer → run in order before DOMContentLoaded,
-     after practitionerdashboard.js has defined PR_NAV / PR_NAV_MENU / PR_SCREEN_POLICY / ENDPOINTS /
-     canAccessPractitionerScreen / bindText / runPractitionerScreenBinder / renderPractitionerScreenTitle) -->
+<!-- AAR: Audit, Assurance & Reporting frontend. All `defer` → run in document order
+     before DOMContentLoaded. practitionerdashboard.js now exposes its IIFE-scoped
+     PR_NAV / PR_NAV_MENU / PR_SCREEN_POLICY / ENDPOINTS / canAccessPractitionerScreen /
+     bindText / apiFetch / escapeHtml / getAuthToken on window, routes AAR screens
+     inside runPractitionerScreenBinder, sets AAR titles inside renderPractitionerScreenTitle,
+     and merges the AAR consts on DOMContentLoaded. These three files supply the AAR
+     nav config (AAR_NAV / AAR_NAV_MENU / AAR_SCREEN_POLICY / AAR_ENDPOINTS / AAR_TITLES),
+     the report viewer, and the screen render fns (window.AAR_BINDER). -->
 <script src="aar_navigation.js" defer></script>
 <script src="aar_report_viewer.js" defer></script>
 <script src="aar_screens.js" defer></script>
-<script src="aar_wiring.js" defer></script>
 </body>
 </html>
