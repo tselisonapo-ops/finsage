@@ -11908,10 +11908,16 @@ document.addEventListener("DOMContentLoaded", function () {
     if (typeof window.AAR_NAV === "undefined") return; // AAR frontend not loaded
     // 1. fold AAR screen ids into PR_NAV
     Object.assign(PR_NAV, window.AAR_NAV);
-    // 2. append the AAR parent group to PR_NAV_MENU (deduped)
+    // 2. insert the AAR parent group into PR_NAV_MENU above Manager Tools / Settings (deduped)
     if (Array.isArray(window.AAR_NAV_MENU) &&
         !PR_NAV_MENU.some(function (g) { return g && g.isParent && g.name === "Audit, Assurance & Reporting"; })) {
-      window.AAR_NAV_MENU.forEach(function (g) { PR_NAV_MENU.push(g); });
+      var insertIdx = PR_NAV_MENU.findIndex(function (g) {
+        return g && (g.name === "Manager Tools" || g.name === "Partner Tools" || g.name === "Settings");
+      });
+      window.AAR_NAV_MENU.forEach(function (g, idx) {
+        if (insertIdx >= 0) PR_NAV_MENU.splice(insertIdx + idx, 0, g);
+        else PR_NAV_MENU.push(g);
+      });
     }
     // 3. merge AAR role policy so canAccessPractitionerScreen gates the AAR items
     Object.assign(PR_SCREEN_POLICY, window.AAR_SCREEN_POLICY);

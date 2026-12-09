@@ -292,8 +292,11 @@
     financialReport: (cid, reportId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/financial-reports/${encodeURIComponent(reportId)}`,
 
-    financialAnalysis: (cid, { engagement_id = "", limit = 100, offset = 0 } = {}) =>
-      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/financial-analysis${aarQs({ engagement_id, limit, offset })}`,
+    financialAnalysis: (cid, { target_company_id = "", period_end = "", prior_period_end = "", engagement_id = "" } = {}) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/financial-analysis${aarQs({ target_company_id, period_end, prior_period_end, engagement_id })}`,
+
+    ratioAnalysis: (cid, { target_company_id = "", period_end = "" } = {}) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/ratio-analysis${aarQs({ target_company_id, period_end })}`,
 
     // Audit engagements + stage workflow.
     auditEngagements: (cid, { status = "", stage = "", q = "", limit = 100, offset = 0 } = {}) =>
@@ -322,6 +325,9 @@
     auditMaterialityItem: (cid, materialityId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-materiality/${encodeURIComponent(materialityId)}`,
 
+    auditMaterialityStatus: (cid, materialityId) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-materiality/${encodeURIComponent(materialityId)}/status`,
+
     // Risk register — audit_risk_register.
     auditRiskRegister: (cid, { engagement_id = "", risk_type = "", rating = "", status = "", limit = 100, offset = 0 } = {}) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-risk-register${aarQs({ engagement_id, risk_type, rating, status, limit, offset })}`,
@@ -329,12 +335,18 @@
     auditRisk: (cid, riskId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-risk-register/${encodeURIComponent(riskId)}`,
 
+    auditRiskStatus: (cid, riskId) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-risk-register/${encodeURIComponent(riskId)}/status`,
+
     // Procedures & testing — audit_procedures.
     auditProcedures: (cid, { engagement_id = "", assertion = "", procedure_type = "", status = "", limit = 100, offset = 0 } = {}) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-procedures${aarQs({ engagement_id, assertion, procedure_type, status, limit, offset })}`,
 
     auditProcedure: (cid, procedureId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-procedures/${encodeURIComponent(procedureId)}`,
+
+    auditProcedureStatus: (cid, procedureId) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-procedures/${encodeURIComponent(procedureId)}/status`,
 
     // Evidence — audit_evidence.
     auditEvidence: (cid, { engagement_id = "", procedure_id = "", evidence_type = "", limit = 100, offset = 0 } = {}) =>
@@ -400,9 +412,15 @@
     managementLetter: (cid, letterId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/management-letters/${encodeURIComponent(letterId)}`,
 
+    managementLetterStatus: (cid, letterId) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/management-letters/${encodeURIComponent(letterId)}/status`,
+
     // Review & approval queue (independent review + partner / EQCR sign-off).
-    auditReviewQueue: (cid, { engagement_id = "", queue_type = "", status = "", limit = 100, offset = 0 } = {}) =>
-      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-review-queue${aarQs({ engagement_id, queue_type, status, limit, offset })}`,
+    auditReviewQueue: (cid, { engagement_id = "", status = "" } = {}) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-review/queue${aarQs({ engagement_id, status })}`,
+
+    auditReviewAction: (cid, entity, sid) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-review/${encodeURIComponent(entity)}/${encodeURIComponent(sid)}/action`,
 
     auditReviewItem: (cid, itemId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-review-queue/${encodeURIComponent(itemId)}`,
@@ -413,6 +431,9 @@
     // Report archive — issued & superseded packs.
     auditArchive: (cid, { engagement_id = "", report_type = "", from = "", to = "", limit = 100, offset = 0 } = {}) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-archive${aarQs({ engagement_id, report_type, from, to, limit, offset })}`,
+
+    auditArchiveVersions: (cid, reportId) =>
+      `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-archive/${encodeURIComponent(reportId)}/versions`,
 
     auditArchiveItem: (cid, archiveId) =>
       `${AAR_BASE}/api/companies/${encodeURIComponent(cid)}/audit-archive/${encodeURIComponent(archiveId)}`

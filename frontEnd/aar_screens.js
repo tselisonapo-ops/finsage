@@ -497,7 +497,6 @@
     if (!host) { console.warn("screen-aar-findings not found"); return; }
 
     const cid = aarCid(me);
-    const eid = aarEngagementId();
     host.innerHTML = aarHero(
       "Findings & Adjustments",
       "Audit findings, proposed adjustments, and uncorrected misstatements.",
@@ -505,8 +504,11 @@
        <button class="badge badge-brand" id="aarFindingsAdd" type="button">Log Finding</button>`
     ) + `<div id="aarFindingsBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading findings...</div></div>`;
 
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
     async function load() {
       const body = document.getElementById("aarFindingsBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
       try {
         const url = AAR_ENDPOINTS.auditFindings(cid, { engagement_id: eid });
         const json = await aarFetch(url, { method: "GET" });
@@ -702,7 +704,7 @@
               </select></div>
             <div><label class="block text-sm font-medium text-slate-700 mb-1">Opinion</label>
               <select name="opinion_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
-                <option value="unqualified">Unqualified</option><option value="qualified">Qualified</option>
+                <option value="unmodified">Unmodified</option><option value="qualified">Qualified</option>
                 <option value="adverse">Adverse</option><option value="disclaimer">Disclaimer</option>
               </select></div>
           </div>
@@ -792,11 +794,19 @@
         size: "wide",
         onMount: async (body) => {
           try {
-            const json = await aarFetch(AAR_ENDPOINTS.auditReportVersions(cid, id), { method: "GET" });
+            const verUrl = typeof AAR_ENDPOINTS.auditArchiveVersions === "function"
+              ? AAR_ENDPOINTS.auditArchiveVersions(cid, id)
+              : AAR_ENDPOINTS.auditReportVersions(cid, id);
+            const json = await aarFetch(verUrl, { method: "GET" });
             const rows = Array.isArray(json?.versions) ? json.versions : aarExtractRows(json);
             body.innerHTML = aarBuildTable(
-              ["Version", "Status", "Issued", "Author"],
-              rows.map((r) => [aarEsc(r.version || "v1"), aarEsc(aarPretty(r.status || "issued")), aarEsc(r.issued_at || "--"), aarEsc(r.author_name || "--")]),
+              ["Version", "Hash", "Reason", "Archived"],
+              rows.map((r) => [
+                aarEsc(r.version_no ? `v${r.version_no}` : (r.version || "v1")),
+                `<code class="text-xs">${aarEsc((r.content_hash || "--").slice(0, 12))}</code>`,
+                aarEsc(r.reason || r.status || "--"),
+                aarEsc(r.archived_at || r.issued_at || "--")
+              ]),
               { emptyMessage: "No prior versions." }
             );
           } catch (err) {
@@ -816,137 +826,1101 @@
   }
 
   /* =========================================================================
-   * LIGHTER "COMING ONLINE" SCREENS
-   * Each renders a real header + a titled placeholder card naming the
-   * endpoint it will call. They have a binder entry so navigation never 404s.
+   * SHARED ENGAGEMENT BAR HELPER FOR ENGAGEMENT-SCOPED AAR SCREENS
+   * ====================================================================== */
+  async function aarMountEngagementBar(host, cid, onChange) {
+    const bar = document.createElement("div");
+    bar.className = "card p-4 flex items-center justify-between gap-4 flex-wrap";
+    bar.innerHTML = `
+      <div class="flex items-center gap-3 flex-wrap">
+        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-slate-500">Audit Engagement</span>
+        <select id="aarActiveEngSelect" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm min-w-[260px]">
+          <option value="">Loading engagements...</option>
+        </select>
+      </div>
+      <div class="text-xs text-slate-500" id="aarActiveEngHint">Select an engagement to load and record items.</div>`;
+    host.insertBefore(bar, host.children[1] || null);
+
+    const sel = bar.querySelector("#aarActiveEngSelect");
+    let rows = [];
+    try {
+      const json = await aarFetch(AAR_ENDPOINTS.auditEngagements(cid, {}), { method: "GET" });
+      rows = aarExtractRows(json);
+    } catch (_) {
+      rows = [];
+    }
+
+    let currentEid = aarEngagementId();
+    if (!currentEid && rows.length === 1) {
+      currentEid = rows[0].id;
+      if (typeof window.setPractitionerActiveEngagement === "function") {
+        window.setPractitionerActiveEngagement(rows[0]);
+      }
+    }
+
+    if (!rows.length) {
+      sel.innerHTML = `<option value="">No audit engagements found</option>`;
+      return "";
+    }
+
+    sel.innerHTML = `<option value="">Select an audit engagement...</option>` +
+      rows.map((r) => {
+        const label = `${r.engagement_name || r.name || "Engagement #" + r.id}${r.period ? " (" + r.period + ")" : ""}`;
+        const selected = String(r.id) === String(currentEid) ? " selected" : "";
+        return `<option value="${aarEsc(r.id)}"${selected}>${aarEsc(label)}</option>`;
+      }).join("");
+
+    sel.addEventListener("change", () => {
+      const picked = rows.find((r) => String(r.id) === String(sel.value));
+      if (picked && typeof window.setPractitionerActiveEngagement === "function") {
+        window.setPractitionerActiveEngagement(picked);
+      }
+      onChange(sel.value);
+    });
+
+    return sel.value || currentEid || "";
+  }
+
+  function aarRequireEngagementMessage() {
+    return `<div class="py-6 text-center text-sm text-slate-500">Select an audit engagement above to view and manage records.</div>`;
+  }
+
+  /* =========================================================================
+   * WIRED AAR SCREENS (ALL 10 REMAINING WORKFLOW SCREENS)
    * ====================================================================== */
 
+  /* ---- Financial Analysis ------------------------------------------------ */
   async function renderAarFinancialAnalysisScreen(me) {
     const host = document.getElementById("screen-aar-financial-analysis");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Financial Analysis", "Ratio, trend, and analytical-procedure review over the compiled FS.",
-        `<button class="badge badge-slate" id="aarFinAnalysisRefresh" type="button">Refresh</button>`) +
-      aarPlaceholder("Analytical Review", "financialAnalysis(cid, { engagement_id })",
-        "Ratios, trends, and analytical procedures will load from the financial-analysis endpoint into this panel.");
-    host.querySelector("#aarFinAnalysisRefresh")?.addEventListener("click", () => renderAarFinancialAnalysisScreen(me));
+    const cid = aarCid(me);
+    const defaultTargetCid = window.__PR_ACTIVE_TARGET_COMPANY_ID__ || cid;
+    const defaultPeriodEnd = new Date().toISOString().slice(0, 10);
+
+    host.innerHTML = aarHero(
+      "Financial Analysis",
+      "Ratio, trend, and analytical-procedure review over the compiled FS.",
+      `<input id="aarFaTargetCid" type="number" value="${aarEsc(defaultTargetCid)}" placeholder="Client company ID" class="w-36 rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+       <input id="aarFaPeriodEnd" type="date" value="${aarEsc(defaultPeriodEnd)}" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" />
+       <button class="badge badge-slate" id="aarFinAnalysisRefresh" type="button">Run Analysis</button>`
+    ) + `<div id="aarFinAnalysisBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading financial analysis...</div></div>`;
+
+    async function load() {
+      const body = document.getElementById("aarFinAnalysisBody");
+      const targetCid = host.querySelector("#aarFaTargetCid")?.value || defaultTargetCid;
+      const periodEnd = host.querySelector("#aarFaPeriodEnd")?.value || defaultPeriodEnd;
+      try {
+        const [faRes, ratioRes] = await Promise.all([
+          aarFetch(AAR_ENDPOINTS.financialAnalysis(cid, { target_company_id: targetCid, period_end: periodEnd }), { method: "GET" }),
+          typeof AAR_ENDPOINTS.ratioAnalysis === "function"
+            ? aarFetch(AAR_ENDPOINTS.ratioAnalysis(cid, { target_company_id: targetCid, period_end: periodEnd }), { method: "GET" }).catch(() => ({}))
+            : Promise.resolve({})
+        ]);
+        const movements = Array.isArray(faRes?.movements) ? faRes.movements : [];
+        const ratios = ratioRes?.ratios && typeof ratioRes.ratios === "object"
+          ? Object.entries(ratioRes.ratios)
+          : [];
+        const ratioCards = ratios.length
+          ? `<div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 mb-6">${ratios.slice(0, 8).map(([k, v]) =>
+              `<div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">${aarEsc(aarPretty(k))}</div><div class="mt-2 metric-number">${aarEsc(v == null ? "--" : (typeof v === "number" ? v.toFixed(2) : v))}</div></div>`
+            ).join("")}</div>`
+          : "";
+        const movTable = aarBuildTable(
+          ["Account", "Current", "Prior", "Variance", "% Change"],
+          movements.map((m) => [
+            `<div class="font-semibold">${aarEsc(m.account_name || m.account || m.code || "--")}</div>`,
+            aarEsc(m.current ?? m.balance ?? "--"),
+            aarEsc(m.prior ?? "--"),
+            aarEsc(m.variance ?? m.change ?? "--"),
+            aarEsc(m.pct_change ?? "--")
+          ]),
+          { emptyMessage: "No movement variances returned for this period and client company." }
+        );
+        body.innerHTML = `<div class="panel-title">Analytical Review</div><div class="panel-subtitle mt-1">Key ratios and period-over-period movements for company #${aarEsc(targetCid)} as at ${aarEsc(periodEnd)}.</div>${ratioCards}${movTable}`;
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load financial analysis.")}</div>`;
+      }
+    }
+
+    host.querySelector("#aarFinAnalysisRefresh")?.addEventListener("click", load);
+    await load();
   }
 
+  /* ---- Audit Planning ---------------------------------------------------- */
   async function renderAarPlanningScreen(me) {
     const host = document.getElementById("screen-aar-planning");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Audit Planning", "Strategy, scope, approach, timeline, and reporting framework for the audit.",
-        `<button class="badge badge-brand" id="aarPlanningAdd" type="button">New Plan</button>`) +
-      aarPlaceholder("Audit Plan", "auditPlans(cid, { engagement_id })",
-        "Strategy, scope, approach, timeline, and reporting framework records will load here.");
-    host.querySelector("#aarPlanningAdd")?.addEventListener("click", () =>
-      aarOpenModal("New Audit Plan", `<form class="space-y-4"><input name="strategy" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Strategy summary" /><div class="text-xs text-slate-500">Planning form wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Audit Planning",
+      "Strategy, scope, approach, timeline, and reporting framework for the audit.",
+      `<button class="badge badge-slate" id="aarPlanningRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarPlanningAdd" type="button">New Plan</button>`
+    ) + `<div id="aarPlanningBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading audit plans...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarPlanningBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditPlans(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Total Plans</div><div class="mt-2 metric-number">${rows.length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Draft</div><div class="mt-2 metric-number">${rows.filter((r) => (r.plan_status || r.status) === "draft").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Reviewed</div><div class="mt-2 metric-number">${rows.filter((r) => (r.plan_status || r.status) === "reviewed").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Approved</div><div class="mt-2 metric-number">${rows.filter((r) => (r.plan_status || r.status) === "approved").length}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Framework", "Strategy", "Scope", "Approach", "Status", "Actions"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc(r.reporting_framework || "IFRS")}</div><div class="text-xs text-slate-500">v${aarEsc(r.version_no || 1)}</div>`,
+            aarEsc((r.strategy || "--").slice(0, 80)),
+            aarEsc((r.scope || "--").slice(0, 80)),
+            aarEsc((r.approach || "--").slice(0, 60)),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.plan_status || r.status || "draft"))}</span>`,
+            `<button class="px-3 py-1 text-xs bg-blue-50 border rounded" data-aar-plan-edit="${aarEsc(r.id)}">Edit</button>
+             <button class="px-3 py-1 text-xs bg-emerald-50 border rounded" data-aar-plan-status="${aarEsc(r.id)}">Status</button>`
+          ]),
+          { emptyMessage: "No audit plan created yet for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Audit Plan Register</div><div class="panel-subtitle mt-1">Strategy, scope, approach, and sign-off status.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-plan-edit]").forEach((b) =>
+          b.addEventListener("click", () => openPlanForm(rows.find((x) => String(x.id) === b.getAttribute("data-aar-plan-edit"))))
+        );
+        body.querySelectorAll("[data-aar-plan-status]").forEach((b) =>
+          b.addEventListener("click", () => openPlanStatus(b.getAttribute("data-aar-plan-status")))
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load audit plans.")}</div>`;
+      }
+    }
+
+    function openPlanForm(existing) {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = existing || {};
+      aarOpenModal(r.id ? "Edit Audit Plan" : "New Audit Plan", `
+        <form id="aarPlanForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Reporting Framework</label>
+              <input name="reporting_framework" value="${aarEsc(r.reporting_framework || "IFRS")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Materiality Reference</label>
+              <input name="materiality_reference" value="${aarEsc(r.materiality_reference || "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="e.g. 1% of Revenue" /></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Strategy</label>
+            <textarea name="strategy" rows="3" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.strategy || "")}</textarea></div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Scope</label>
+            <textarea name="scope" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.scope || "")}</textarea></div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Approach</label>
+            <textarea name="approach" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.approach || "")}</textarea></div>
+          <div id="aarPlanMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarPlanSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarPlanSave").addEventListener("click", async () => {
+              const payload = Object.fromEntries(new FormData(body.querySelector("#aarPlanForm")).entries());
+              payload.engagement_id = Number(eid);
+              try {
+                const url = r.id ? AAR_ENDPOINTS.auditPlan(cid, r.id) : AAR_ENDPOINTS.auditPlans(cid, {});
+                await aarFetch(url, { method: r.id ? "PATCH" : "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarPlanMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarPlanMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    function openPlanStatus(id) {
+      aarOpenModal("Update Plan Status", `
+        <form class="space-y-4">
+          <label class="block text-sm font-medium text-slate-700">Status</label>
+          <select name="status" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <option value="draft">Draft</option><option value="reviewed">Reviewed</option><option value="approved">Approved</option>
+          </select>
+          <div id="aarPlanStatusMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarPlanStatusSave" type="button">Update</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarPlanStatusSave").addEventListener("click", async () => {
+              try {
+                await aarFetch(AAR_ENDPOINTS.auditPlanStatus(cid, id), {
+                  method: "POST", body: JSON.stringify({ status: body.querySelector("[name=status]").value })
+                });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarPlanStatusMsg").textContent = err?.message || "Update failed.";
+                body.querySelector("#aarPlanStatusMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarPlanningRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarPlanningAdd")?.addEventListener("click", () => openPlanForm(null));
+    await load();
   }
 
+  /* ---- Materiality ------------------------------------------------------- */
   async function renderAarMaterialityScreen(me) {
     const host = document.getElementById("screen-aar-materiality");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Materiality", "Benchmark, overall and performance materiality determination.",
-        `<button class="badge badge-brand" id="aarMatAdd" type="button">Set Materiality</button>`) +
-      aarPlaceholder("Materiality Determination", "auditMateriality(cid, { engagement_id })",
-        "Benchmark, overall, performance, and specific materiality records will load here.");
-    host.querySelector("#aarMatAdd")?.addEventListener("click", () =>
-      aarOpenModal("Set Materiality", `<form class="space-y-4"><input name="benchmark" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Benchmark (e.g. revenue)" /><div class="text-xs text-slate-500">Materiality form wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Materiality",
+      "Benchmark, overall and performance materiality determination.",
+      `<button class="badge badge-slate" id="aarMatRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarMatAdd" type="button">Set Materiality</button>`
+    ) + `<div id="aarMatBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading materiality...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarMatBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditMateriality(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const latest = rows[0] || {};
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Overall Materiality</div><div class="mt-2 metric-number">${aarEsc(latest.materiality_amount ?? "--")}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Performance Materiality</div><div class="mt-2 metric-number">${aarEsc(latest.performance_materiality ?? "--")}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Specific Materiality</div><div class="mt-2 metric-number">${aarEsc(latest.specific_materiality ?? "--")}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Benchmark", "Benchmark Amt", "%", "Overall", "Performance", "Status", "Actions"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc(aarPretty(r.benchmark || "--"))}</div>`,
+            aarEsc(r.benchmark_amount ?? "--"),
+            aarEsc(r.percentage != null ? `${r.percentage}%` : "--"),
+            aarEsc(r.materiality_amount ?? "--"),
+            aarEsc(r.performance_materiality ?? "--"),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.status || "draft"))}</span>`,
+            `<button class="px-3 py-1 text-xs bg-blue-50 border rounded" data-aar-mat-edit="${aarEsc(r.id)}">Edit</button>
+             <button class="px-3 py-1 text-xs bg-emerald-50 border rounded" data-aar-mat-status="${aarEsc(r.id)}">Status</button>`
+          ]),
+          { emptyMessage: "No materiality determination recorded for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Materiality Calculations</div><div class="panel-subtitle mt-1">Benchmark, overall, performance, and specific thresholds.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-mat-edit]").forEach((b) =>
+          b.addEventListener("click", () => openMatForm(rows.find((x) => String(x.id) === b.getAttribute("data-aar-mat-edit"))))
+        );
+        body.querySelectorAll("[data-aar-mat-status]").forEach((b) =>
+          b.addEventListener("click", () => openMatStatus(b.getAttribute("data-aar-mat-status")))
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load materiality.")}</div>`;
+      }
+    }
+
+    function openMatForm(existing) {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = existing || {};
+      aarOpenModal(r.id ? "Edit Materiality" : "Set Materiality", `
+        <form id="aarMatForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Benchmark</label>
+              <select name="benchmark" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["revenue", "total_assets", "profit_before_tax", "equity"].map((b) =>
+                  `<option value="${b}"${r.benchmark === b ? " selected" : ""}>${aarEsc(aarPretty(b))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Benchmark Amount</label>
+              <input name="benchmark_amount" type="number" step="0.01" value="${aarEsc(r.benchmark_amount ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Percentage (%)</label>
+              <input name="percentage" type="number" step="0.01" value="${aarEsc(r.percentage ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Overall Materiality</label>
+              <input name="materiality_amount" type="number" step="0.01" value="${aarEsc(r.materiality_amount ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" required /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Performance Materiality</label>
+              <input name="performance_materiality" type="number" step="0.01" value="${aarEsc(r.performance_materiality ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Specific Materiality</label>
+              <input name="specific_materiality" type="number" step="0.01" value="${aarEsc(r.specific_materiality ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Basis Notes</label>
+            <textarea name="basis_notes" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.basis_notes || "")}</textarea></div>
+          <div id="aarMatMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarMatSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarMatSave").addEventListener("click", async () => {
+              const fd = Object.fromEntries(new FormData(body.querySelector("#aarMatForm")).entries());
+              const payload = { engagement_id: Number(eid), benchmark: fd.benchmark, basis_notes: fd.basis_notes };
+              ["benchmark_amount", "percentage", "materiality_amount", "performance_materiality", "specific_materiality"].forEach((k) => {
+                if (fd[k] !== "") payload[k] = Number(fd[k]);
+              });
+              try {
+                const url = r.id ? AAR_ENDPOINTS.auditMaterialityItem(cid, r.id) : AAR_ENDPOINTS.auditMateriality(cid, {});
+                await aarFetch(url, { method: r.id ? "PATCH" : "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarMatMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarMatMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    function openMatStatus(id) {
+      aarOpenModal("Update Materiality Status", `
+        <form class="space-y-4">
+          <select name="status" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <option value="draft">Draft</option><option value="reviewed">Reviewed</option><option value="approved">Approved</option>
+          </select>
+          <div id="aarMatStatusMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarMatStatusSave" type="button">Update</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarMatStatusSave").addEventListener("click", async () => {
+              try {
+                await aarFetch(AAR_ENDPOINTS.auditMaterialityStatus(cid, id), {
+                  method: "POST", body: JSON.stringify({ status: body.querySelector("[name=status]").value })
+                });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarMatStatusMsg").textContent = err?.message || "Update failed.";
+                body.querySelector("#aarMatStatusMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarMatRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarMatAdd")?.addEventListener("click", () => openMatForm(null));
+    await load();
   }
 
+  /* ---- Risk & Materiality ------------------------------------------------ */
   async function renderAarRiskRegisterScreen(me) {
     const host = document.getElementById("screen-aar-risk-register");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Risk & Materiality", "Risk register: risk type, area, rating, response, and resolution status.",
-        `<button class="badge badge-brand" id="aarRiskAdd" type="button">Log Risk</button>`) +
-      aarPlaceholder("Risk Register", "auditRiskRegister(cid, { engagement_id })",
-        "Risk type, area, rating, response, and resolution records will load here.");
-    host.querySelector("#aarRiskAdd")?.addEventListener("click", () =>
-      aarOpenModal("Log Risk", `<form class="space-y-4"><input name="risk_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Risk type" /><div class="text-xs text-slate-500">Risk form wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Risk & Materiality",
+      "Risk register: risk type, area, rating, response, and resolution status.",
+      `<button class="badge badge-slate" id="aarRiskRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarRiskAdd" type="button">Log Risk</button>`
+    ) + `<div id="aarRiskBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading risk register...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarRiskBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditRiskRegister(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Total Risks</div><div class="mt-2 metric-number">${rows.length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">High Rating</div><div class="mt-2 metric-number">${rows.filter((r) => r.rating === "high").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Open</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "open").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Resolved / Closed</div><div class="mt-2 metric-number">${rows.filter((r) => /resolved|closed/.test(r.status || "")).length}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Type", "Area", "Description", "Rating", "Response", "Status", "Actions"],
+          rows.map((r) => [
+            aarEsc(aarPretty(r.risk_type || "inherent")),
+            `<div class="font-semibold">${aarEsc(r.area || "--")}</div>`,
+            aarEsc((r.description || "--").slice(0, 70)),
+            `<span class="wp-badge ${r.rating === "high" ? "is-danger" : r.rating === "medium" ? "is-warning" : "is-good"}">${aarEsc(aarPretty(r.rating || "medium"))}</span>`,
+            aarEsc((r.response || "--").slice(0, 60)),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.status || "open"))}</span>`,
+            `<button class="px-3 py-1 text-xs bg-blue-50 border rounded" data-aar-risk-edit="${aarEsc(r.id)}">Edit</button>
+             <button class="px-3 py-1 text-xs bg-amber-50 border rounded" data-aar-risk-status="${aarEsc(r.id)}">Status</button>`
+          ]),
+          { emptyMessage: "No risks logged for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Audit Risk Register</div><div class="panel-subtitle mt-1">Inherent, control, and detection risks and planned responses.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-risk-edit]").forEach((b) =>
+          b.addEventListener("click", () => openRiskForm(rows.find((x) => String(x.id) === b.getAttribute("data-aar-risk-edit"))))
+        );
+        body.querySelectorAll("[data-aar-risk-status]").forEach((b) =>
+          b.addEventListener("click", () => openRiskStatus(b.getAttribute("data-aar-risk-status")))
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load risk register.")}</div>`;
+      }
+    }
+
+    function openRiskForm(existing) {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = existing || {};
+      aarOpenModal(r.id ? "Edit Risk" : "Log Risk", `
+        <form id="aarRiskForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Risk Type</label>
+              <select name="risk_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["inherent", "control", "detection"].map((t) => `<option value="${t}"${r.risk_type === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Rating</label>
+              <select name="rating" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["low", "medium", "high"].map((t) => `<option value="${t}"${(r.rating || "medium") === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Area</label>
+              <input name="area" value="${aarEsc(r.area || "")}" placeholder="e.g. Revenue" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Description</label>
+            <textarea name="description" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" required>${aarEsc(r.description || "")}</textarea></div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Audit Response</label>
+            <textarea name="response" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.response || "")}</textarea></div>
+          <div id="aarRiskMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarRiskSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarRiskSave").addEventListener("click", async () => {
+              const payload = Object.fromEntries(new FormData(body.querySelector("#aarRiskForm")).entries());
+              payload.engagement_id = Number(eid);
+              try {
+                const url = r.id ? AAR_ENDPOINTS.auditRisk(cid, r.id) : AAR_ENDPOINTS.auditRiskRegister(cid, {});
+                await aarFetch(url, { method: r.id ? "PATCH" : "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarRiskMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarRiskMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    function openRiskStatus(id) {
+      aarOpenModal("Update Risk Status", `
+        <form class="space-y-4">
+          <select name="status" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <option value="open">Open</option><option value="in_progress">In Progress</option>
+            <option value="resolved">Resolved</option><option value="closed">Closed</option>
+          </select>
+          <div id="aarRiskStatusMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarRiskStatusSave" type="button">Update</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarRiskStatusSave").addEventListener("click", async () => {
+              try {
+                await aarFetch(AAR_ENDPOINTS.auditRiskStatus(cid, id), {
+                  method: "POST", body: JSON.stringify({ status: body.querySelector("[name=status]").value })
+                });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarRiskStatusMsg").textContent = err?.message || "Update failed.";
+                body.querySelector("#aarRiskStatusMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarRiskRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarRiskAdd")?.addEventListener("click", () => openRiskForm(null));
+    await load();
   }
 
+  /* ---- AAR Working Papers ------------------------------------------------ */
   async function renderAarWorkingPapersScreen(me) {
     const host = document.getElementById("screen-aar-working-papers");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Working Papers", "Schedules, reconciliations, and memos linked to audit procedures.",
-        `<button class="badge badge-slate" id="aarWpOpenExisting" type="button">Open Full Workspace</button>`) +
-      aarPlaceholder("AAR Working Papers", "auditProcedures(cid, { engagement_id }) (linked working_paper_id)",
-        "AAR-scoped working papers link to audit procedures; the full working-papers workspace remains on the existing Working Papers screen.");
-    host.querySelector("#aarWpOpenExisting")?.addEventListener("click", () => {
-      if (typeof switchPractitionerScreen === "function" && typeof PR_NAV !== "undefined") {
-        switchPractitionerScreen(PR_NAV.workingPapers, me);
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Working Papers",
+      "Schedules, reconciliations, and memos linked to audit procedures.",
+      `<button class="badge badge-slate" id="aarWpRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarWpOpenExisting" type="button">Open Full Workspace</button>`
+    ) + `<div id="aarWpBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading linked working papers...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarWpBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditProcedures(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const linked = rows.filter((r) => r.linked_working_paper_id);
+        const table = aarBuildTable(
+          ["Procedure", "Assertion", "Working Paper ID", "Result Summary", "Status"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc((r.description || "Procedure #" + r.id).slice(0, 70))}</div>`,
+            aarEsc(aarPretty(r.assertion || "--")),
+            r.linked_working_paper_id ? `<span class="wp-badge">WP #${aarEsc(r.linked_working_paper_id)}</span>` : "--",
+            aarEsc((r.result_summary || "--").slice(0, 60)),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.status || "planned"))}</span>`
+          ]),
+          { emptyMessage: "No audit procedures or linked working papers found for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Linked Working Papers (${linked.length} / ${rows.length} procedures)</div><div class="panel-subtitle mt-1">Procedures and their linked working paper references.</div>${table}`;
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load working paper links.")}</div>`;
       }
+    }
+
+    host.querySelector("#aarWpRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarWpOpenExisting")?.addEventListener("click", () => {
+      window.location.hash = "screen=working-papers";
     });
+    await load();
   }
 
+  /* ---- Audit Evidence ---------------------------------------------------- */
   async function renderAarEvidenceScreen(me) {
     const host = document.getElementById("screen-aar-evidence");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Audit Evidence", "Evidence inventory collected against each audit procedure.",
-        `<button class="badge badge-brand" id="aarEvidenceAdd" type="button">Upload Evidence</button>`) +
-      aarPlaceholder("Evidence Register", "auditEvidence(cid, { engagement_id, procedure_id })",
-        "Evidence type, file reference, and procedure linkage records will load here.");
-    host.querySelector("#aarEvidenceAdd")?.addEventListener("click", () =>
-      aarOpenModal("Upload Evidence", `<form class="space-y-4"><input name="file_name" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="File name" /><div class="text-xs text-slate-500">Evidence upload wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Audit Evidence",
+      "Evidence inventory collected against each audit procedure.",
+      `<button class="badge badge-slate" id="aarEvidenceRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarEvidenceAdd" type="button">Log Evidence</button>`
+    ) + `<div id="aarEvidenceBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading audit evidence...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarEvidenceBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditEvidence(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Total Items</div><div class="mt-2 metric-number">${rows.length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Sufficient</div><div class="mt-2 metric-number">${rows.filter((r) => r.sufficiency === "sufficient").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Partial / Insufficient</div><div class="mt-2 metric-number">${rows.filter((r) => /partial|insufficient/.test(r.sufficiency || "")).length}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["File / Reference", "Type", "Procedure", "Sufficiency", "Appropriateness", "Actions"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc(r.file_name || "Evidence #" + r.id)}</div><div class="text-xs text-slate-500">${aarEsc(r.file_ref || "")}</div>`,
+            aarEsc(aarPretty(r.evidence_type || "document")),
+            aarEsc(r.procedure_id ? `#${r.procedure_id}` : "--"),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.sufficiency || "sufficient"))}</span>`,
+            aarEsc(aarPretty(r.appropriateness || "relevant")),
+            `<button class="px-3 py-1 text-xs bg-blue-50 border rounded" data-aar-ev-edit="${aarEsc(r.id)}">Edit</button>
+             <button class="px-3 py-1 text-xs bg-rose-50 border rounded" data-aar-ev-del="${aarEsc(r.id)}">Remove</button>`
+          ]),
+          { emptyMessage: "No audit evidence recorded for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Evidence Register</div><div class="panel-subtitle mt-1">Evidence items linked to procedures with sufficiency evaluation.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-ev-edit]").forEach((b) =>
+          b.addEventListener("click", () => openEvidenceForm(rows.find((x) => String(x.id) === b.getAttribute("data-aar-ev-edit"))))
+        );
+        body.querySelectorAll("[data-aar-ev-del]").forEach((b) =>
+          b.addEventListener("click", async () => {
+            try {
+              await aarFetch(AAR_ENDPOINTS.auditEvidenceItem(cid, b.getAttribute("data-aar-ev-del")), { method: "DELETE" });
+              load();
+            } catch (err) { alert(err?.message || "Delete failed."); }
+          })
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load audit evidence.")}</div>`;
+      }
+    }
+
+    function openEvidenceForm(existing) {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = existing || {};
+      aarOpenModal(r.id ? "Edit Evidence" : "Log Audit Evidence", `
+        <form id="aarEvForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">File Name</label>
+              <input name="file_name" value="${aarEsc(r.file_name || "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" required /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">File Reference / URI</label>
+              <input name="file_ref" value="${aarEsc(r.file_ref || "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Evidence Type</label>
+              <select name="evidence_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["document", "confirmation", "observation", "recalculation", "analytical"].map((t) => `<option value="${t}"${r.evidence_type === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Procedure ID (optional)</label>
+              <input name="procedure_id" type="number" value="${aarEsc(r.procedure_id ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Sufficiency</label>
+              <select name="sufficiency" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["sufficient", "partial", "insufficient"].map((t) => `<option value="${t}"${r.sufficiency === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Appropriateness</label>
+              <input name="appropriateness" value="${aarEsc(r.appropriateness || "relevant")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Notes</label>
+            <textarea name="notes" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.notes || "")}</textarea></div>
+          <div id="aarEvMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarEvSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarEvSave").addEventListener("click", async () => {
+              const fd = Object.fromEntries(new FormData(body.querySelector("#aarEvForm")).entries());
+              const payload = {
+                engagement_id: Number(eid),
+                file_name: fd.file_name,
+                file_ref: fd.file_ref,
+                evidence_type: fd.evidence_type,
+                sufficiency: fd.sufficiency,
+                appropriateness: fd.appropriateness,
+                notes: fd.notes
+              };
+              if (fd.procedure_id) payload.procedure_id = Number(fd.procedure_id);
+              try {
+                const url = r.id ? AAR_ENDPOINTS.auditEvidenceItem(cid, r.id) : AAR_ENDPOINTS.auditEvidence(cid, {});
+                await aarFetch(url, { method: r.id ? "PATCH" : "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarEvMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarEvMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarEvidenceRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarEvidenceAdd")?.addEventListener("click", () => openEvidenceForm(null));
+    await load();
   }
 
+  /* ---- Procedures & Testing ---------------------------------------------- */
   async function renderAarProceduresScreen(me) {
     const host = document.getElementById("screen-aar-procedures");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Procedures & Testing", "Audit procedures, assertions, sampling, and completion status.",
-        `<button class="badge badge-brand" id="aarProcAdd" type="button">New Procedure</button>`) +
-      aarPlaceholder("Procedures Register", "auditProcedures(cid, { engagement_id, assertion, procedure_type, status })",
-        "Procedure type, assertion, sample size/method, and status records will load here.");
-    host.querySelector("#aarProcAdd")?.addEventListener("click", () =>
-      aarOpenModal("New Procedure", `<form class="space-y-4"><input name="description" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Procedure description" /><div class="text-xs text-slate-500">Procedure form wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Procedures & Testing",
+      "Audit procedures, assertions, sampling, and completion status.",
+      `<button class="badge badge-slate" id="aarProcRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarProcAdd" type="button">New Procedure</button>`
+    ) + `<div id="aarProcBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading procedures...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarProcBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditProcedures(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Total</div><div class="mt-2 metric-number">${rows.length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Planned</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "planned").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">In Progress</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "in_progress").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Completed</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "completed").length}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Description", "Type", "Assertion", "Sample", "Status", "Actions"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc((r.description || "Procedure #" + r.id).slice(0, 75))}</div>`,
+            aarEsc(aarPretty(r.procedure_type || "substantive")),
+            aarEsc(aarPretty(r.assertion || "--")),
+            aarEsc(r.sample_size != null ? `${r.sample_size} (${r.sample_method || "--"})` : (r.sample_method || "--")),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.status || "planned"))}</span>`,
+            `<button class="px-3 py-1 text-xs bg-blue-50 border rounded" data-aar-proc-edit="${aarEsc(r.id)}">Edit</button>
+             <button class="px-3 py-1 text-xs bg-amber-50 border rounded" data-aar-proc-status="${aarEsc(r.id)}">Status</button>`
+          ]),
+          { emptyMessage: "No audit procedures defined for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Procedures Register</div><div class="panel-subtitle mt-1">Assertions, sampling plans, results, and completion status.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-proc-edit]").forEach((b) =>
+          b.addEventListener("click", () => openProcForm(rows.find((x) => String(x.id) === b.getAttribute("data-aar-proc-edit"))))
+        );
+        body.querySelectorAll("[data-aar-proc-status]").forEach((b) =>
+          b.addEventListener("click", () => openProcStatus(b.getAttribute("data-aar-proc-status")))
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load procedures.")}</div>`;
+      }
+    }
+
+    function openProcForm(existing) {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = existing || {};
+      aarOpenModal(r.id ? "Edit Procedure" : "New Audit Procedure", `
+        <form id="aarProcForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Procedure Type</label>
+              <select name="procedure_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["substantive", "test_of_controls", "analytical", "dual_purpose"].map((t) => `<option value="${t}"${r.procedure_type === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Assertion</label>
+              <select name="assertion" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["existence", "completeness", "valuation", "rights", "presentation"].map((t) => `<option value="${t}"${r.assertion === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Sample Size</label>
+              <input name="sample_size" type="number" value="${aarEsc(r.sample_size ?? "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Sample Method</label>
+              <input name="sample_method" value="${aarEsc(r.sample_method || "")}" placeholder="e.g. random, monetary_unit" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Description</label>
+            <textarea name="description" rows="3" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" required>${aarEsc(r.description || "")}</textarea></div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Result Summary</label>
+            <textarea name="result_summary" rows="2" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.result_summary || "")}</textarea></div>
+          <div id="aarProcMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarProcSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarProcSave").addEventListener("click", async () => {
+              const fd = Object.fromEntries(new FormData(body.querySelector("#aarProcForm")).entries());
+              const payload = {
+                engagement_id: Number(eid),
+                procedure_type: fd.procedure_type,
+                assertion: fd.assertion,
+                sample_method: fd.sample_method,
+                description: fd.description,
+                result_summary: fd.result_summary
+              };
+              if (fd.sample_size !== "") payload.sample_size = Number(fd.sample_size);
+              try {
+                const url = r.id ? AAR_ENDPOINTS.auditProcedure(cid, r.id) : AAR_ENDPOINTS.auditProcedures(cid, {});
+                await aarFetch(url, { method: r.id ? "PATCH" : "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarProcMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarProcMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    function openProcStatus(id) {
+      aarOpenModal("Update Procedure Status", `
+        <form class="space-y-4">
+          <select name="status" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <option value="planned">Planned</option><option value="in_progress">In Progress</option>
+            <option value="completed">Completed</option><option value="waived">Waived</option>
+          </select>
+          <div id="aarProcStatusMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarProcStatusSave" type="button">Update</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarProcStatusSave").addEventListener("click", async () => {
+              try {
+                await aarFetch(AAR_ENDPOINTS.auditProcedureStatus(cid, id), {
+                  method: "POST", body: JSON.stringify({ status: body.querySelector("[name=status]").value })
+                });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarProcStatusMsg").textContent = err?.message || "Update failed.";
+                body.querySelector("#aarProcStatusMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarProcRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarProcAdd")?.addEventListener("click", () => openProcForm(null));
+    await load();
   }
 
+  /* ---- Conclusions & Opinion --------------------------------------------- */
   async function renderAarConclusionsScreen(me) {
     const host = document.getElementById("screen-aar-conclusions");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Conclusions & Opinion", "Going concern, subsequent events, evidence sufficiency, and opinion type.",
-        `<button class="badge badge-brand" id="aarConclAdd" type="button">Record Conclusion</button>`) +
-      aarPlaceholder("Audit Conclusion", "auditConclusions(cid, { engagement_id })",
-        "Going concern, subsequent events, uncorrected misstatements, and opinion type records will load here.");
-    host.querySelector("#aarConclAdd")?.addEventListener("click", () =>
-      aarOpenModal("Record Conclusion", `<form class="space-y-4"><select name="opinion_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"><option value="unqualified">Unqualified</option><option value="qualified">Qualified</option><option value="adverse">Adverse</option><option value="disclaimer">Disclaimer</option></select><div class="text-xs text-slate-500">Conclusion form wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Conclusions & Opinion",
+      "Going concern, subsequent events, evidence sufficiency, and opinion type.",
+      `<button class="badge badge-slate" id="aarConclRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarConclAdd" type="button">Record Conclusion</button>`
+    ) + `<div id="aarConclBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading audit conclusions...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+    let currentConclusion = null;
+
+    async function load() {
+      const body = document.getElementById("aarConclBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditConclusions(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        currentConclusion = rows[0] || null;
+        const c = currentConclusion || {};
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Opinion Type</div><div class="mt-2 font-semibold text-lg">${aarEsc(aarPretty(c.opinion_type || "--"))}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Going Concern</div><div class="mt-2 font-semibold text-lg">${aarEsc(aarPretty(c.going_concern || "--"))}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Subsequent Events</div><div class="mt-2 font-semibold text-lg">${aarEsc(aarPretty(c.subsequent_events || "--"))}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Evidence Sufficiency</div><div class="mt-2 font-semibold text-lg">${aarEsc(aarPretty(c.evidence_sufficiency || "--"))}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Opinion", "Going Concern", "Subsequent Events", "Uncorrected Misstatements", "Basis"],
+          rows.map((r) => [
+            `<span class="wp-badge">${aarEsc(aarPretty(r.opinion_type || "unmodified"))}</span>`,
+            aarEsc(aarPretty(r.going_concern || "appropriate")),
+            aarEsc(aarPretty(r.subsequent_events || "none")),
+            aarEsc(r.uncorrected_misstatements ?? 0),
+            aarEsc((r.opinion_basis || r.misstatement_summary || "--").slice(0, 80))
+          ]),
+          { emptyMessage: "No audit conclusion recorded yet (partner authorisation required to record)." }
+        );
+        body.innerHTML = `<div class="panel-title">Audit Conclusion</div><div class="panel-subtitle mt-1">Partner-authorised completion assessment and opinion basis.</div>${kpis}${table}`;
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load audit conclusions.")}</div>`;
+      }
+    }
+
+    function openConclForm() {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = currentConclusion || {};
+      aarOpenModal(r.id ? "Update Audit Conclusion" : "Record Audit Conclusion", `
+        <form id="aarConclForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Opinion Type</label>
+              <select name="opinion_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["unmodified", "qualified", "adverse", "disclaimer"].map((t) => `<option value="${t}"${r.opinion_type === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Going Concern</label>
+              <select name="going_concern" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["appropriate", "material_uncertainty", "inappropriate"].map((t) => `<option value="${t}"${r.going_concern === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Subsequent Events</label>
+              <select name="subsequent_events" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["none", "adjusting", "non_adjusting"].map((t) => `<option value="${t}"${r.subsequent_events === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Evidence Sufficiency</label>
+              <select name="evidence_sufficiency" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${["sufficient", "partial", "insufficient"].map((t) => `<option value="${t}"${r.evidence_sufficiency === t ? " selected" : ""}>${aarEsc(aarPretty(t))}</option>`).join("")}
+              </select></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Uncorrected Misstatements Amount</label>
+            <input name="uncorrected_misstatements" type="number" step="0.01" value="${aarEsc(r.uncorrected_misstatements ?? 0)}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" /></div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Opinion Basis / Misstatement Summary</label>
+            <textarea name="opinion_basis" rows="3" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(r.opinion_basis || "")}</textarea></div>
+          <div id="aarConclMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarConclSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarConclSave").addEventListener("click", async () => {
+              const fd = Object.fromEntries(new FormData(body.querySelector("#aarConclForm")).entries());
+              const payload = { ...fd, engagement_id: Number(eid), uncorrected_misstatements: Number(fd.uncorrected_misstatements || 0) };
+              try {
+                await aarFetch(AAR_ENDPOINTS.auditConclusions(cid, {}), { method: "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarConclMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarConclMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarConclRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarConclAdd")?.addEventListener("click", openConclForm);
+    await load();
   }
 
+  /* ---- Management Letters ------------------------------------------------ */
   async function renderAarManagementLettersScreen(me) {
     const host = document.getElementById("screen-aar-management-letters");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Management Letters", "Management and representation letters, recipients, and status.",
-        `<button class="badge badge-brand" id="aarMlAdd" type="button">New Letter</button>`) +
-      aarPlaceholder("Management Letters", "managementLetters(cid, { engagement_id, letter_type, status })",
-        "Letter type, recipient, content, and status records will load here.");
-    host.querySelector("#aarMlAdd")?.addEventListener("click", () =>
-      aarOpenModal("New Letter", `<form class="space-y-4"><input name="recipient" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" placeholder="Recipient" /><div class="text-xs text-slate-500">Letter form wiring is queued; the endpoint is ready.</div></form>`,
-        { footHtml: `<button class="badge badge-brand" type="button">Save</button>` }));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Management Letters",
+      "Management and representation letters, recipients, and status.",
+      `<button class="badge badge-slate" id="aarMlRefresh" type="button">Refresh</button>
+       <button class="badge badge-brand" id="aarMlAdd" type="button">New Letter</button>`
+    ) + `<div id="aarMlBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading management letters...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarMlBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.managementLetters(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Total</div><div class="mt-2 metric-number">${rows.length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Draft</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "draft").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Reviewed</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "reviewed").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Issued</div><div class="mt-2 metric-number">${rows.filter((r) => r.status === "issued").length}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Type", "Recipient", "Summary", "Status", "Updated", "Actions"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc(aarPretty(r.letter_type || "management"))}</div>`,
+            aarEsc(r.recipient || "--"),
+            aarEsc(((r.content_json && r.content_json.summary) || "--").slice(0, 70)),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.status || "draft"))}</span>`,
+            aarEsc(r.updated_at || "--"),
+            `<button class="px-3 py-1 text-xs bg-blue-50 border rounded" data-aar-ml-edit="${aarEsc(r.id)}">Edit</button>
+             <button class="px-3 py-1 text-xs bg-amber-50 border rounded" data-aar-ml-status="${aarEsc(r.id)}">Status</button>`
+          ]),
+          { emptyMessage: "No management or representation letters recorded for this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">Letters Register</div><div class="panel-subtitle mt-1">Draft, review, and issue management & representation letters.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-ml-edit]").forEach((b) =>
+          b.addEventListener("click", () => openLetterForm(rows.find((x) => String(x.id) === b.getAttribute("data-aar-ml-edit"))))
+        );
+        body.querySelectorAll("[data-aar-ml-status]").forEach((b) =>
+          b.addEventListener("click", () => openLetterStatus(b.getAttribute("data-aar-ml-status")))
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load management letters.")}</div>`;
+      }
+    }
+
+    function openLetterForm(existing) {
+      if (!eid) { alert("Please select an audit engagement first."); return; }
+      const r = existing || {};
+      const summary = (r.content_json && r.content_json.summary) || "";
+      aarOpenModal(r.id ? "Edit Letter" : "New Letter", `
+        <form id="aarMlForm" class="space-y-4">
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Letter Type</label>
+              <select name="letter_type" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="management"${r.letter_type === "management" ? " selected" : ""}>Management Letter</option>
+                <option value="representation"${r.letter_type === "representation" ? " selected" : ""}>Representation Letter</option>
+              </select></div>
+            <div><label class="block text-sm font-medium text-slate-700 mb-1">Recipient</label>
+              <input name="recipient" value="${aarEsc(r.recipient || "")}" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm" required /></div>
+          </div>
+          <div><label class="block text-sm font-medium text-slate-700 mb-1">Key Points / Summary</label>
+            <textarea name="summary" rows="4" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">${aarEsc(summary)}</textarea></div>
+          <div id="aarMlMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarMlSave" type="button">Save</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarMlSave").addEventListener("click", async () => {
+              const fd = Object.fromEntries(new FormData(body.querySelector("#aarMlForm")).entries());
+              const payload = {
+                engagement_id: Number(eid),
+                letter_type: fd.letter_type,
+                recipient: fd.recipient,
+                content_json: { ...(r.content_json || {}), summary: fd.summary }
+              };
+              try {
+                const url = r.id ? AAR_ENDPOINTS.managementLetter(cid, r.id) : AAR_ENDPOINTS.managementLetters(cid, {});
+                await aarFetch(url, { method: r.id ? "PATCH" : "POST", body: JSON.stringify(payload) });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarMlMsg").textContent = err?.message || "Save failed.";
+                body.querySelector("#aarMlMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    function openLetterStatus(id) {
+      aarOpenModal("Update Letter Status", `
+        <form class="space-y-4">
+          <select name="status" class="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <option value="draft">Draft</option><option value="reviewed">Reviewed</option><option value="issued">Issued</option>
+          </select>
+          <div id="aarMlStatusMsg" class="text-sm text-slate-500"></div>
+        </form>`,
+        {
+          footHtml: `<button class="badge badge-brand" id="aarMlStatusSave" type="button">Update</button>`,
+          onMount: (body, close) => {
+            body.querySelector("#aarMlStatusSave").addEventListener("click", async () => {
+              try {
+                await aarFetch(AAR_ENDPOINTS.managementLetterStatus(cid, id), {
+                  method: "POST", body: JSON.stringify({ status: body.querySelector("[name=status]").value })
+                });
+                close(); load();
+              } catch (err) {
+                body.querySelector("#aarMlStatusMsg").textContent = err?.message || "Update failed.";
+                body.querySelector("#aarMlStatusMsg").className = "text-sm text-red-600";
+              }
+            });
+          }
+        });
+    }
+
+    host.querySelector("#aarMlRefresh")?.addEventListener("click", load);
+    host.querySelector("#aarMlAdd")?.addEventListener("click", () => openLetterForm(null));
+    await load();
   }
 
+  /* ---- Review & Approval ------------------------------------------------- */
   async function renderAarReviewApprovalScreen(me) {
     const host = document.getElementById("screen-aar-review-approval");
     if (!host) return;
-    host.innerHTML =
-      aarHero("Review & Approval", "Independent review and partner / EQCR approval queue.",
-        `<button class="badge badge-slate" id="aarReviewRefresh" type="button">Refresh</button>`) +
-      aarPlaceholder("AAR Review Queue", "auditReviewQueue(cid, { engagement_id, queue_type, status })",
-        "Independent review and partner / EQCR approval items will load here; decisions route to auditReviewDecision.");
-    host.querySelector("#aarReviewRefresh")?.addEventListener("click", () => renderAarReviewApprovalScreen(me));
+    const cid = aarCid(me);
+
+    host.innerHTML = aarHero(
+      "Review & Approval",
+      "Independent review and partner / EQCR approval queue.",
+      `<button class="badge badge-slate" id="aarReviewRefresh" type="button">Refresh</button>`
+    ) + `<div id="aarReviewBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading review queue...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
+
+    async function load() {
+      const body = document.getElementById("aarReviewBody");
+      if (!eid) { body.innerHTML = aarRequireEngagementMessage(); return; }
+      try {
+        const json = await aarFetch(AAR_ENDPOINTS.auditReviewQueue(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aarExtractRows(json);
+        const kpis = `
+          <div class="grid grid-cols-1 md:grid-cols-4 gap-4 mb-4">
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Queue Total</div><div class="mt-2 metric-number">${rows.length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Procedures</div><div class="mt-2 metric-number">${rows.filter((r) => r.entity_type === "audit_procedure").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Findings</div><div class="mt-2 metric-number">${rows.filter((r) => r.entity_type === "audit_finding").length}</div></div>
+            <div class="card p-4"><div class="text-xs uppercase tracking-[0.08em] text-slate-500">Reports</div><div class="mt-2 metric-number">${rows.filter((r) => r.entity_type === "audit_report").length}</div></div>
+          </div>`;
+        const table = aarBuildTable(
+          ["Entity", "ID", "Label", "Status", "Actions"],
+          rows.map((r) => [
+            `<div class="font-semibold">${aarEsc(aarPretty(r.entity_type))}</div>`,
+            aarEsc(`#${r.id}`),
+            aarEsc(aarPretty(r.label || "--")),
+            `<span class="wp-badge">${aarEsc(aarPretty(r.status || "--"))}</span>`,
+            `<button class="px-2.5 py-1 text-xs bg-blue-50 border rounded" data-aar-rev-act="review" data-aar-rev-ent="${aarEsc(r.entity_type)}" data-aar-rev-id="${aarEsc(r.id)}">Review</button>
+             <button class="px-2.5 py-1 text-xs bg-emerald-50 border rounded" data-aar-rev-act="approve" data-aar-rev-ent="${aarEsc(r.entity_type)}" data-aar-rev-id="${aarEsc(r.id)}">Approve</button>
+             <button class="px-2.5 py-1 text-xs bg-amber-50 border rounded" data-aar-rev-act="return" data-aar-rev-ent="${aarEsc(r.entity_type)}" data-aar-rev-id="${aarEsc(r.id)}">Return</button>`
+          ]),
+          { emptyMessage: "No items awaiting review in this engagement." }
+        );
+        body.innerHTML = `<div class="panel-title">AAR Review Queue</div><div class="panel-subtitle mt-1">Procedures, findings, audit reports, and adjustments awaiting review or approval.</div>${kpis}${table}`;
+        body.querySelectorAll("[data-aar-rev-act]").forEach((b) =>
+          b.addEventListener("click", async () => {
+            const action = b.getAttribute("data-aar-rev-act");
+            const entity = b.getAttribute("data-aar-rev-ent");
+            const sid = b.getAttribute("data-aar-rev-id");
+            try {
+              const url = typeof AAR_ENDPOINTS.auditReviewAction === "function"
+                ? AAR_ENDPOINTS.auditReviewAction(cid, entity, sid)
+                : AAR_ENDPOINTS.auditReviewDecision(cid, sid);
+              await aarFetch(url, { method: "POST", body: JSON.stringify({ action }) });
+              await load();
+            } catch (err) {
+              alert(err?.message || `Action '${action}' failed.`);
+            }
+          })
+        );
+      } catch (err) {
+        body.innerHTML = `<div class="py-6 text-center text-sm text-red-600">${aarEsc(err?.message || "Failed to load review queue.")}</div>`;
+      }
+    }
+
+    host.querySelector("#aarReviewRefresh")?.addEventListener("click", load);
+    await load();
   }
 
   /* =========================================================================
