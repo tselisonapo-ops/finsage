@@ -26,7 +26,8 @@ Tiers
               audit-trail VIEW, receipt scan.
   enterprise  + PAYE filing, IAS 19 employee benefits, remaining disclosure
               notes (revenue, payroll pack, IAS 41), full export pack,
-              audit-trail EXPORT, OPS, consolidation, corporate structure.
+              audit-trail EXPORT, OPS, consolidation, corporate structure,
+              Audit, Assurance & Reporting (AAR).
 
 Evaluation order in the gate (max-wins across all matches):
   1. EXEMPT_PATHS   → allow unconditionally (downgrade rule; see below)
@@ -112,6 +113,7 @@ FREE_BLUEPRINTS = {
     "ai_copilot",         # ai_copilot_bp — Gemini Financial Copilot (tier 0 so all plans can try; move to BUSINESS/PREMIUM if desired)
     "entitlements",       # entitlements_endpoint.py — reads its own state
     "practice",           # practice_endpoint.py — reads its own state (Phase 5)
+    "aar_health_bp",      # AAR health & schema ensure diagnostic endpoint
     # governance infrastructure — NEVER tier-gated (downgrade rule)
     "bp_approvals",       # bp_approvals / approval inbox / decide / audit view
     # internal control room — role-governed (can_view_control_room)
@@ -163,6 +165,21 @@ ENTERPRISE_BLUEPRINTS = {
     "payroll_disclosure",       # payroll_disclosure_bp
     "payroll_employee_benefits",  # payroll_employee_benefits_bp
     "payroll_tax_filing",       # payroll_tax_filing_bp
+    # Audit, Assurance & Reporting (AAR)
+    "aar_engagement_ext_bp",
+    "aar_planning_bp",
+    "aar_materiality_bp",
+    "aar_risk_bp",
+    "aar_procedures_bp",
+    "aar_evidence_bp",
+    "aar_findings_bp",
+    "aar_adjustments_bp",
+    "aar_conclusion_bp",
+    "aar_audit_report_bp",
+    "aar_management_letter_bp",
+    "aar_review_bp",
+    "aar_archive_bp",
+    "aar_financial_report_bp",
 }
 
 # Phase 5: practitioner workspace ships under practice_* plans. These
@@ -215,6 +232,11 @@ PATH_RULES = [
      3, "consolidation"),
     (_rx(r"/ops[/_-]"),
      3, "ops"),
+    (_rx(r"/audit[-_]?(engagements|plans|materiality|risk[-_]?register|"
+         r"procedures|evidence|findings|adjustments|conclusions|reports|"
+         r"review|archive)|/management[-_]?letters|"
+         r"/financial[-_]?(reports|analysis)|/ratio[-_]?analysis"),
+     3, "aar_audit_assurance"),
 
     # --- PREMIUM ----------------------------------------------------
     # PPE subsequent measurement & related reports. The optional

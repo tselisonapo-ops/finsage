@@ -117,6 +117,21 @@
     "group-reporting": 3,
     "company-structure": 3,
     "ias41": 3,
+    "aar-financial-reports": 3,
+    "aar-financial-analysis": 3,
+    "aar-audit-engagements": 3,
+    "aar-planning": 3,
+    "aar-materiality": 3,
+    "aar-risk-register": 3,
+    "aar-working-papers": 3,
+    "aar-evidence": 3,
+    "aar-procedures": 3,
+    "aar-findings": 3,
+    "aar-conclusions": 3,
+    "aar-audit-reports": 3,
+    "aar-management-letters": 3,
+    "aar-review-approval": 3,
+    "aar-archive": 3,
   };
 
   // Human labels for the feature keys the backend sends in
@@ -159,6 +174,12 @@
     corporate_structure: "Corporate structure",
     management_packs: "Management packs",
     data_migration: "Data migration",
+    aar_audit_assurance: "Audit, Assurance & Reporting (AAR)",
+    aar_financial_reporting: "AAR financial statements & reports",
+    aar_financial_analysis: "AAR analytical review & ratios",
+    aar_audit_reports: "Audit reports & partner authorisation",
+    aar_management_letters: "Management & representation letters",
+    aar_report_archive: "Issued audit report archive",
   };
 
   const PLAN_LABELS = {
@@ -299,12 +320,18 @@
     if (window.CURRENT_COMPANY && window.CURRENT_COMPANY.id) {
       return Number(window.CURRENT_COMPANY.id) || null;
     }
+    if (window.__PR_ACTIVE_COMPANY_ID__) {
+      return Number(window.__PR_ACTIVE_COMPANY_ID__) || null;
+    }
+    if (window.__PR_CONTEXT__ && window.__PR_CONTEXT__.companyId) {
+      return Number(window.__PR_CONTEXT__.companyId) || null;
+    }
     // URL shape used by every company-scoped call
     const m = (window.location && window.location.href || "")
       .match(/\/api\/companies\/(\d+)/);
     if (m) return Number(m[1]) || null;
     try {
-      const v = Number(localStorage.getItem("CURRENT_COMPANY_ID"));
+      const v = Number(localStorage.getItem("CURRENT_COMPANY_ID") || localStorage.getItem("company_id"));
       if (v) return v;
     } catch (e) {}
     return null;
@@ -1093,38 +1120,42 @@
 
   function applyNavGating() {
     try {
-      const host = document.getElementById("mainNav");
-      if (!host) return;
       const ent = state.ent;
       const shadow = ent && (ent.mode || "") !== "enforce";
       const tier = effectiveTier(ent);
 
-      [].forEach.call(host.querySelectorAll("a[data-nav]"), function (a) {
-        const screen = a.getAttribute("data-nav");
-        const min = SCREEN_TIERS[String(screen)];
-        const li = a.closest("li") || a;
-        // reset our marks first (re-applies must be idempotent)
-        a.classList.remove("fsb-navlocked");
-        const badge = a.querySelector(".fsb-navbadge");
-        if (badge) badge.remove();
-        a.removeAttribute("data-fsb-locked");
+      function gateLinks(host, selector, attr, containerSelector) {
+        if (!host) return;
+        [].forEach.call(host.querySelectorAll(selector), function (a) {
+          const screen = a.getAttribute(attr);
+          const min = SCREEN_TIERS[String(screen)];
+          const li = (containerSelector && a.closest(containerSelector)) || a;
+          // reset our marks first (re-applies must be idempotent)
+          a.classList.remove("fsb-navlocked");
+          const badge = a.querySelector(".fsb-navbadge");
+          if (badge) badge.remove();
+          a.removeAttribute("data-fsb-locked");
 
-        if (!min || !ent) return;
-        if (tier >= min) return;
+          if (!min || !ent) return;
+          if (tier >= min) return;
 
-        if (shadow || state.cfg.hideLockedNav === false) {
-          // shadow / explicit keep-visible: badge, still clickable
-          const b = document.createElement("span");
-          b.className = "fsb-navbadge";
-          b.textContent = (shadow ? "preview" : "plan");
-          b.title = "Included from " + planLabel(tierName(min)) +
-            " — enforcement is " + (shadow ? "in preview" : "on");
-          a.appendChild(b);
-        } else {
-          li.classList.add("fsb-hidden");
-          a.setAttribute("data-fsb-locked", String(min));
-        }
-      });
+          if (shadow || state.cfg.hideLockedNav === false) {
+            // shadow / explicit keep-visible: badge, still clickable
+            const b = document.createElement("span");
+            b.className = "fsb-navbadge";
+            b.textContent = (shadow ? "preview" : "plan");
+            b.title = "Included from " + planLabel(tierName(min)) +
+              " — enforcement is " + (shadow ? "in preview" : "on");
+            a.appendChild(b);
+          } else {
+            li.classList.add("fsb-hidden");
+            a.setAttribute("data-fsb-locked", String(min));
+          }
+        });
+      }
+
+      gateLinks(document.getElementById("mainNav"), "a[data-nav]", "data-nav", "li");
+      gateLinks(document.getElementById("prSidebarNav"), "[data-pr-nav]", "data-pr-nav", ".pr-nav-item");
     } catch (e) { warn("nav gating failed (fail-open):", e); }
   }
 
@@ -1134,7 +1165,7 @@
 
   function observeNav() {
     if (state.navObserved) return;
-    const host = document.getElementById("mainNav");
+    const host = document.getElementById("mainNav") || document.getElementById("prSidebarNav");
     if (!host || typeof MutationObserver !== "function") return;
     state.navObserved = true;
     // NAV_MENU re-renders wipe our marks — re-apply when it happens.

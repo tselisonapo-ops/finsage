@@ -145,7 +145,8 @@ PRACTICE_PLANS = [
         "description": (
             "Practices: unlimited client companies. Enterprise-tier ledger "
             "for your own books and Enterprise-level delegated work (PAYE "
-            "filings, IAS 19, consolidation, OPS) in client workspaces."
+            "filings, IAS 19, consolidation, OPS, Audit, Assurance & "
+            "Reporting) in client workspaces."
         ),
         "monthly_amount": 2499,
         "annual_amount": 24990,

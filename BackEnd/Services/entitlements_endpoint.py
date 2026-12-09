@@ -104,7 +104,9 @@ UPSELL_BY_TIER = {
         "payroll_core", "receipt_scan"],
     3: ["payroll_tax_filing_paye", "employee_benefits_accounting",
         "payroll_disclosure_pack", "export_full_pack", "audit_trail_export",
-        "ops", "consolidation", "corporate_structure"],
+        "ops", "consolidation", "corporate_structure",
+        "aar_audit_assurance", "aar_financial_reporting",
+        "aar_audit_reports", "aar_report_archive"],
 }
 
 

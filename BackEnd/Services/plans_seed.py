@@ -131,6 +131,13 @@ FEATURES_ENTERPRISE = {
     "agriculture_ias41": True,
     "project_revenue_sync": True,
     "api_access": True,
+    # Audit, Assurance & Reporting (AAR)
+    "aar_audit_assurance": True,
+    "aar_financial_reporting": True,
+    "aar_financial_analysis": True,
+    "aar_audit_reports": True,
+    "aar_management_letters": True,
+    "aar_report_archive": True,
 }
 
 # ---------------------------------------------------------------
@@ -211,7 +218,7 @@ PLANS = [
     {
         "plan_code": "enterprise",
         "plan_name": "Enterprise",
-        "description": "Everything in Premium plus full disclosure note register & export pack, PAYE filing, IAS 19 employee benefits accounting, OPS, consolidation and group structure.",
+        "description": "Everything in Premium plus full disclosure note register & export pack, PAYE filing, IAS 19 employee benefits accounting, OPS, consolidation, group structure, and Audit, Assurance & Reporting (AAR).",
         "monthly_amount": 1399,
         "annual_amount": 13990,
         "trial_days": 30,
