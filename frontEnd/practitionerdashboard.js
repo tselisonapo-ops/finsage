@@ -3253,7 +3253,7 @@ async function switchPractitionerScreen(name, me, opts = {}) {
     PR_NAV.engagementEscalations
   ]);
 
-  if (needsEngagementContext.has(screen)) {
+  if (needsEngagementContext.has(screen) || String(screen || "").startsWith("aar-")) {
     let engagementId = window.getPractitionerActiveEngagementId?.();
 
     if (!engagementId) {

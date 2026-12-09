@@ -70,13 +70,38 @@
       .replaceAll("'", "&#039;");
   }
 
-  // Resolve the active engagement id the same way the existing screens do.
+  // Resolve the active engagement id the same way the existing screens do,
+  // restoring from sessionStorage when navigating directly to an AAR screen.
   function aarEngagementId() {
-    return (typeof window.getPractitionerActiveEngagementId === "function" && window.getPractitionerActiveEngagementId()) || "";
+    let eid =
+      (typeof window.getPractitionerActiveEngagementId === "function" && window.getPractitionerActiveEngagementId()) ||
+      window.__PR_CONTEXT__?.engagementId ||
+      window.__PR_ACTIVE_ENGAGEMENT_ID__ ||
+      null;
+    if (!eid && typeof window.restorePractitionerActiveEngagement === "function") {
+      const restored = window.restorePractitionerActiveEngagement();
+      eid = restored?.engagementId || null;
+    }
+    return eid || "";
+  }
+
+  function aarActiveEngagement() {
+    if (window.__PR_CONTEXT__?.engagement) return window.__PR_CONTEXT__.engagement;
+    try {
+      const raw = sessionStorage.getItem("fs_pr_active_engagement");
+      if (raw) return JSON.parse(raw)?.engagement || null;
+    } catch (_) {}
+    return null;
   }
 
   function aarCid(me) {
-    return (me && (me.company_id || me.companyId)) || "";
+    return (
+      window.__PR_ACTIVE_COMPANY_ID__ ||
+      window.__PR_CONTEXT__?.companyId ||
+      (me && (me.company_id || me.companyId)) ||
+      localStorage.getItem("company_id") ||
+      ""
+    );
   }
 
   // Title-case a snake_case status / type for display.
@@ -230,13 +255,14 @@
     if (!host) { console.warn("screen-aar-financial-reports not found"); return; }
 
     const cid = aarCid(me);
-    const eid = aarEngagementId();
     host.innerHTML = aarHero(
       "Financial Reports",
       "Compiled financial statements and disclosure drafts for the engagement.",
       `<button class="badge badge-slate" id="aarFinReportsRefresh" type="button">Refresh</button>
        <button class="badge badge-brand" id="aarFinReportsAdd" type="button">Compile Report</button>`
     ) + `<div id="aarFinReportsBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading financial reports...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
 
     async function load() {
       const body = document.getElementById("aarFinReportsBody");
@@ -626,13 +652,14 @@
     if (!host) { console.warn("screen-aar-audit-reports not found"); return; }
 
     const cid = aarCid(me);
-    const eid = aarEngagementId();
     host.innerHTML = aarHero(
       "Audit Reports",
       "Audit report drafts, authorisation, issue, and version history.",
       `<button class="badge badge-slate" id="aarReportsRefresh" type="button">Refresh</button>
        <button class="badge badge-brand" id="aarReportsAdd" type="button">New Report</button>`
     ) + `<div id="aarReportsBody" class="card p-6"><div class="py-6 text-center text-sm text-slate-500">Loading audit reports...</div></div>`;
+
+    let eid = await aarMountEngagementBar(host, cid, (nextEid) => { eid = nextEid; load(); });
 
     async function load() {
       const body = document.getElementById("aarReportsBody");
@@ -842,6 +869,9 @@
     host.insertBefore(bar, host.children[1] || null);
 
     const sel = bar.querySelector("#aarActiveEngSelect");
+    let currentEid = aarEngagementId();
+    const activeEng = aarActiveEngagement();
+
     let rows = [];
     try {
       const json = await aarFetch(AAR_ENDPOINTS.auditEngagements(cid, {}), { method: "GET" });
@@ -850,7 +880,29 @@
       rows = [];
     }
 
-    let currentEid = aarEngagementId();
+    // Fallback to the main practitioner engagements endpoint so engagements selected
+    // in Engagements Overview are always listed even if audit-engagements is empty/filtered.
+    if (!rows.length && cid) {
+      try {
+        const baseUrl = (typeof ENDPOINTS !== "undefined" && typeof ENDPOINTS.engagements === "function")
+          ? ENDPOINTS.engagements(cid)
+          : `${(typeof API_BASE !== "undefined" ? API_BASE : "")}/api/companies/${encodeURIComponent(cid)}/engagements`;
+        const json2 = await aarFetch(baseUrl, { method: "GET" });
+        rows = aarExtractRows(json2);
+      } catch (_) {}
+    }
+
+    // Preserve any already-selected engagement (e.g. from Engagements Overview) even if
+    // the list call didn't return it.
+    if (currentEid && !rows.some((r) => String(r.id) === String(currentEid))) {
+      rows = [
+        activeEng && String(activeEng.id) === String(currentEid)
+          ? activeEng
+          : { id: Number(currentEid), engagement_name: `Engagement #${currentEid}` },
+        ...rows
+      ];
+    }
+
     if (!currentEid && rows.length === 1) {
       currentEid = rows[0].id;
       if (typeof window.setPractitionerActiveEngagement === "function") {
@@ -859,13 +911,13 @@
     }
 
     if (!rows.length) {
-      sel.innerHTML = `<option value="">No audit engagements found</option>`;
-      return "";
+      sel.innerHTML = `<option value="">No engagements found</option>`;
+      return currentEid || "";
     }
 
     sel.innerHTML = `<option value="">Select an audit engagement...</option>` +
       rows.map((r) => {
-        const label = `${r.engagement_name || r.name || "Engagement #" + r.id}${r.period ? " (" + r.period + ")" : ""}`;
+        const label = `${r.engagement_name || r.title || r.name || "Engagement #" + r.id}${r.period || r.reporting_period ? " (" + (r.period || r.reporting_period) + ")" : ""}`;
         const selected = String(r.id) === String(currentEid) ? " selected" : "";
         return `<option value="${aarEsc(r.id)}"${selected}>${aarEsc(label)}</option>`;
       }).join("");

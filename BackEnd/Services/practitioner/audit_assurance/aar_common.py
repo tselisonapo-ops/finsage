@@ -23,7 +23,7 @@ import hashlib
 import json
 from typing import Any, Iterable, Optional, Tuple
 
-from flask import g, jsonify, make_response
+from flask import g, jsonify, make_response, request
 
 # db_service is the existing singleton (BackEnd.Services.db_service.db_service).
 # Imported lazily so this module can be imported in test harnesses that stub it.
@@ -94,19 +94,32 @@ FIRM_ADMIN_ROLES = {"admin", "owner"}
 
 
 def _payload(payload: Optional[dict] = None) -> dict:
-    """Resolve the JWT payload: explicit arg, then g.current_user, then {}."""
-    if isinstance(payload, dict):
-        return payload
+    """Resolve the caller context by merging g.current_user and request.jwt_payload
+    so both normalized DB context (user_role, company_id) and JWT claims
+    (user_id, role, allowed_company_ids) are available to AAR guards."""
+    merged: dict = {}
     cu = getattr(g, "current_user", None)
     if isinstance(cu, dict):
-        return cu
-    return {}
+        merged.update(cu)
+    try:
+        jp = getattr(request, "jwt_payload", None)
+        if isinstance(jp, dict):
+            merged.update(jp)
+    except RuntimeError:
+        pass
+    if isinstance(payload, dict):
+        merged.update(payload)
+    if merged.get("user_id") is None and merged.get("id") is not None:
+        merged["user_id"] = merged["id"]
+    if not merged.get("role") and merged.get("user_role"):
+        merged["role"] = merged["user_role"]
+    return merged
 
 
 def _role(payload: Optional[dict] = None) -> str:
     """Normalized lower-case role from the payload (defensive)."""
     p = _payload(payload)
-    for k in ("role", "user_role", "normalized_role"):
+    for k in ("user_role", "company_role", "role", "normalized_role"):
         v = p.get(k)
         if v:
             return str(v).lower().strip()
@@ -218,17 +231,22 @@ def _require_engagement_access(
 # invoice_routes. Defensive: if the guard or its import is unavailable, falls
 # back to a payload company_id comparison so the route still enforces tenancy.
 # ─────────────────────────────────────────────────────────────────────────────
-def _check_company(payload: Optional[dict], company_id: int):
+def _check_company(payload: Optional[dict], company_id: int, engagement_id: Optional[int] = None):
     """Return a denial Flask response if the caller may not access
     ``company_id``, else None."""
+    p = _payload(payload)
     try:
         from BackEnd.Services.routes.invoice_routes import _deny_if_wrong_company  # type: ignore
-        denied = _deny_if_wrong_company(payload, company_id, db_service=_db_service)
+        denied = _deny_if_wrong_company(
+            p,
+            int(company_id),
+            db_service=_db_service,
+            engagement_id=engagement_id,
+        )
         if denied:
-            return denied if hasattr(denied, "status_code") else _json_err("Wrong company.", 403)
+            return _corsify(make_response(denied))
         return None
     except Exception:
-        p = _payload(payload)
         pid = p.get("company_id")
         if pid is not None:
             try:
