@@ -9264,6 +9264,54 @@
           </div>
         </div>
       </section>
+
+    <!-- AAR: Audit, Assurance & Reporting — screen shells (populated by aar_screens.js) -->
+    <section id="screen-aar-financial-reports" class="screen hidden">
+      <div id="aarFinancialReportsMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-financial-analysis" class="screen hidden">
+      <div id="aarFinancialAnalysisMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-audit-engagements" class="screen hidden">
+      <div id="aarAuditEngagementsMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-planning" class="screen hidden">
+      <div id="aarPlanningMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-materiality" class="screen hidden">
+      <div id="aarMaterialityMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-risk-register" class="screen hidden">
+      <div id="aarRiskRegisterMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-working-papers" class="screen hidden">
+      <div id="aarWorkingPapersMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-evidence" class="screen hidden">
+      <div id="aarEvidenceMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-procedures" class="screen hidden">
+      <div id="aarProceduresMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-findings" class="screen hidden">
+      <div id="aarFindingsMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-conclusions" class="screen hidden">
+      <div id="aarConclusionsMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-audit-reports" class="screen hidden">
+      <div id="aarAuditReportsMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-management-letters" class="screen hidden">
+      <div id="aarManagementLettersMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-review-approval" class="screen hidden">
+      <div id="aarReviewApprovalMount" class="space-y-6"></div>
+    </section>
+    <section id="screen-aar-archive" class="screen hidden">
+      <div id="aarArchiveMount" class="space-y-6"></div>
+    </section>
+    <!-- /AAR -->
     </main>
   </div>
 </div>
@@ -10419,5 +10467,13 @@
 </script>
 
 <script src="practitionerdashboard.js" defer></script>
+
+<!-- AAR: Audit, Assurance & Reporting frontend (all defer → run in order before DOMContentLoaded,
+     after practitionerdashboard.js has defined PR_NAV / PR_NAV_MENU / PR_SCREEN_POLICY / ENDPOINTS /
+     canAccessPractitionerScreen / bindText / runPractitionerScreenBinder / renderPractitionerScreenTitle) -->
+<script src="aar_navigation.js" defer></script>
+<script src="aar_report_viewer.js" defer></script>
+<script src="aar_screens.js" defer></script>
+<script src="aar_wiring.js" defer></script>
 </body>
 </html>
