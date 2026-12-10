@@ -9942,8 +9942,9 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
       minRole: "clerk",
       children: [
         { name: "Inventory Review", screen: "inventory-review", icon: "📊", feature: "inventory-module" },
-        { name: "Launch POS", screen: "pos-launch", icon: "🛒", companyCapability: "uses_cogs", minRole: "clerk", permissionAny: ["can_access_pos", "can_manage_pos"] },
-        { name: "POS Summaries", screen: "pos", icon: "🧮", companyCapability: "uses_cogs", minRole: "assistant", permissionAny: ["can_view_pos_summaries", "can_access_pos", "can_manage_pos"] },
+        { name: "Manufacturing", screen: "manufacturing", icon: "🏭", companyCapability: "is_manufacturing", minRole: "assistant" },
+        { name: "Launch POS", screen: "pos-launch", icon: "🛒", companyCapability: "is_retail", minRole: "clerk", permissionAny: ["can_access_pos", "can_manage_pos"] },
+        { name: "POS Summaries", screen: "pos", icon: "🧮", companyCapability: "is_retail", minRole: "assistant", permissionAny: ["can_view_pos_summaries", "can_access_pos", "can_manage_pos"] },
       ],
     },
 
@@ -12097,6 +12098,26 @@ function companyUsesCogs(company = window.CURRENT_COMPANY) {
   );
 }
 
+// ── POS visibility: only retail-type companies (not just any company with COGS) ──
+function companyIsRetail(company = window.CURRENT_COMPANY) {
+  return companyCanUsePos(company);
+}
+
+// ── Manufacturing visibility: only manufacturing + restaurant industries ──
+function companyIsManufacturing(company = window.CURRENT_COMPANY) {
+  const industry = String(company?.industry || "").toLowerCase();
+  const subIndustry = String(company?.sub_industry || "").toLowerCase();
+  const usesMfg = company?.industry_profile?.uses_manufacturing === true ||
+    company?.uses_manufacturing === true;
+  return (
+    industry.includes("manufacturing") ||
+    industry.includes("restaurant") ||
+    subIndustry.includes("manufacturing") ||
+    subIndustry.includes("restaurant") ||
+    usesMfg
+  );
+}
+
 function isGeneralEmployeeDashboardUser() {
   // Backend build_permissions() gives production/general employees
   // enterprise-dashboard access, but they must remain isolated from
@@ -12225,6 +12246,14 @@ function shouldShowNavItem(item) {
 
   if (item.companyCapability === "uses_cogs") {
     if (!companyUsesCogs()) return false;
+  }
+
+  if (item.companyCapability === "is_retail") {
+    if (!companyIsRetail()) return false;
+  }
+
+  if (item.companyCapability === "is_manufacturing") {
+    if (!companyIsManufacturing()) return false;
   }
 
   // ---- Public School: hide irrelevant nav items ----
@@ -12456,7 +12485,7 @@ const SCREEN_POLICY = {
   "stocktake":            { auth: "private", minRole: "clerk",     feature: "inventory-module" },
   "inventory-valuation":  { auth: "private", minRole: "clerk",     feature: "inventory-module" },
   "reorder":              { auth: "private", minRole: "clerk",     feature: "inventory-module" },
-  "manufacturing":        { auth: "private", minRole: "assistant", feature: "inventory-module" },
+  "manufacturing":        { auth: "private", minRole: "assistant", feature: "inventory-module", companyCapability: "is_manufacturing" },
   "purchase-orders":      { auth: "private", minRole: "clerk",     permission: "can_manage_ap" },
   "goods-receipts":       { auth: "private", minRole: "clerk",     permission: "can_manage_ap" },
   "service-items":        { auth: "private", minRole: "clerk",     feature: "service-billing" },
@@ -12466,18 +12495,18 @@ const SCREEN_POLICY = {
   "project-budgets": { auth: "private", minRole: "clerk", permission: "can_manage_ap"},
   "project-material-issues": { auth: "private", minRole: "clerk", permission: "can_manage_ap"},
   "project-profitability": { auth: "private", minRole: "clerk", permission: "can_manage_ap"},
-  // POS
+  // POS — only for retail-type companies
   pos: {
     auth: "private",
     minRole: "assistant",
-    companyCapability: "uses_cogs",
+    companyCapability: "is_retail",
     permissionAny: ["can_view_pos_summaries", "can_access_pos", "can_manage_pos"],
   },
 
   "pos-launch": {
     auth: "private",
     minRole: "clerk",
-    companyCapability: "uses_cogs",
+    companyCapability: "is_retail",
     permissionAny: ["can_access_pos", "can_manage_pos"],
   },
 
@@ -13715,6 +13744,24 @@ function guardScreenAccess(name) {
     return {
       ok: false,
       reason: "feature",
+      resolved,
+    };
+  }
+
+  // ==========================================================
+  // COMPANY CAPABILITY GATE (retail / manufacturing)
+  // ==========================================================
+  if (rule.companyCapability === "is_retail" && !companyIsRetail()) {
+    return {
+      ok: false,
+      reason: "capability",
+      resolved,
+    };
+  }
+  if (rule.companyCapability === "is_manufacturing" && !companyIsManufacturing()) {
+    return {
+      ok: false,
+      reason: "capability",
       resolved,
     };
   }
@@ -128644,9 +128691,26 @@ async function bindInventory() {
   console.log("[Catalog] bindInventory called");
   bindCatalogQuickTabs();
 
-  const last = (store?.get?.(K_CATALOG_SUB, "") || "").trim();
-  const fallback = "inventory-items";
-  renderCatalogScreen(last || fallback);
+  // Check if the current screen target is a catalog subscreen
+  // (e.g. "inventory-review") — if so, render that directly
+  const currentTarget = (store?.get?.(K.CURRENT_SCREEN, "") || "").trim();
+  const catalogRoutes = [
+    "inventory-review", "inventory-items", "inventory-movements",
+    "inventory-write-downs", "stocktake", "reorder",
+    "inventory-valuation", "manufacturing", "service-items",
+    "purchase-orders", "goods-receipts",
+  ];
+
+  let route = currentTarget;
+  if (!route || !catalogRoutes.includes(route)) {
+    // Fall back to last visited subscreen
+    route = (store?.get?.(K_CATALOG_SUB, "") || "").trim();
+  }
+  if (!route || !catalogRoutes.includes(route)) {
+    route = "inventory-review"; // default to the review dashboard
+  }
+
+  renderCatalogScreen(route);
   return true;
 }
 window.bindInventory = bindInventory;
@@ -128750,6 +128814,12 @@ async function loadInventoryReviewDashboard() {
   const fmtMoney = window.money || function(n){ return String(n); };
   const esc = window.esc || function(s){ return String(s||""); };
   const setText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+
+  // ── Show/hide Manufacturing quick-tab based on company type ──
+  const mfgBtn = document.getElementById("invRevMfgBtn");
+  if (mfgBtn) {
+    mfgBtn.style.display = (typeof companyIsManufacturing === "function" && companyIsManufacturing()) ? "" : "none";
+  }
 
   // ── Fetch inventory items ──
   try {
