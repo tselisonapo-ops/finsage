@@ -129000,51 +129000,55 @@ async function loadInventoryReviewDashboard() {
 
   // ═══════════════════════════════════════════════════════════
   // 4) STOCK MOVEMENTS — recent transactions table + count KPI
-  //    API returns: { items: [...] }
-  //    Each item: { date/tx_date, item_name/name, quantity/qty, movement_type/type }
+  //    API returns: { items: [...] } or { rows: [...] } or [...]
+  //    Each item: { id, tx_date, tx_type, status, ref, posted_journal_id }
   // ═══════════════════════════════════════════════════════════
   try {
     const movParams = new URLSearchParams();
     movParams.set("limit", "10");
 
     const movData = await apiFetch(ENDPOINTS.inventory.txList(cid, movParams.toString()));
-    const moves = movData?.items || [];
+    const moves = movData?.items || movData?.rows || movData?.data || (Array.isArray(movData) ? movData : []);
 
-    // ── KPI: Movements (count of recent transactions) ──
-    // Fetch a larger count for the KPI number (last 30 days)
-    const mov30Params = new URLSearchParams();
-    mov30Params.set("limit", "500");
-    const mov30Data = await apiFetch(ENDPOINTS.inventory.txList(cid, mov30Params.toString()));
-    const moves30 = mov30Data?.items || [];
-    setText("invRevMovements", String(moves30.length));
-    setText("invRevMovementsSub", moves30.length === 1 ? "stock transaction" : "stock transactions");
+    // ── KPI: Movements count ──
+    setText("invRevMovements", String(moves.length));
+    setText("invRevMovementsSub", moves.length === 1 ? "stock transaction" : "stock transactions");
 
     // ── Recent Movements table ──
     const movesHost = document.getElementById("invRevRecentMoves");
     if (movesHost) {
-      if (moves.length === 0) {
+      if (!moves.length) {
         movesHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No recent stock movements</div>';
       } else {
+        const typeColors = {
+          receipt: "#10b981", receive: "#10b981",
+          issue: "#e11d48", adjust: "#f59e0b",
+          transfer: "#7c3aed", "write-down": "#e11d48",
+        };
         movesHost.innerHTML = `
           <table style="width:100%;border-collapse:collapse;font-size:11px">
             <thead><tr style="border-bottom:1px solid #e2e8f0">
               <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Date</th>
-              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Item</th>
-              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Qty</th>
               <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Type</th>
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Ref</th>
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Status</th>
+              <th style="text-align:center;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Posted</th>
             </tr></thead>
             <tbody>
               ${moves.slice(0, 8).map(m => {
-                const dt = String(m.date || m.tx_date || m.created_at || "").slice(0,10);
-                const qty = Number(m.quantity || m.qty || 0);
-                const qtyColor = qty >= 0 ? "#10b981" : "#e11d48";
-                const sign = qty >= 0 ? "+" : "";
+                const dt = String(m.tx_date || m.date || "").slice(0,10);
+                const txType = String(m.tx_type || m.type || "—");
+                const typeColor = typeColors[txType.toLowerCase()] || "#475569";
+                const ref = m.ref || m.reference || "—";
+                const status = String(m.status || "—");
+                const posted = m.posted_journal_id ? "✅" : "⏳";
                 return `
-                  <tr style="border-bottom:1px solid #f1f5f9">
+                  <tr style="border-bottom:1px solid #f1f5f9" class="irv-row">
                     <td style="padding:6px 4px;color:#64748b">${esc(dt)}</td>
-                    <td style="padding:6px 4px;font-weight:600">${esc(m.item_name || m.name || "—")}</td>
-                    <td style="text-align:right;padding:6px 4px;color:${qtyColor};font-weight:700;font-variant-numeric:tabular-nums">${sign}${qty}</td>
-                    <td style="padding:6px 4px"><span style="font-size:10px;padding:2px 6px;border-radius:99px;background:#f1f5f9;color:#475569">${esc(m.movement_type || m.type || "—")}</span></td>
+                    <td style="padding:6px 4px"><span style="font-size:10px;padding:2px 8px;border-radius:99px;background:${typeColor}22;color:${typeColor};font-weight:700">${esc(txType)}</span></td>
+                    <td style="padding:6px 4px;font-family:monospace;font-size:10px;color:#64748b">${esc(ref)}</td>
+                    <td style="padding:6px 4px"><span style="font-size:10px;color:#94a3b8">${esc(status)}</span></td>
+                    <td style="text-align:center;padding:6px 4px">${posted}</td>
                   </tr>
                 `;
               }).join("")}
@@ -129057,6 +129061,54 @@ async function loadInventoryReviewDashboard() {
     console.warn("[InvReview] movements load failed:", e);
     setText("invRevMovements", "—");
     setText("invRevMovementsSub", "movements unavailable");
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // 5) STOCKTAKE — summary card
+  //    No list endpoint; show current state + link to start
+  // ═══════════════════════════════════════════════════════════
+  const stkHost = document.getElementById("invRevStocktake");
+  if (stkHost) {
+    const stkState = window._STOCKTAKE;
+    if (stkState && stkState.sessionId) {
+      const counted = stkState.counted?.size || 0;
+      stkHost.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:10px">
+          <div style="display:flex;justify-content:space-between;align-items:center">
+            <div>
+              <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Active Session</div>
+              <div style="font-size:15px;font-weight:700;color:#00284f;margin-top:2px">Stocktake #${stkState.sessionId}</div>
+            </div>
+            <div style="text-align:right">
+              <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">As Of</div>
+              <div style="font-size:13px;margin-top:2px">${esc(stkState.asOf || "—")}</div>
+            </div>
+          </div>
+          <div style="display:flex;gap:12px">
+            <div style="flex:1;background:#f8fafc;border-radius:8px;padding:8px 10px">
+              <div style="font-size:10px;color:#64748b">Items to count</div>
+              <div style="font-size:16px;font-weight:700;color:#00284f">${stkState.items?.length || 0}</div>
+            </div>
+            <div style="flex:1;background:#f8fafc;border-radius:8px;padding:8px 10px">
+              <div style="font-size:10px;color:#64748b">Counted</div>
+              <div style="font-size:16px;font-weight:700;color:#10b981">${counted}</div>
+            </div>
+          </div>
+          <button class="btn" data-nav="stocktake" style="width:100%;padding:8px;border:1px solid #00c8c8;border-radius:8px;background:#f0fdfa;color:#0e7490;font-weight:600;cursor:pointer;font-size:12px">Continue Stocktake →</button>
+        </div>
+      `;
+    } else {
+      stkHost.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;padding:12px">
+          <div style="font-size:28px">📋</div>
+          <div>
+            <div style="font-size:13px;font-weight:600;color:#0f172a">No active stocktake</div>
+            <div style="font-size:11px;color:#94a3b8;margin-top:2px">Start a stocktake to reconcile your inventory</div>
+          </div>
+          <button class="btn" data-nav="stocktake" style="padding:8px 16px;border:1px solid #00c8c8;border-radius:8px;background:#f0fdfa;color:#0e7490;font-weight:600;cursor:pointer;font-size:12px">Start Stocktake →</button>
+        </div>
+      `;
+    }
   }
 
   // ── Write-downs (placeholder until endpoint is wired) ──

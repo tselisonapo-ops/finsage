@@ -27483,56 +27483,108 @@ body{
                 Inventory Review Template (NEW - summarizes all tabs)
             ========================== -->
             <template id="tpl-inventory-review">
-              <div class="inv-rev-root">
+              <style>
+                /* ── Review page animations ── */
+                @keyframes irvFadeUp { from { opacity:0; transform:translateY(12px); } to { opacity:1; transform:translateY(0); } }
+                @keyframes irvFadeIn { from { opacity:0; } to { opacity:1; } }
+                @keyframes irvScaleIn { from { opacity:0; transform:scale(.92); } to { opacity:1; transform:scale(1); } }
+                @keyframes irvShimmer { 0% { background-position:-200% 0; } 100% { background-position:200% 0; } }
+                @keyframes irvPulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.04); } }
+                @keyframes irvSlideRight { from { opacity:0; transform:translateX(-16px); } to { opacity:1; transform:translateX(0); } }
+                @keyframes irvCountUp { from { opacity:0; transform:translateY(6px); } to { opacity:1; transform:translateY(0); } }
+                @keyframes irvGlow { 0%,100% { box-shadow:0 0 0 0 rgba(0,200,200,0); } 50% { box-shadow:0 0 12px 2px rgba(0,200,200,.25); } }
+
+                .irv-root { animation: irvFadeUp .4s ease both; }
+                .irv-header { animation: irvScaleIn .5s cubic-bezier(.16,.84,.44,1) both; }
+                .irv-kpi-card { animation: irvFadeUp .45s ease both; }
+                .irv-kpi-card:nth-child(1) { animation-delay: 60ms; }
+                .irv-kpi-card:nth-child(2) { animation-delay: 120ms; }
+                .irv-kpi-card:nth-child(3) { animation-delay: 180ms; }
+                .irv-kpi-card:nth-child(4) { animation-delay: 240ms; }
+                .irv-kpi-card:nth-child(5) { animation-delay: 300ms; }
+                .irv-kpi-card:nth-child(6) { animation-delay: 360ms; }
+                .irv-kpi-value { animation: irvCountUp .6s ease .3s both; }
+                .irv-panel { animation: irvFadeUp .5s ease both; animation-delay: 400ms; }
+                .irv-panel:nth-child(2) { animation-delay: 480ms; }
+                .irv-row { animation: irvSlideRight .3s ease both; }
+                .irv-row:nth-child(1) { animation-delay: 50ms; }
+                .irv-row:nth-child(2) { animation-delay: 100ms; }
+                .irv-row:nth-child(3) { animation-delay: 150ms; }
+                .irv-row:nth-child(4) { animation-delay: 200ms; }
+                .irv-row:nth-child(5) { animation-delay: 250ms; }
+                .irv-row:nth-child(6) { animation-delay: 300ms; }
+                .irv-row:nth-child(7) { animation-delay: 350ms; }
+                .irv-row:nth-child(8) { animation-delay: 400ms; }
+                .irv-badge-pulse { animation: irvPulse 2s ease infinite; }
+                .irv-glow { animation: irvGlow 3s ease infinite; }
+                .irv-shimmer-text {
+                  background: linear-gradient(90deg, rgba(255,255,255,.5) 25%, rgba(255,255,255,1) 50%, rgba(255,255,255,.5) 75%);
+                  background-size: 200% 100%;
+                  -webkit-background-clip: text;
+                  background-clip: text;
+                  -webkit-text-fill-color: transparent;
+                  animation: irvShimmer 3s linear infinite;
+                }
+
+                @media (prefers-reduced-motion: reduce) {
+                  .irv-root, .irv-header, .irv-kpi-card, .irv-kpi-value,
+                  .irv-panel, .irv-row, .irv-badge-pulse, .irv-glow, .irv-shimmer-text {
+                    animation: none !important;
+                  }
+                }
+              </style>
+
+              <div class="inv-rev-root irv-root">
                 <!-- Review Header -->
-                <div class="card p-4 mb-4" style="background:linear-gradient(135deg,#00284f,#00526e);color:#fff;border-radius:14px">
-                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+                <div class="card p-4 mb-4 irv-header" style="background:linear-gradient(135deg,#00284f 0%,#00526e 60%,#003d4f 100%);color:#fff;border-radius:14px;position:relative;overflow:hidden">
+                  <div style="position:absolute;top:-20px;right:-20px;width:180px;height:180px;border-radius:50%;background:radial-gradient(circle,rgba(0,200,200,.15),transparent 70%);pointer-events:none"></div>
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;position:relative">
                     <div>
                       <div style="font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.6)">Inventory Review</div>
-                      <h3 style="margin:4px 0 0;font-size:20px;font-weight:800">Inventory Summary Dashboard</h3>
+                      <h3 style="margin:4px 0 0;font-size:20px;font-weight:800" class="irv-shimmer-text">Inventory Summary Dashboard</h3>
                       <p style="margin:2px 0 0;font-size:12px;color:rgba(255,255,255,.7)">Consolidated view across all inventory modules</p>
                     </div>
                     <div style="display:flex;gap:8px;flex-wrap:wrap" id="invRevQuickTabs">
-                      <button class="btn" data-nav="inventory-items" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">📦 Items</button>
-                      <button class="btn" data-nav="inventory-movements" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">🚚 Movements</button>
-                      <button class="btn" data-nav="stocktake" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">📋 Stocktake</button>
-                      <button class="btn" data-nav="reorder" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">🚨 Reorder</button>
-                      <button class="btn" data-nav="inventory-valuation" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">💰 Valuation</button>
-                      <button class="btn" data-nav="manufacturing" id="invRevMfgBtn" style="display:none;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">🏭 Manufacturing</button>
+                      <button class="btn" data-nav="inventory-items" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px;transition:all .15s" onmouseover="this.style.background='rgba(0,200,200,.25)'" onmouseout="this.style.background='rgba(255,255,255,.12)'">📦 Items</button>
+                      <button class="btn" data-nav="inventory-movements" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px;transition:all .15s" onmouseover="this.style.background='rgba(0,200,200,.25)'" onmouseout="this.style.background='rgba(255,255,255,.12)'">🚚 Movements</button>
+                      <button class="btn" data-nav="stocktake" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px;transition:all .15s" onmouseover="this.style.background='rgba(0,200,200,.25)'" onmouseout="this.style.background='rgba(255,255,255,.12)'">📋 Stocktake</button>
+                      <button class="btn" data-nav="reorder" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px;transition:all .15s" onmouseover="this.style.background='rgba(0,200,200,.25)'" onmouseout="this.style.background='rgba(255,255,255,.12)'">🚨 Reorder</button>
+                      <button class="btn" data-nav="inventory-valuation" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px;transition:all .15s" onmouseover="this.style.background='rgba(0,200,200,.25)'" onmouseout="this.style.background='rgba(255,255,255,.12)'">💰 Valuation</button>
+                      <button class="btn" data-nav="manufacturing" id="invRevMfgBtn" style="display:none;background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px;transition:all .15s" onmouseover="this.style.background='rgba(0,200,200,.25)'" onmouseout="this.style.background='rgba(255,255,255,.12)'">🏭 Manufacturing</button>
                     </div>
                   </div>
                 </div>
 
                 <!-- KPI Strip -->
                 <div id="invRevKpis" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
-                  <div class="card p-3" style="border-left:3px solid #00c8c8">
+                  <div class="card p-3 irv-kpi-card" style="border-left:3px solid #00c8c8">
                     <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Inventory Value</div>
-                    <div id="invRevTotalValue" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevTotalValue" class="font-bold text-lg mt-1 irv-kpi-value">—</div>
                     <div id="invRevTotalValueSub" style="font-size:10px;color:#94a3b8">Loading…</div>
                   </div>
-                  <div class="card p-3" style="border-left:3px solid #00284f">
+                  <div class="card p-3 irv-kpi-card" style="border-left:3px solid #00284f">
                     <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Total SKUs</div>
-                    <div id="invRevSkuCount" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevSkuCount" class="font-bold text-lg mt-1 irv-kpi-value">—</div>
                     <div id="invRevSkuCountSub" style="font-size:10px;color:#94a3b8">Loading…</div>
                   </div>
-                  <div class="card p-3" style="border-left:3px solid #f59e0b">
+                  <div class="card p-3 irv-kpi-card" style="border-left:3px solid #f59e0b">
                     <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Low Stock</div>
-                    <div id="invRevLowStock" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevLowStock" class="font-bold text-lg mt-1 irv-kpi-value">—</div>
                     <div id="invRevLowStockSub" style="font-size:10px;color:#94a3b8">items below reorder level</div>
                   </div>
-                  <div class="card p-3" style="border-left:3px solid #e11d48">
+                  <div class="card p-3 irv-kpi-card" style="border-left:3px solid #e11d48">
                     <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Out of Stock</div>
-                    <div id="invRevOutOfStock" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevOutOfStock" class="font-bold text-lg mt-1 irv-kpi-value">—</div>
                     <div id="invRevOutOfStockSub" style="font-size:10px;color:#94a3b8">items with zero on-hand</div>
                   </div>
-                  <div class="card p-3" style="border-left:3px solid #7c3aed">
-                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Movements (30d)</div>
-                    <div id="invRevMovements" class="font-bold text-lg mt-1">—</div>
+                  <div class="card p-3 irv-kpi-card" style="border-left:3px solid #7c3aed">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Movements</div>
+                    <div id="invRevMovements" class="font-bold text-lg mt-1 irv-kpi-value">—</div>
                     <div id="invRevMovementsSub" style="font-size:10px;color:#94a3b8">stock transactions</div>
                   </div>
-                  <div class="card p-3" style="border-left:3px solid #10b981">
+                  <div class="card p-3 irv-kpi-card" style="border-left:3px solid #10b981">
                     <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Write-Downs</div>
-                    <div id="invRevWriteDowns" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevWriteDowns" class="font-bold text-lg mt-1 irv-kpi-value">—</div>
                     <div id="invRevWriteDownsSub" style="font-size:10px;color:#94a3b8">total written down</div>
                   </div>
                 </div>
@@ -27540,20 +27592,20 @@ body{
                 <!-- Two-column: Top Items + Reorder Alerts -->
                 <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
                   <!-- Top Items by Value -->
-                  <div class="card p-4">
+                  <div class="card p-4 irv-panel">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
                       <h4 style="font-size:14px;font-weight:700;color:#0f172a">📦 Top Items by Value</h4>
-                      <button class="btn" data-nav="inventory-items" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                      <button class="btn" data-nav="inventory-items" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer;transition:all .15s" onmouseover="this.style.borderColor='#00c8c8';this.style.background='#f0fdfa'" onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#fff'">View All →</button>
                     </div>
                     <div id="invRevTopItems" style="font-size:12px">
                       <div style="color:#94a3b8;text-align:center;padding:24px">Loading items…</div>
                     </div>
                   </div>
                   <!-- Reorder Alerts -->
-                  <div class="card p-4">
+                  <div class="card p-4 irv-panel">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
                       <h4 style="font-size:14px;font-weight:700;color:#0f172a">🚨 Reorder Alerts</h4>
-                      <button class="btn" data-nav="reorder" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                      <button class="btn" data-nav="reorder" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer;transition:all .15s" onmouseover="this.style.borderColor='#00c8c8';this.style.background='#f0fdfa'" onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#fff'">View All →</button>
                     </div>
                     <div id="invRevReorderList" style="font-size:12px">
                       <div style="color:#94a3b8;text-align:center;padding:24px">Loading alerts…</div>
@@ -27561,26 +27613,67 @@ body{
                   </div>
                 </div>
 
-                <!-- Two-column: Recent Movements + Stocktake Status -->
-                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                <!-- Two-column: Recent Movements + Valuation Summary -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
                   <!-- Recent Movements -->
-                  <div class="card p-4">
+                  <div class="card p-4 irv-panel">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
                       <h4 style="font-size:14px;font-weight:700;color:#0f172a">🚚 Recent Stock Movements</h4>
-                      <button class="btn" data-nav="inventory-movements" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                      <button class="btn" data-nav="inventory-movements" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer;transition:all .15s" onmouseover="this.style.borderColor='#00c8c8';this.style.background='#f0fdfa'" onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#fff'">View All →</button>
                     </div>
                     <div id="invRevRecentMoves" style="font-size:12px">
                       <div style="color:#94a3b8;text-align:center;padding:24px">Loading movements…</div>
                     </div>
                   </div>
                   <!-- Valuation Summary -->
-                  <div class="card p-4">
+                  <div class="card p-4 irv-panel">
                     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
                       <h4 style="font-size:14px;font-weight:700;color:#0f172a">💰 Valuation Summary</h4>
-                      <button class="btn" data-nav="inventory-valuation" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                      <button class="btn" data-nav="inventory-valuation" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer;transition:all .15s" onmouseover="this.style.borderColor='#00c8c8';this.style.background='#f0fdfa'" onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#fff'">View All →</button>
                     </div>
                     <div id="invRevValuation" style="font-size:12px">
                       <div style="color:#94a3b8;text-align:center;padding:24px">Loading valuation…</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Two-column: Stocktake + Write-Downs -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <!-- Stocktake -->
+                  <div class="card p-4 irv-panel">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                      <h4 style="font-size:14px;font-weight:700;color:#0f172a">📋 Stocktake</h4>
+                      <button class="btn" data-nav="stocktake" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer;transition:all .15s" onmouseover="this.style.borderColor='#00c8c8';this.style.background='#f0fdfa'" onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#fff'">Open →</button>
+                    </div>
+                    <div id="invRevStocktake" style="font-size:12px">
+                      <div style="color:#94a3b8;text-align:center;padding:24px">Loading stocktake…</div>
+                    </div>
+                  </div>
+                  <!-- Write-Downs Summary -->
+                  <div class="card p-4 irv-panel">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                      <h4 style="font-size:14px;font-weight:700;color:#0f172a">📉 Write-Downs</h4>
+                      <button class="btn" data-nav="inventory-write-downs" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer;transition:all .15s" onmouseover="this.style.borderColor='#00c8c8';this.style.background='#f0fdfa'" onmouseout="this.style.borderColor='#e2e8f0';this.style.background='#fff'">Open →</button>
+                    </div>
+                    <div id="invRevWriteDownsPanel" style="font-size:12px">
+                      <div style="display:flex;flex-direction:column;gap:10px;align-items:center;text-align:center;padding:12px">
+                        <div style="font-size:28px">📉</div>
+                        <div>
+                          <div style="font-size:13px;font-weight:600;color:#0f172a">Inventory Write-Downs</div>
+                          <div style="font-size:11px;color:#94a3b8;margin-top:2px">Track and post inventory write-downs</div>
+                        </div>
+                        <div style="display:flex;gap:8px">
+                          <div style="background:#f8fafc;border-radius:8px;padding:6px 12px;text-align:center">
+                            <div style="font-size:10px;color:#64748b">Total</div>
+                            <div id="invRevWriteDowns" style="font-size:16px;font-weight:700;color:#00284f">—</div>
+                          </div>
+                          <div style="background:#f8fafc;border-radius:8px;padding:6px 12px;text-align:center">
+                            <div style="font-size:10px;color:#64748b">Status</div>
+                            <div id="invRevWriteDownsSub" style="font-size:11px;color:#94a3b8;padding-top:3px">see write-downs tab</div>
+                          </div>
+                        </div>
+                        <button class="btn" data-nav="inventory-write-downs" style="padding:8px 16px;border:1px solid #00c8c8;border-radius:8px;background:#f0fdfa;color:#0e7490;font-weight:600;cursor:pointer;font-size:12px">Manage Write-Downs →</button>
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -41727,7 +41820,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261201a", { module: true });
 
-    loadScript("/dashboard.js?v=20261210b");
+    loadScript("/dashboard.js?v=20261210c");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================
