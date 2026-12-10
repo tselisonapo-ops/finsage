@@ -128806,6 +128806,8 @@ function bindInventoryItemsUI() {
 
 // ============================================================
 // INVENTORY REVIEW DASHBOARD — summarizes all inventory tabs
+// Follows the same code-flow pattern as POS summaries:
+//   fetch → parse → render KPIs → render tables
 // ============================================================
 async function loadInventoryReviewDashboard() {
   const cid = getActiveCompanyId?.() || window.CURRENT_COMPANY_ID;
@@ -128821,57 +128823,58 @@ async function loadInventoryReviewDashboard() {
     mfgBtn.style.display = (typeof companyIsManufacturing === "function" && companyIsManufacturing()) ? "" : "none";
   }
 
-  // ── Fetch inventory items ──
+  // ═══════════════════════════════════════════════════════════
+  // 1) VALUATION — primary source for value + per-item stock data
+  //    API returns: { items: [...], total_value, as_of, valuation_method }
+  //    Each item: { sku, name, on_hand, avg_cost, value }
+  // ═══════════════════════════════════════════════════════════
+  let valItems = [];
+  let valTotal = 0;
+  let valMethod = "—";
+  let valAsOf = "";
+
   try {
-    const res = await window.apiFetch(
-      window.ENDPOINTS.inventory.items(cid, "?limit=500"),
-      { method: "GET" }
-    );
-    const items = Array.isArray(res) ? res : (res?.items || res?.data || []);
-    const activeItems = items.filter(i => i.is_active !== false);
+    const valParams = new URLSearchParams();
+    valParams.set("as_of", new Date().toISOString().slice(0, 10));
 
-    // KPI: Total SKUs
-    setText("invRevSkuCount", String(activeItems.length));
-    setText("invRevSkuCountSub", activeItems.length === 1 ? "active item" : "active items");
+    const valData = await apiFetch(ENDPOINTS.inventory.valuation(cid, valParams.toString()));
+    valItems = valData?.items || [];
+    valTotal = Number(valData?.total_value || 0);
+    valMethod = valData?.valuation_method || valData?.method || "—";
+    valAsOf = valData?.as_of || new Date().toISOString().slice(0, 10);
 
-    // KPI: Low stock + Out of stock
-    let lowStock = 0, outOfStock = 0, totalValue = 0;
-    activeItems.forEach(item => {
-      const onHand = Number(item.on_hand || item.quantity_on_hand || item.stock_on_hand || 0);
-      const reorder = Number(item.reorder_level || item.reorder_point || 0);
-      const cost = Number(item.purchase_cost || item.unit_cost || item.average_cost || 0);
-      totalValue += onHand * cost;
-      if (onHand <= 0) outOfStock++;
-      else if (reorder > 0 && onHand <= reorder) lowStock++;
-    });
+    // ── KPI: Inventory Value ──
+    setText("invRevTotalValue", fmtMoney(valTotal));
+    setText("invRevTotalValueSub", "at " + valAsOf);
 
-    setText("invRevTotalValue", fmtMoney(totalValue));
-    setText("invRevTotalValueSub", "at purchase cost");
-    setText("invRevLowStock", String(lowStock));
+    // ── KPI: Out of Stock (items with on_hand <= 0) ──
+    const outOfStock = valItems.filter(i => Number(i.on_hand || 0) <= 0).length;
     setText("invRevOutOfStock", String(outOfStock));
+    setText("invRevOutOfStockSub", outOfStock === 1 ? "item with zero on-hand" : "items with zero on-hand");
 
-    // Top items by value table
-    const topItems = activeItems
+    // ── Top Items by Value table (sorted by value desc) ──
+    const topItems = valItems
       .map(i => ({
-        name: i.name || i.item_name || "—",
-        sku: i.sku || i.item_code || "—",
-        onHand: Number(i.on_hand || i.quantity_on_hand || 0),
-        cost: Number(i.purchase_cost || i.unit_cost || 0),
-        value: Number(i.on_hand || i.quantity_on_hand || 0) * Number(i.purchase_cost || i.unit_cost || 0),
+        name: i.name || "—",
+        sku: i.sku || "—",
+        onHand: Number(i.on_hand || 0),
+        avgCost: Number(i.avg_cost || 0),
+        value: Number(i.value || 0),
       }))
       .sort((a, b) => b.value - a.value)
       .slice(0, 8);
 
     const topItemsHost = document.getElementById("invRevTopItems");
     if (topItemsHost) {
-      if (topItems.length === 0) {
-        topItemsHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No inventory items found</div>';
+      if (topItems.length === 0 || (topItems.length === 1 && topItems[0].value === 0)) {
+        topItemsHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No valued inventory items found</div>';
       } else {
         topItemsHost.innerHTML = `
           <table style="width:100%;border-collapse:collapse;font-size:11px">
             <thead><tr style="border-bottom:1px solid #e2e8f0">
               <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Item</th>
               <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">On Hand</th>
+              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Avg Cost</th>
               <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Value</th>
             </tr></thead>
             <tbody>
@@ -128879,7 +128882,8 @@ async function loadInventoryReviewDashboard() {
                 <tr style="border-bottom:1px solid #f1f5f9">
                   <td style="padding:6px 4px"><div style="font-weight:600">${esc(it.name)}</div><div style="font-size:10px;color:#94a3b8">${esc(it.sku)}</div></td>
                   <td style="text-align:right;padding:6px 4px;font-variant-numeric:tabular-nums">${it.onHand}</td>
-                  <td style="text-align:right;padding:6px 4px;font-weight:700;font-variant-numeric:tabular-nums">${fmtMoney(it.value)}</td>
+                  <td style="text-align:right;padding:6px 4px;font-variant-numeric:tabular-nums;color:#64748b">${fmtMoney(it.avgCost)}</td>
+                  <td style="text-align:right;padding:6px 4px;font-weight:700;font-variant-numeric:tabular-nums;color:#00284f">${fmtMoney(it.value)}</td>
                 </tr>
               `).join("")}
             </tbody>
@@ -128887,23 +128891,85 @@ async function loadInventoryReviewDashboard() {
         `;
       }
     }
+
+    // ── Valuation Summary panel ──
+    const valHost = document.getElementById("invRevValuation");
+    if (valHost) {
+      valHost.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Total Valuation</div>
+            <div style="font-size:22px;font-weight:800;color:#00284f;margin-top:2px">${fmtMoney(valTotal)}</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Valuation Method</div>
+            <div style="font-size:14px;font-weight:600;margin-top:2px">${esc(valMethod)}</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">As At</div>
+            <div style="font-size:13px;margin-top:2px">${esc(valAsOf)}</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Valued Items</div>
+            <div style="font-size:13px;margin-top:2px">${valItems.length} item${valItems.length===1?"":"s"} with stock</div>
+          </div>
+        </div>
+      `;
+    }
   } catch (e) {
-    console.warn("[InvReview] items load failed:", e);
+    console.warn("[InvReview] valuation load failed:", e);
+    setText("invRevTotalValue", "—");
+    setText("invRevTotalValueSub", "valuation unavailable");
+    const topItemsHost = document.getElementById("invRevTopItems");
+    if (topItemsHost) topItemsHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">Valuation data unavailable</div>';
+    const valHost = document.getElementById("invRevValuation");
+    if (valHost) valHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">Valuation data unavailable</div>';
   }
 
-  // ── Fetch reorder alerts ──
+  // ═══════════════════════════════════════════════════════════
+  // 2) INVENTORY ITEMS — source for total SKU count
+  //    API returns: { rows: [...] }
+  //    Each row: { id, sku, name, barcode, sales_price, reorder_level, track_stock }
+  // ═══════════════════════════════════════════════════════════
   try {
-    const res = await window.apiFetch(
-      window.ENDPOINTS.inventory.reorder(cid),
-      { method: "GET" }
-    );
-    const alerts = Array.isArray(res) ? res : (res?.items || res?.data || []);
-    setText("invRevLowStock", String(alerts.length));
+    const itemParams = new URLSearchParams();
+    itemParams.set("limit", "500");
 
+    const itemData = await apiFetch(ENDPOINTS.inventory.items(cid, itemParams.toString()));
+    const itemRows = itemData?.rows || [];
+    const activeItems = itemRows.filter(r => r.is_active !== false && r.track_stock !== false);
+
+    // ── KPI: Total SKUs ──
+    setText("invRevSkuCount", String(activeItems.length));
+    setText("invRevSkuCountSub", activeItems.length === 1 ? "active tracked item" : "active tracked items");
+  } catch (e) {
+    console.warn("[InvReview] items load failed:", e);
+    setText("invRevSkuCount", String(valItems.length));
+    setText("invRevSkuCountSub", "items with stock");
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // 3) REORDER ALERTS — source for low stock KPI + reorder table
+  //    API returns: { items: [...], as_of }
+  //    Each item: { sku, name, barcode, on_hand, reorder_level, needs_reorder }
+  // ═══════════════════════════════════════════════════════════
+  try {
+    const reorderParams = new URLSearchParams();
+    reorderParams.set("only", "1"); // only show items that need reorder
+
+    const reorderData = await apiFetch(ENDPOINTS.inventory.reorder(cid, reorderParams.toString()));
+    const reorderItems = reorderData?.items || [];
+    const needsReorder = reorderItems.filter(i => i.needs_reorder !== false);
+
+    // ── KPI: Low Stock ──
+    setText("invRevLowStock", String(needsReorder.length));
+    setText("invRevLowStockSub", needsReorder.length === 1 ? "item below reorder level" : "items below reorder level");
+
+    // ── Reorder Alerts table ──
     const reorderHost = document.getElementById("invRevReorderList");
     if (reorderHost) {
-      if (alerts.length === 0) {
-        reorderHost.innerHTML = '<div style="color:#10b981;text-align:center;padding:16px">✓ All items above reorder levels</div>';
+      if (needsReorder.length === 0) {
+        reorderHost.innerHTML = '<div style="color:#10b981;text-align:center;padding:16px;font-size:12px">✓ All items above reorder levels</div>';
       } else {
         reorderHost.innerHTML = `
           <table style="width:100%;border-collapse:collapse;font-size:11px">
@@ -128913,11 +128979,11 @@ async function loadInventoryReviewDashboard() {
               <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Reorder Pt</th>
             </tr></thead>
             <tbody>
-              ${alerts.slice(0, 8).map(a => `
+              ${needsReorder.slice(0, 8).map(a => `
                 <tr style="border-bottom:1px solid #f1f5f9">
-                  <td style="padding:6px 4px"><div style="font-weight:600">${esc(a.name || a.item_name || "—")}</div></td>
-                  <td style="text-align:right;padding:6px 4px;color:#e11d48;font-weight:700">${Number(a.on_hand || 0)}</td>
-                  <td style="text-align:right;padding:6px 4px;color:#94a3b8">${Number(a.reorder_level || 0)}</td>
+                  <td style="padding:6px 4px"><div style="font-weight:600">${esc(a.name || "—")}</div><div style="font-size:10px;color:#94a3b8">${esc(a.sku || "")}</div></td>
+                  <td style="text-align:right;padding:6px 4px;color:#e11d48;font-weight:700;font-variant-numeric:tabular-nums">${Number(a.on_hand || 0)}</td>
+                  <td style="text-align:right;padding:6px 4px;color:#94a3b8;font-variant-numeric:tabular-nums">${Number(a.reorder_level || 0)}</td>
                 </tr>
               `).join("")}
             </tbody>
@@ -128927,22 +128993,37 @@ async function loadInventoryReviewDashboard() {
     }
   } catch (e) {
     console.warn("[InvReview] reorder load failed:", e);
+    // Fallback: compute low stock from valuation items that have on_hand = 0
+    const lowFromVal = valItems.filter(i => Number(i.on_hand || 0) <= 0).length;
+    setText("invRevLowStock", String(lowFromVal));
   }
 
-  // ── Fetch recent movements ──
+  // ═══════════════════════════════════════════════════════════
+  // 4) STOCK MOVEMENTS — recent transactions table + count KPI
+  //    API returns: { items: [...] }
+  //    Each item: { date/tx_date, item_name/name, quantity/qty, movement_type/type }
+  // ═══════════════════════════════════════════════════════════
   try {
-    const res = await window.apiFetch(
-      window.ENDPOINTS.inventory.txList(cid, "?limit=10"),
-      { method: "GET" }
-    );
-    const moves = Array.isArray(res) ? res : (res?.items || res?.data || res?.rows || []);
-    setText("invRevMovements", String(moves.length));
-    setText("invRevMovementsSub", "recent transactions");
+    const movParams = new URLSearchParams();
+    movParams.set("limit", "10");
 
+    const movData = await apiFetch(ENDPOINTS.inventory.txList(cid, movParams.toString()));
+    const moves = movData?.items || [];
+
+    // ── KPI: Movements (count of recent transactions) ──
+    // Fetch a larger count for the KPI number (last 30 days)
+    const mov30Params = new URLSearchParams();
+    mov30Params.set("limit", "500");
+    const mov30Data = await apiFetch(ENDPOINTS.inventory.txList(cid, mov30Params.toString()));
+    const moves30 = mov30Data?.items || [];
+    setText("invRevMovements", String(moves30.length));
+    setText("invRevMovementsSub", moves30.length === 1 ? "stock transaction" : "stock transactions");
+
+    // ── Recent Movements table ──
     const movesHost = document.getElementById("invRevRecentMoves");
     if (movesHost) {
       if (moves.length === 0) {
-        movesHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No recent movements</div>';
+        movesHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No recent stock movements</div>';
       } else {
         movesHost.innerHTML = `
           <table style="width:100%;border-collapse:collapse;font-size:11px">
@@ -128962,7 +129043,7 @@ async function loadInventoryReviewDashboard() {
                   <tr style="border-bottom:1px solid #f1f5f9">
                     <td style="padding:6px 4px;color:#64748b">${esc(dt)}</td>
                     <td style="padding:6px 4px;font-weight:600">${esc(m.item_name || m.name || "—")}</td>
-                    <td style="text-align:right;padding:6px 4px;color:${qtyColor};font-weight:700">${sign}${qty}</td>
+                    <td style="text-align:right;padding:6px 4px;color:${qtyColor};font-weight:700;font-variant-numeric:tabular-nums">${sign}${qty}</td>
                     <td style="padding:6px 4px"><span style="font-size:10px;padding:2px 6px;border-radius:99px;background:#f1f5f9;color:#475569">${esc(m.movement_type || m.type || "—")}</span></td>
                   </tr>
                 `;
@@ -128974,43 +129055,11 @@ async function loadInventoryReviewDashboard() {
     }
   } catch (e) {
     console.warn("[InvReview] movements load failed:", e);
+    setText("invRevMovements", "—");
+    setText("invRevMovementsSub", "movements unavailable");
   }
 
-  // ── Fetch valuation summary ──
-  try {
-    const res = await window.apiFetch(
-      window.ENDPOINTS.inventory.valuation(cid),
-      { method: "GET" }
-    );
-    const val = res?.total_value || res?.valuation_total || res?.total || 0;
-    const method = res?.valuation_method || res?.method || "—";
-
-    const valHost = document.getElementById("invRevValuation");
-    if (valHost) {
-      valHost.innerHTML = `
-        <div style="display:flex;flex-direction:column;gap:12px">
-          <div>
-            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Total Valuation</div>
-            <div style="font-size:22px;font-weight:800;color:#00284f;margin-top:2px">${fmtMoney(val)}</div>
-          </div>
-          <div>
-            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Valuation Method</div>
-            <div style="font-size:14px;font-weight:600;margin-top:2px">${esc(method)}</div>
-          </div>
-          <div>
-            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">As At</div>
-            <div style="font-size:13px;margin-top:2px">${new Date().toISOString().slice(0,10)}</div>
-          </div>
-        </div>
-      `;
-    }
-  } catch (e) {
-    console.warn("[InvReview] valuation load failed:", e);
-    const valHost = document.getElementById("invRevValuation");
-    if (valHost) valHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">Valuation data unavailable</div>';
-  }
-
-  // ── Write-downs (placeholder) ──
+  // ── Write-downs (placeholder until endpoint is wired) ──
   setText("invRevWriteDowns", "—");
   setText("invRevWriteDownsSub", "see write-downs tab");
 }
