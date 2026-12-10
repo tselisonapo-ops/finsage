@@ -9935,21 +9935,14 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
     // INVENTORY / POS
     // ==========================
     {
-      name: "Catalog Studio",
+      name: "Inventory Management",
+      nameServiceOnly: "Service Offerings",
       icon: "🏷️",
       isParent: true,
       minRole: "clerk",
       children: [
-        { name: "Inventory Items", screen: "inventory-items", icon: "📦", feature: "inventory-module" },
-        { name: "Service Items", screen: "service-items", icon: "🧰", feature: "service-billing" },
-        { name: "Stock Movements", screen: "inventory-movements", icon: "🚚", feature: "inventory-module", minRole: "assistant" },
-        { name: "Write-Downs", screen: "inventory-write-downs", icon: "📉", feature: "inventory-module", minRole: "assistant" }, // ✅ Added
-        { name: "Stocktake", screen: "stocktake", icon: "📋", feature: "inventory-module", minRole: "assistant" },
-        { name: "Reorder Alerts", screen: "reorder", icon: "🚨", feature: "inventory-module" },
-        { name: "Inventory Valuation", screen: "inventory-valuation", icon: "💰", feature: "inventory-module", minRole: "assistant" },
-        { name: "Manufacturing", screen: "manufacturing", icon: "🏭", feature: "inventory-module", minRole: "assistant" },
+        { name: "Inventory Review", screen: "inventory-review", icon: "📊", feature: "inventory-module" },
         { name: "Launch POS", screen: "pos-launch", icon: "🛒", companyCapability: "uses_cogs", minRole: "clerk", permissionAny: ["can_access_pos", "can_manage_pos"] },
-
         { name: "POS Summaries", screen: "pos", icon: "🧮", companyCapability: "uses_cogs", minRole: "assistant", permissionAny: ["can_view_pos_summaries", "can_access_pos", "can_manage_pos"] },
       ],
     },
@@ -10151,6 +10144,7 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
     projects:"projects",
     "project-profitability":"projects/profitability",
 
+    "inventory-review":"inventory/review",
     "inventory-items":"inventory/items",
     "service-items":"services",
     "inventory-movements":"inventory/movements",
@@ -11804,9 +11798,20 @@ function renderNavMenu(menu, targetEl, level = 0) {
     const link = document.createElement("a");
     link.classList.add("nav-item-link");
 
+    // ✅ Dynamic name: use nameServiceOnly for service-only companies
+    let displayName = item.name;
+    if (item.nameServiceOnly && typeof window !== "undefined") {
+      const c = window.CURRENT_COMPANY || window.COMPANY_PROFILE || {};
+      const profile = c.industry_profile || {};
+      const isServiceOnly = c.is_service_only === true || profile.is_service_only === true ||
+        String(c.inventory_mode || profile.default_inventory_mode || "none").toLowerCase() === "none" ||
+        c.uses_inventory === false || profile.uses_inventory === false;
+      if (isServiceOnly) displayName = item.nameServiceOnly;
+    }
+
     link.innerHTML = `
       <span class="nav-icon">${item.icon || "•"}</span>
-      <span class="nav-item-label">${item.name}</span>
+      <span class="nav-item-label">${displayName}</span>
     `;
 
     // ---------------------------
@@ -12443,10 +12448,11 @@ const SCREEN_POLICY = {
   inventory: { auth: "private", minRole: "clerk", feature: "inventory-module" },
   services:  { auth: "private", minRole: "clerk", feature: "service-billing" },
 
-  // Inventory (Catalog Studio)
+  // Inventory (Inventory Management)
+  "inventory-review":     { auth: "private", minRole: "clerk",     feature: "inventory-module" },
   "inventory-items":      { auth: "private", minRole: "clerk",     feature: "inventory-module" },
   "inventory-movements":  { auth: "private", minRole: "clerk",     feature: "inventory-module" },
-  "inventory-write-downs":{ auth: "private", minRole: "assistant", feature: "inventory-module" }, // ✅ Added
+  "inventory-write-downs":{ auth: "private", minRole: "assistant", feature: "inventory-module" },
   "stocktake":            { auth: "private", minRole: "clerk",     feature: "inventory-module" },
   "inventory-valuation":  { auth: "private", minRole: "clerk",     feature: "inventory-module" },
   "reorder":              { auth: "private", minRole: "clerk",     feature: "inventory-module" },
@@ -14133,6 +14139,7 @@ async function switchScreen(
 
       const isCatalogSubscreen = [
         "inventory",
+        "inventory-review",
         "inventory-items",
         "inventory-movements",
         "inventory-write-downs",
@@ -14297,13 +14304,14 @@ async function switchScreen(
         "ap-recon": "Accounts Payable - AP Reconciliation",
         "ap-aging": "Accounts Payable - AP Aging",
         "ap-statements": "Accounts Payable - Vendor Statements",
-        "inventory-items": "Catalog Studio - Inventory Items",
-        "inventory-movements": "Catalog Studio - Stock Movements",
-        "inventory-write-downs": "Catalog Studio - Inventory Write-Down",
-        stocktake: "Catalog Studio - Stocktake",
-        reorder: "Catalog Studio - Reorder Alerts",
-        "inventory-valuation": "Catalog Studio - Inventory Valuation",
-        manufacturing: "Catalog Studio - Manufacturing",
+        "inventory-review": "Inventory Management - Review",
+        "inventory-items": "Inventory Management - Inventory Items",
+        "inventory-movements": "Inventory Management - Stock Movements",
+        "inventory-write-downs": "Inventory Management - Inventory Write-Down",
+        stocktake: "Inventory Management - Stocktake",
+        reorder: "Inventory Management - Reorder Alerts",
+        "inventory-valuation": "Inventory Management - Inventory Valuation",
+        manufacturing: "Inventory Management - Manufacturing",
         "service-items": "Catalog Studio - Service Items",
         "lease-center": "IFRS 16 - Lease Center (Lessee)",
         "lease-payments": "IFRS 16 - Lease Payments",
@@ -15064,6 +15072,11 @@ function renderCatalogScreen(name) {
   };
 
   const routes = {
+    "inventory-review": {
+      tpl: "tpl-inventory-review",
+      enter: () => { loadInventoryReviewDashboard?.(); },
+    },
+
     "inventory-items": {
       tpl: "tpl-inventory-items",
       enter: () => { bindInventoryItemsUI?.(); loadInventoryItems?.(); },
@@ -128727,6 +128740,212 @@ function bindInventoryItemsUI() {
   }
 }
 
+// ============================================================
+// INVENTORY REVIEW DASHBOARD — summarizes all inventory tabs
+// ============================================================
+async function loadInventoryReviewDashboard() {
+  const cid = getActiveCompanyId?.() || window.CURRENT_COMPANY_ID;
+  if (!cid) return;
+
+  const fmtMoney = window.money || function(n){ return String(n); };
+  const esc = window.esc || function(s){ return String(s||""); };
+  const setText = (id, txt) => { const el = document.getElementById(id); if (el) el.textContent = txt; };
+
+  // ── Fetch inventory items ──
+  try {
+    const res = await window.apiFetch(
+      window.ENDPOINTS.inventory.items(cid, "?limit=500"),
+      { method: "GET" }
+    );
+    const items = Array.isArray(res) ? res : (res?.items || res?.data || []);
+    const activeItems = items.filter(i => i.is_active !== false);
+
+    // KPI: Total SKUs
+    setText("invRevSkuCount", String(activeItems.length));
+    setText("invRevSkuCountSub", activeItems.length === 1 ? "active item" : "active items");
+
+    // KPI: Low stock + Out of stock
+    let lowStock = 0, outOfStock = 0, totalValue = 0;
+    activeItems.forEach(item => {
+      const onHand = Number(item.on_hand || item.quantity_on_hand || item.stock_on_hand || 0);
+      const reorder = Number(item.reorder_level || item.reorder_point || 0);
+      const cost = Number(item.purchase_cost || item.unit_cost || item.average_cost || 0);
+      totalValue += onHand * cost;
+      if (onHand <= 0) outOfStock++;
+      else if (reorder > 0 && onHand <= reorder) lowStock++;
+    });
+
+    setText("invRevTotalValue", fmtMoney(totalValue));
+    setText("invRevTotalValueSub", "at purchase cost");
+    setText("invRevLowStock", String(lowStock));
+    setText("invRevOutOfStock", String(outOfStock));
+
+    // Top items by value table
+    const topItems = activeItems
+      .map(i => ({
+        name: i.name || i.item_name || "—",
+        sku: i.sku || i.item_code || "—",
+        onHand: Number(i.on_hand || i.quantity_on_hand || 0),
+        cost: Number(i.purchase_cost || i.unit_cost || 0),
+        value: Number(i.on_hand || i.quantity_on_hand || 0) * Number(i.purchase_cost || i.unit_cost || 0),
+      }))
+      .sort((a, b) => b.value - a.value)
+      .slice(0, 8);
+
+    const topItemsHost = document.getElementById("invRevTopItems");
+    if (topItemsHost) {
+      if (topItems.length === 0) {
+        topItemsHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No inventory items found</div>';
+      } else {
+        topItemsHost.innerHTML = `
+          <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <thead><tr style="border-bottom:1px solid #e2e8f0">
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Item</th>
+              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">On Hand</th>
+              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Value</th>
+            </tr></thead>
+            <tbody>
+              ${topItems.map(it => `
+                <tr style="border-bottom:1px solid #f1f5f9">
+                  <td style="padding:6px 4px"><div style="font-weight:600">${esc(it.name)}</div><div style="font-size:10px;color:#94a3b8">${esc(it.sku)}</div></td>
+                  <td style="text-align:right;padding:6px 4px;font-variant-numeric:tabular-nums">${it.onHand}</td>
+                  <td style="text-align:right;padding:6px 4px;font-weight:700;font-variant-numeric:tabular-nums">${fmtMoney(it.value)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
+  } catch (e) {
+    console.warn("[InvReview] items load failed:", e);
+  }
+
+  // ── Fetch reorder alerts ──
+  try {
+    const res = await window.apiFetch(
+      window.ENDPOINTS.inventory.reorder(cid),
+      { method: "GET" }
+    );
+    const alerts = Array.isArray(res) ? res : (res?.items || res?.data || []);
+    setText("invRevLowStock", String(alerts.length));
+
+    const reorderHost = document.getElementById("invRevReorderList");
+    if (reorderHost) {
+      if (alerts.length === 0) {
+        reorderHost.innerHTML = '<div style="color:#10b981;text-align:center;padding:16px">✓ All items above reorder levels</div>';
+      } else {
+        reorderHost.innerHTML = `
+          <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <thead><tr style="border-bottom:1px solid #e2e8f0">
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Item</th>
+              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">On Hand</th>
+              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Reorder Pt</th>
+            </tr></thead>
+            <tbody>
+              ${alerts.slice(0, 8).map(a => `
+                <tr style="border-bottom:1px solid #f1f5f9">
+                  <td style="padding:6px 4px"><div style="font-weight:600">${esc(a.name || a.item_name || "—")}</div></td>
+                  <td style="text-align:right;padding:6px 4px;color:#e11d48;font-weight:700">${Number(a.on_hand || 0)}</td>
+                  <td style="text-align:right;padding:6px 4px;color:#94a3b8">${Number(a.reorder_level || 0)}</td>
+                </tr>
+              `).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
+  } catch (e) {
+    console.warn("[InvReview] reorder load failed:", e);
+  }
+
+  // ── Fetch recent movements ──
+  try {
+    const res = await window.apiFetch(
+      window.ENDPOINTS.inventory.txList(cid, "?limit=10"),
+      { method: "GET" }
+    );
+    const moves = Array.isArray(res) ? res : (res?.items || res?.data || res?.rows || []);
+    setText("invRevMovements", String(moves.length));
+    setText("invRevMovementsSub", "recent transactions");
+
+    const movesHost = document.getElementById("invRevRecentMoves");
+    if (movesHost) {
+      if (moves.length === 0) {
+        movesHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">No recent movements</div>';
+      } else {
+        movesHost.innerHTML = `
+          <table style="width:100%;border-collapse:collapse;font-size:11px">
+            <thead><tr style="border-bottom:1px solid #e2e8f0">
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Date</th>
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Item</th>
+              <th style="text-align:right;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Qty</th>
+              <th style="text-align:left;padding:6px 4px;color:#64748b;font-size:10px;text-transform:uppercase">Type</th>
+            </tr></thead>
+            <tbody>
+              ${moves.slice(0, 8).map(m => {
+                const dt = String(m.date || m.tx_date || m.created_at || "").slice(0,10);
+                const qty = Number(m.quantity || m.qty || 0);
+                const qtyColor = qty >= 0 ? "#10b981" : "#e11d48";
+                const sign = qty >= 0 ? "+" : "";
+                return `
+                  <tr style="border-bottom:1px solid #f1f5f9">
+                    <td style="padding:6px 4px;color:#64748b">${esc(dt)}</td>
+                    <td style="padding:6px 4px;font-weight:600">${esc(m.item_name || m.name || "—")}</td>
+                    <td style="text-align:right;padding:6px 4px;color:${qtyColor};font-weight:700">${sign}${qty}</td>
+                    <td style="padding:6px 4px"><span style="font-size:10px;padding:2px 6px;border-radius:99px;background:#f1f5f9;color:#475569">${esc(m.movement_type || m.type || "—")}</span></td>
+                  </tr>
+                `;
+              }).join("")}
+            </tbody>
+          </table>
+        `;
+      }
+    }
+  } catch (e) {
+    console.warn("[InvReview] movements load failed:", e);
+  }
+
+  // ── Fetch valuation summary ──
+  try {
+    const res = await window.apiFetch(
+      window.ENDPOINTS.inventory.valuation(cid),
+      { method: "GET" }
+    );
+    const val = res?.total_value || res?.valuation_total || res?.total || 0;
+    const method = res?.valuation_method || res?.method || "—";
+
+    const valHost = document.getElementById("invRevValuation");
+    if (valHost) {
+      valHost.innerHTML = `
+        <div style="display:flex;flex-direction:column;gap:12px">
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Total Valuation</div>
+            <div style="font-size:22px;font-weight:800;color:#00284f;margin-top:2px">${fmtMoney(val)}</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">Valuation Method</div>
+            <div style="font-size:14px;font-weight:600;margin-top:2px">${esc(method)}</div>
+          </div>
+          <div>
+            <div style="font-size:10px;color:#64748b;text-transform:uppercase;letter-spacing:.08em">As At</div>
+            <div style="font-size:13px;margin-top:2px">${new Date().toISOString().slice(0,10)}</div>
+          </div>
+        </div>
+      `;
+    }
+  } catch (e) {
+    console.warn("[InvReview] valuation load failed:", e);
+    const valHost = document.getElementById("invRevValuation");
+    if (valHost) valHost.innerHTML = '<div style="color:#94a3b8;text-align:center;padding:16px">Valuation data unavailable</div>';
+  }
+
+  // ── Write-downs (placeholder) ──
+  setText("invRevWriteDowns", "—");
+  setText("invRevWriteDownsSub", "see write-downs tab");
+}
+window.loadInventoryReviewDashboard = loadInventoryReviewDashboard;
+
 async function loadInventoryItems({ limit = 50, offset = 0 } = {}) {
   const cid = getActiveCompanyId?.() || window.CURRENT_COMPANY_ID;
   if (!cid) return;
@@ -165538,6 +165757,45 @@ async function bootstrapApp(currentUser) {
       `;
     }
 
+    // ── Period range helper (shared by AR + AP) ──
+    function computePeriodRange(period, fromId, toId) {
+      const today = new Date();
+      const iso = (d) => d.toISOString().slice(0, 10);
+      let from = null, to = null;
+
+      if (period === "this_month") {
+        from = iso(new Date(today.getFullYear(), today.getMonth(), 1));
+        to = iso(new Date(today.getFullYear(), today.getMonth() + 1, 0));
+      } else if (period === "last_30") {
+        const d = new Date(today); d.setDate(d.getDate() - 30);
+        from = iso(d); to = iso(today);
+      } else if (period === "this_quarter") {
+        const q = Math.floor(today.getMonth() / 3);
+        from = iso(new Date(today.getFullYear(), q * 3, 1));
+        to = iso(new Date(today.getFullYear(), q * 3 + 3, 0));
+      } else if (period === "this_year") {
+        from = iso(new Date(today.getFullYear(), 0, 1));
+        to = iso(new Date(today.getFullYear(), 11, 31));
+      } else if (period === "custom") {
+        const fe = document.getElementById(fromId);
+        const te = document.getElementById(toId);
+        if (fe) fe.style.display = "";
+        if (te) te.style.display = "";
+        from = fe?.value || null;
+        to = te?.value || null;
+        return { from, to };
+      }
+
+      // Hide custom date inputs for non-custom periods
+      const fe = document.getElementById(fromId);
+      const te = document.getElementById(toId);
+      if (fe) fe.style.display = "none";
+      if (te) te.style.display = "none";
+
+      return { from, to };
+    }
+    window.computePeriodRange = computePeriodRange;
+
     // ── AR v3: renderAR3InvoiceList ──────────────────────────
     window.renderAR3InvoiceList = async function renderAR3InvoiceList() {
       const tbody = document.getElementById("ar3InvoiceListBody");
@@ -165583,6 +165841,22 @@ async function bootstrapApp(currentUser) {
       const filter = (document.getElementById("ar3InvFilter")?.value) || "open";
       const search = (document.getElementById("ar3InvSearch")?.value || "").toLowerCase().trim();
       let rows = invoices;
+
+      // ── Period filter ──
+      const period = (document.getElementById("ar3InvPeriod")?.value) || "all_time";
+      if (period !== "all_time") {
+        const { from, to } = computePeriodRange(period, "ar3InvDateFrom", "ar3InvDateTo");
+        if (from || to) {
+          rows = rows.filter(i => {
+            const d = String(i.invoice_date || i.date || "").slice(0, 10);
+            if (!d) return false;
+            if (from && d < from) return false;
+            if (to && d > to) return false;
+            return true;
+          });
+        }
+      }
+
       if (search) {
         rows = rows.filter(i =>
           String(i.number || i.invoice_number || "").toLowerCase().includes(search) ||
@@ -165594,7 +165868,7 @@ async function bootstrapApp(currentUser) {
           const st = String(i.status || "").toLowerCase();
           const paySt = String(i.payment_status || i.paymentStatus || "").toLowerCase();
           const overdue = isOverdue(i);
-          if (filter === "open") return !["paid", "void", "voided", "cancelled", "written_off"].includes(st) && paySt !== "paid";
+          if (filter === "open") return !["paid", "void", "voided", "cancelled", "canceled", "written_off", "reversed"].includes(st) && paySt !== "paid";
           if (filter === "overdue") return overdue;
           if (filter === "draft") return st === "draft";
           if (filter === "posted") return ["posted", "approved", "issued"].includes(st);
@@ -165788,11 +166062,54 @@ async function bootstrapApp(currentUser) {
     }
 
     // ── AR v3: renderAR3Kpis ─────────────────────────────────
+    // Computes KPIs client-side from the invoice cache so that
+    // period filtering and status changes immediately update totals.
     window.renderAR3Kpis = async function renderAR3Kpis() {
       const cid = getCid();
       if (!cid) return;
+
+      // If we have a cached invoice list, compute KPIs from it client-side
+      // (this makes the KPI strip respond to period/status filter changes)
+      const EXCLUDE = ["reversed","void","voided","cancelled","canceled","written_off"];
+      const cache = window.__AR3_INVOICE_CACHE;
+
+      if (cache && Array.isArray(cache) && cache.length) {
+        const today = todayISO();
+        let outstanding = 0, overdue = 0, drafts = 0;
+        let openN = 0, overdueN = 0;
+
+        cache.forEach(i => {
+          const st = String(i.status || "").toLowerCase();
+          const paySt = String(i.payment_status || i.paymentStatus || "").toLowerCase();
+          const out = Number(i.outstanding_amount != null ? i.outstanding_amount
+            : (Number(i.total_amount||0) - Number(i.paid_amount||0))) || 0;
+          const due = String(i.due_date || "").slice(0,10);
+
+          if (st === "draft") { drafts++; return; }
+          if (EXCLUDE.indexOf(st) >= 0) return;
+          if (paySt === "paid") return;
+          if (out <= 0.004) return;
+
+          outstanding += out;
+          openN++;
+          if (due && due < today) { overdue += out; overdueN++; }
+        });
+
+        setText("ar3KpiOutstanding", money(outstanding));
+        setText("ar3KpiOverdue", money(overdue));
+        setText("ar3KpiOutstandingSub", openN + " open invoice" + (openN===1?"":"s"));
+        setText("ar3KpiOverdueSub", overdueN + " past due date");
+        setText("ar3KpiDrafts", String(drafts));
+        setText("ar3KpiDraftsSub", "awaiting approval");
+        setText("ar3KpiCollected", "—");
+        setText("ar3KpiCollectedSub", "receipts this period");
+        setText("ar3KpiAvgDays", "—");
+        setText("ar3KpiAvgDaysSub", "collection cycle");
+        return;
+      }
+
+      // Fallback: server-side aging endpoint (used on first load before cache exists)
       try {
-        // Use the AR aging endpoint to compute outstanding/overdue
         const asAt = todayISO();
         const agingRes = await apiFetch(ENDPOINTS.ar.aging(cid, asAt), { method: "GET" });
         const aging = agingRes?.data || agingRes || {};
@@ -165808,7 +166125,6 @@ async function bootstrapApp(currentUser) {
         setText("ar3KpiOutstandingSub", "unpaid invoices");
         setText("ar3KpiOverdueSub", "past due date");
 
-        // Count draft invoices
         let drafts = 0;
         try {
           const invRes = await apiFetch(ENDPOINTS.invoices(cid), { method: "GET" });
@@ -165817,8 +166133,6 @@ async function bootstrapApp(currentUser) {
         } catch (_) {}
         setText("ar3KpiDrafts", String(drafts));
         setText("ar3KpiDraftsSub", "awaiting approval");
-
-        // Collected + avg days — placeholder (would need receipts data)
         setText("ar3KpiCollected", "—");
         setText("ar3KpiCollectedSub", "receipts this period");
         setText("ar3KpiAvgDays", "—");
@@ -165912,7 +166226,30 @@ async function bootstrapApp(currentUser) {
         filter.addEventListener("change", () => {
           if (window.__AR3_INVOICE_CACHE) {
             renderAR3InvoiceRows(window.__AR3_INVOICE_CACHE);
+            renderAR3Kpis?.();
           }
+        });
+      }
+      // ── Period filter wiring ──
+      const periodSel = document.getElementById("ar3InvPeriod");
+      if (periodSel && periodSel.dataset.ar3bound !== "1") {
+        periodSel.dataset.ar3bound = "1";
+        periodSel.addEventListener("change", () => {
+          if (window.__AR3_INVOICE_CACHE) renderAR3InvoiceRows(window.__AR3_INVOICE_CACHE);
+        });
+      }
+      const arFrom = document.getElementById("ar3InvDateFrom");
+      const arTo = document.getElementById("ar3InvDateTo");
+      if (arFrom && arFrom.dataset.ar3bound !== "1") {
+        arFrom.dataset.ar3bound = "1";
+        arFrom.addEventListener("change", () => {
+          if (window.__AR3_INVOICE_CACHE) renderAR3InvoiceRows(window.__AR3_INVOICE_CACHE);
+        });
+      }
+      if (arTo && arTo.dataset.ar3bound !== "1") {
+        arTo.dataset.ar3bound = "1";
+        arTo.addEventListener("change", () => {
+          if (window.__AR3_INVOICE_CACHE) renderAR3InvoiceRows(window.__AR3_INVOICE_CACHE);
         });
       }
     };
@@ -166211,6 +166548,22 @@ async function bootstrapApp(currentUser) {
       const search = (document.getElementById("ap3BillSearch")?.value || "").toLowerCase().trim();
       const billVendorLabel = (b) => b.vendor_name || b.vendor?.name || b.vendorName || b.party_name || vendorNameById(b.vendor_id) || "—";
       let rows = bills;
+
+      // ── Period filter ──
+      const period = (document.getElementById("ap3BillPeriod")?.value) || "all_time";
+      if (period !== "all_time") {
+        const { from, to } = computePeriodRange(period, "ap3BillDateFrom", "ap3BillDateTo");
+        if (from || to) {
+          rows = rows.filter(b => {
+            const d = String(b.bill_date || b.date || "").slice(0, 10);
+            if (!d) return false;
+            if (from && d < from) return false;
+            if (to && d > to) return false;
+            return true;
+          });
+        }
+      }
+
       if (search) {
         rows = rows.filter(b =>
           String(b.number || b.bill_number || "").toLowerCase().includes(search) ||
@@ -166222,7 +166575,7 @@ async function bootstrapApp(currentUser) {
           const st = String(b.status || "").toLowerCase();
           const paySt = String(b.payment_status || b.paymentStatus || "").toLowerCase();
           const overdue = isOverdue(b);
-          if (filter === "open") return !["paid", "void", "voided", "cancelled", "written_off"].includes(st) && paySt !== "paid";
+          if (filter === "open") return !["paid", "void", "voided", "cancelled", "canceled", "written_off", "reversed"].includes(st) && paySt !== "paid";
           if (filter === "overdue") return overdue;
           if (filter === "draft") return st === "draft";
           if (filter === "posted") return ["posted", "approved"].includes(st);
@@ -166488,7 +166841,30 @@ async function bootstrapApp(currentUser) {
         filter.addEventListener("change", () => {
           if (window.__AP3_BILL_CACHE) {
             renderAP3BillRows(window.__AP3_BILL_CACHE);
+            window.ap2RefreshKpis?.();
           }
+        });
+      }
+      // ── Period filter wiring ──
+      const apPeriod = document.getElementById("ap3BillPeriod");
+      if (apPeriod && apPeriod.dataset.ap3bound !== "1") {
+        apPeriod.dataset.ap3bound = "1";
+        apPeriod.addEventListener("change", () => {
+          if (window.__AP3_BILL_CACHE) renderAP3BillRows(window.__AP3_BILL_CACHE);
+        });
+      }
+      const apFrom = document.getElementById("ap3BillDateFrom");
+      const apTo = document.getElementById("ap3BillDateTo");
+      if (apFrom && apFrom.dataset.ap3bound !== "1") {
+        apFrom.dataset.ap3bound = "1";
+        apFrom.addEventListener("change", () => {
+          if (window.__AP3_BILL_CACHE) renderAP3BillRows(window.__AP3_BILL_CACHE);
+        });
+      }
+      if (apTo && apTo.dataset.ap3bound !== "1") {
+        apTo.dataset.ap3bound = "1";
+        apTo.addEventListener("change", () => {
+          if (window.__AP3_BILL_CACHE) renderAP3BillRows(window.__AP3_BILL_CACHE);
         });
       }
     };

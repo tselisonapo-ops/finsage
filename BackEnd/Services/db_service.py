@@ -46758,7 +46758,7 @@ class DatabaseService:
             strategy              TEXT,
             scope                 TEXT,
             approach              TEXT,
-            timeline              JSONB DEFAULT '{}'::jsonb,
+            timeline              JSONB DEFAULT '{{}}'::jsonb,
             reporting_framework   VARCHAR(80) DEFAULT 'IFRS',
             materiality_reference VARCHAR(120),
             plan_status           VARCHAR(24) DEFAULT 'draft',
@@ -46959,7 +46959,7 @@ class DatabaseService:
             report_type   VARCHAR(40),          -- statutory_audit, voluntary_audit, review, compilation, aup, internal
             framework     VARCHAR(60),
             opinion_type  VARCHAR(16) DEFAULT 'unmodified',
-            content_json  JSONB DEFAULT '{}'::jsonb,
+            content_json  JSONB DEFAULT '{{}}'::jsonb,
             status        VARCHAR(20) DEFAULT 'draft',
             version_no    INT DEFAULT 1,
             jurisdiction  VARCHAR(8) DEFAULT 'LS',
@@ -47001,7 +47001,7 @@ class DatabaseService:
             report_id              INT NOT NULL REFERENCES {schema}.audit_reports(id) ON DELETE CASCADE,
             version_no             INT NOT NULL,
             content_hash           VARCHAR(64) NOT NULL,
-            content_json           JSONB DEFAULT '{}'::jsonb,
+            content_json           JSONB DEFAULT '{{}}'::jsonb,
             reason                 TEXT,
             supersedes_version_id  INT,
             archived_at            TIMESTAMPTZ DEFAULT NOW(),
@@ -47018,7 +47018,7 @@ class DatabaseService:
             company_id     INT NOT NULL DEFAULT {company_id},
             engagement_id  INT NOT NULL REFERENCES {schema}.engagements(id) ON DELETE CASCADE,
             letter_type    VARCHAR(20) DEFAULT 'management',   -- management, representation
-            content_json   JSONB DEFAULT '{}'::jsonb,
+            content_json   JSONB DEFAULT '{{}}'::jsonb,
             status         VARCHAR(20) DEFAULT 'draft',
             recipient      VARCHAR(160),
             issued_at      TIMESTAMPTZ,
@@ -47042,8 +47042,8 @@ class DatabaseService:
             engagement_type  VARCHAR(40),           -- statutory_audit, review, compilation, aup, internal
             framework        VARCHAR(60),
             template_ref     VARCHAR(160),
-            opinion_rules    JSONB DEFAULT '{}'::jsonb,
-            report_structure JSONB DEFAULT '{}'::jsonb,
+            opinion_rules    JSONB DEFAULT '{{}}'::jsonb,
+            report_structure JSONB DEFAULT '{{}}'::jsonb,
             is_active        BOOLEAN DEFAULT TRUE,
             created_at       TIMESTAMPTZ DEFAULT NOW(),
             updated_at       TIMESTAMPTZ DEFAULT NOW()
@@ -47064,7 +47064,7 @@ class DatabaseService:
             reporting_period  VARCHAR(24),
             period_start      DATE,
             period_end        DATE,
-            content_json      JSONB DEFAULT '{}'::jsonb,
+            content_json      JSONB DEFAULT '{{}}'::jsonb,
             status            VARCHAR(20) DEFAULT 'draft',
             jurisdiction      VARCHAR(8) DEFAULT 'LS',
             version_no        INT DEFAULT 1,
@@ -124056,7 +124056,7 @@ class DatabaseService:
             FROM {schema}.invoices i
             JOIN {schema}.customers c ON c.id = i.customer_id
             LEFT JOIN alloc al ON al.invoice_id = i.id
-            WHERE i.status NOT IN ('void', 'draft')
+            WHERE LOWER(COALESCE(i.status,'')) IN ('posted','partial','approved')
             {cust_filter_sql}
             AND i.invoice_date <= %s
             ORDER BY c.name ASC, i.invoice_date ASC, i.id ASC;

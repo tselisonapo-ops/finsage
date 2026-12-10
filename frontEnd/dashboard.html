@@ -23364,6 +23364,16 @@ body{
                 <input type="search" id="ar3InvSearch" placeholder="Search invoice #, customer..." class="ar3-lv-input">
               </div>
               <div class="ar3-lv-filters">
+                <select id="ar3InvPeriod" class="ar3-lv-select" title="Filter by period">
+                  <option value="all_time">All time</option>
+                  <option value="this_month">This month</option>
+                  <option value="last_30">Last 30 days</option>
+                  <option value="this_quarter">This quarter</option>
+                  <option value="this_year">This year</option>
+                  <option value="custom">Custom range</option>
+                </select>
+                <input type="date" id="ar3InvDateFrom" class="ar3-lv-select" style="display:none" placeholder="From">
+                <input type="date" id="ar3InvDateTo" class="ar3-lv-select" style="display:none" placeholder="To">
                 <select id="ar3InvFilter" class="ar3-lv-select">
                   <option value="all">All invoices</option>
                   <option value="open" selected>Open</option>
@@ -25961,6 +25971,16 @@ body{
                 <input type="search" id="ap3BillSearch" placeholder="Search bill #, vendor..." class="ap3-lv-input">
               </div>
               <div class="ap3-lv-filters">
+                <select id="ap3BillPeriod" class="ap3-lv-select" title="Filter by period">
+                  <option value="all_time">All time</option>
+                  <option value="this_month">This month</option>
+                  <option value="last_30">Last 30 days</option>
+                  <option value="this_quarter">This quarter</option>
+                  <option value="this_year">This year</option>
+                  <option value="custom">Custom range</option>
+                </select>
+                <input type="date" id="ap3BillDateFrom" class="ap3-lv-select" style="display:none" placeholder="From">
+                <input type="date" id="ap3BillDateTo" class="ap3-lv-select" style="display:none" placeholder="To">
                 <select id="ap3BillFilter" class="ap3-lv-select">
                   <option value="all">All bills</option>
                   <option value="open" selected>Open</option>
@@ -26597,12 +26617,14 @@ body{
         if (!Array.isArray(vendors)) vendors = [];
 
         var t = todayIso();
+        var EXCLUDE = ["reversed","void","voided","cancelled","canceled","written_off"];
         var open = 0, openN = 0, od = 0, odN = 0, dr = 0, drN = 0;
         bills.forEach(function(b){
           var st = String(b.status || "").toLowerCase();
           var out = Number(b.outstanding_amount != null ? b.outstanding_amount
             : (Number(b.total_amount||0) - Number(b.paid_amount||0))) || 0;
           if (st === "draft") { dr += out; drN += 1; return; }
+          if (EXCLUDE.indexOf(st) >= 0) return;
           if (out <= 0.004) return;
           open += out; openN += 1;
           var due = String(b.due_date || "").slice(0,10);
@@ -27456,6 +27478,113 @@ body{
 
             <!-- Subscreen mount: JS swaps content here based on route -->
             <div id="catalogMount" class="min-h-[320px]"></div>
+
+            <!-- =========================
+                Inventory Review Template (NEW - summarizes all tabs)
+            ========================== -->
+            <template id="tpl-inventory-review">
+              <div class="inv-rev-root">
+                <!-- Review Header -->
+                <div class="card p-4 mb-4" style="background:linear-gradient(135deg,#00284f,#00526e);color:#fff;border-radius:14px">
+                  <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px">
+                    <div>
+                      <div style="font-size:10px;font-weight:700;letter-spacing:.12em;text-transform:uppercase;color:rgba(255,255,255,.6)">Inventory Review</div>
+                      <h3 style="margin:4px 0 0;font-size:20px;font-weight:800">Inventory Summary Dashboard</h3>
+                      <p style="margin:2px 0 0;font-size:12px;color:rgba(255,255,255,.7)">Consolidated view across all inventory modules</p>
+                    </div>
+                    <div style="display:flex;gap:8px;flex-wrap:wrap">
+                      <button class="btn" data-nav="inventory-items" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">📦 Items</button>
+                      <button class="btn" data-nav="inventory-movements" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">🚚 Movements</button>
+                      <button class="btn" data-nav="stocktake" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">📋 Stocktake</button>
+                      <button class="btn" data-nav="reorder" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">🚨 Reorder</button>
+                      <button class="btn" data-nav="inventory-valuation" style="background:rgba(255,255,255,.12);color:#fff;border:1px solid rgba(255,255,255,.25);border-radius:8px;padding:8px 14px;cursor:pointer;font-size:12px">💰 Valuation</button>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- KPI Strip -->
+                <div id="invRevKpis" class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3 mb-4">
+                  <div class="card p-3" style="border-left:3px solid #00c8c8">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Inventory Value</div>
+                    <div id="invRevTotalValue" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevTotalValueSub" style="font-size:10px;color:#94a3b8">Loading…</div>
+                  </div>
+                  <div class="card p-3" style="border-left:3px solid #00284f">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Total SKUs</div>
+                    <div id="invRevSkuCount" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevSkuCountSub" style="font-size:10px;color:#94a3b8">Loading…</div>
+                  </div>
+                  <div class="card p-3" style="border-left:3px solid #f59e0b">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Low Stock</div>
+                    <div id="invRevLowStock" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevLowStockSub" style="font-size:10px;color:#94a3b8">items below reorder level</div>
+                  </div>
+                  <div class="card p-3" style="border-left:3px solid #e11d48">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Out of Stock</div>
+                    <div id="invRevOutOfStock" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevOutOfStockSub" style="font-size:10px;color:#94a3b8">items with zero on-hand</div>
+                  </div>
+                  <div class="card p-3" style="border-left:3px solid #7c3aed">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Movements (30d)</div>
+                    <div id="invRevMovements" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevMovementsSub" style="font-size:10px;color:#94a3b8">stock transactions</div>
+                  </div>
+                  <div class="card p-3" style="border-left:3px solid #10b981">
+                    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Write-Downs</div>
+                    <div id="invRevWriteDowns" class="font-bold text-lg mt-1">—</div>
+                    <div id="invRevWriteDownsSub" style="font-size:10px;color:#94a3b8">total written down</div>
+                  </div>
+                </div>
+
+                <!-- Two-column: Top Items + Reorder Alerts -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
+                  <!-- Top Items by Value -->
+                  <div class="card p-4">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                      <h4 style="font-size:14px;font-weight:700;color:#0f172a">📦 Top Items by Value</h4>
+                      <button class="btn" data-nav="inventory-items" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                    </div>
+                    <div id="invRevTopItems" style="font-size:12px">
+                      <div style="color:#94a3b8;text-align:center;padding:24px">Loading items…</div>
+                    </div>
+                  </div>
+                  <!-- Reorder Alerts -->
+                  <div class="card p-4">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                      <h4 style="font-size:14px;font-weight:700;color:#0f172a">🚨 Reorder Alerts</h4>
+                      <button class="btn" data-nav="reorder" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                    </div>
+                    <div id="invRevReorderList" style="font-size:12px">
+                      <div style="color:#94a3b8;text-align:center;padding:24px">Loading alerts…</div>
+                    </div>
+                  </div>
+                </div>
+
+                <!-- Two-column: Recent Movements + Stocktake Status -->
+                <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                  <!-- Recent Movements -->
+                  <div class="card p-4">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                      <h4 style="font-size:14px;font-weight:700;color:#0f172a">🚚 Recent Stock Movements</h4>
+                      <button class="btn" data-nav="inventory-movements" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                    </div>
+                    <div id="invRevRecentMoves" style="font-size:12px">
+                      <div style="color:#94a3b8;text-align:center;padding:24px">Loading movements…</div>
+                    </div>
+                  </div>
+                  <!-- Valuation Summary -->
+                  <div class="card p-4">
+                    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                      <h4 style="font-size:14px;font-weight:700;color:#0f172a">💰 Valuation Summary</h4>
+                      <button class="btn" data-nav="inventory-valuation" style="font-size:11px;padding:6px 10px;border:1px solid #e2e8f0;border-radius:6px;background:#fff;cursor:pointer">View All →</button>
+                    </div>
+                    <div id="invRevValuation" style="font-size:12px">
+                      <div style="color:#94a3b8;text-align:center;padding:24px">Loading valuation…</div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </template>
 
             <!-- =========================
                 Template blocks (hidden)
