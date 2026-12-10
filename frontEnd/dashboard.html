@@ -17649,7 +17649,7 @@ body{
 .ckp-insights-head{display:flex;align-items:center;gap:6px;margin-bottom:6px}
 .ckp-insights-head svg{width:11px;height:11px;color:var(--ckp-teal)}
 .ckp-insights-head span{font-size:9.5px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:var(--ckp-muted)}
-.ckp-insights ul{list-style:none;margin:0;padding:0}
+.ckp-insights ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:0 16px}
 .ckp-insights li{
   position:relative;padding:5px 0 5px 14px;font-size:11.5px;color:var(--ckp-text);line-height:1.45;
   border-bottom:1px dashed rgba(126,143,171,.18);
@@ -18061,11 +18061,11 @@ body{
       <div class="ckp-card-body">
         <div class="ckp-progress"><div id="closeProgress" style="width:0%;height:100%;background:linear-gradient(90deg,#0ea5b9,var(--ckp-teal));transition:width 1s ease"></div></div>
         <ul id="closeChecklist" class="ckp-checklist">
-          <li>☐ Bank accounts reconciled</li>
-          <li>☐ All invoices &amp; bills captured</li>
-          <li>☐ Depreciation posted</li>
-          <li>☐ P&amp;L &amp; Balance Sheet reviewed</li>
-          <li>☐ Period locked</li>
+          <li>Bank accounts reconciled</li>
+          <li>All invoices &amp; bills captured</li>
+          <li>Depreciation posted</li>
+          <li>P&amp;L &amp; Balance Sheet reviewed</li>
+          <li>Period locked</li>
         </ul>
       </div>
     </div>
@@ -18129,11 +18129,11 @@ body{
       </div>
       <div class="ckp-card-body">
         <ul id="setupChecklist" class="ckp-checklist">
-          <li>☐ Complete company profile</li>
-          <li>☐ Review/import Chart of Accounts</li>
-          <li>☐ Configure bank feeds / integrations</li>
-          <li>☐ Select industry profile</li>
-          <li>☐ Configure roles &amp; permissions</li>
+          <li>Complete company profile</li>
+          <li>Review/import Chart of Accounts</li>
+          <li>Configure bank feeds / integrations</li>
+          <li>Select industry profile</li>
+          <li>Configure roles &amp; permissions</li>
         </ul>
       </div>
     </div>
@@ -41820,7 +41820,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261201a", { module: true });
 
-    loadScript("/dashboard.js?v=20261210c");
+    loadScript("/dashboard.js?v=20261202b");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================

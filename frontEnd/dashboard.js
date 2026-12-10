@@ -9821,19 +9821,37 @@ function renderNavTree(items) {
 window.__FS_DASHBOARD_CACHE__ = window.__FS_DASHBOARD_CACHE__ || null;
 window.__FS_DASHBOARD_CACHE_KEY__ = window.__FS_DASHBOARD_CACHE_KEY__ || "";
 
+// ── Resolve period key into API params (handles "custom" with from/to dates) ──
+function resolvePeriodParams(periodKey) {
+  if (periodKey === "custom") {
+    const cp = window._fsCustomPeriod || {};
+    if (cp.from && cp.to) {
+      return { from: cp.from, to: cp.to };
+    }
+    // Fallback: no custom dates set, use this_month
+    return { preset: "this_month" };
+  }
+  return { preset: periodKey };
+}
+window.resolvePeriodParams = resolvePeriodParams;
+
 async function getDashboardData(periodKey = "this_month", { force = false } = {}) {
   const cid = getActiveCompanyId?.() || window.CURRENT_COMPANY_ID;
   if (!cid) return null;
 
-  const cacheKey = `${cid}::${periodKey}`;
+  // Include custom dates in cache key so different custom ranges don't collide
+  const cp = (periodKey === "custom") ? (window._fsCustomPeriod || {}) : {};
+  const cacheKey = `${cid}::${periodKey}::${cp.from || ""}::${cp.to || ""}`;
 
   if (!force && window.__FS_DASHBOARD_CACHE__ && window.__FS_DASHBOARD_CACHE_KEY__ === cacheKey) {
     return window.__FS_DASHBOARD_CACHE__;
   }
 
+  const periodParams = resolvePeriodParams(periodKey);
+
   const snap = await apiFetch(
     ENDPOINTS.dashboardSnapshot(cid, {
-      preset: periodKey,
+      ...periodParams,
       method: "direct",
     })
   );
@@ -20683,13 +20701,97 @@ async function renderAnalysisSummaryPanel(periodKey = "this_month") {
   const snap = await getDashboardSnapshot(periodKey);
   if (!snap) return;
 
+  const pnl = snap?.pnl || {};
+  const bs = snap?.balanceSheet || {};
+  const cf = snap?.cashflow || {};
+  const kpis = snap?.kpis || {};
+  const trends = snap?.trends || {};
   const items = Array.isArray(snap?.insights) ? snap.insights : [];
-  const html = items.length
-    ? `<ul class="list-disc ml-4 space-y-2 text-slate-600">${items.map(x => `<li>${x}</li>`).join("")}</ul>`
-    : `<div class="text-slate-500">No analysis available yet.</div>`;
+
+  // Build visual KPI cards
+  const kpiCards = [
+    { label: "Revenue", value: Number(pnl.revenue || 0), color: "#047857" },
+    { label: "Net Profit", value: Number(pnl.netProfit || kpis.netProfit || 0), color: pnl.netProfit >= 0 ? "#047857" : "#be123c" },
+    { label: "Cash", value: Number(kpis.cash || 0), color: "#0284c7" },
+    { label: "AR Outstanding", value: Number(kpis.ar || 0), color: "#b45309" },
+    { label: "AP Outstanding", value: Number(kpis.ap || 0), color: "#b45309" },
+    { label: "Net Margin", value: Number(pnl.netMarginPct || 0), suffix: "%", color: pnl.netMarginPct >= 10 ? "#047857" : "#be123c" },
+  ];
+
+  // Mini trend bar chart from trend data
+  const revTrend = trends.revenue || [];
+  const expTrend = trends.expenses || [];
+  const profitTrend = trends.profit || [];
+
+  const trendLabels = revTrend.map(t => t.label || t.period || "");
+  const maxVal = Math.max(
+    ...revTrend.map(t => Math.abs(Number(t.value || 0))),
+    ...expTrend.map(t => Math.abs(Number(t.value || 0))),
+    ...profitTrend.map(t => Math.abs(Number(t.value || 0))),
+    1
+  );
+
+  function barRow(label, data, color) {
+    const bars = data.map(t => {
+      const v = Number(t.value || 0);
+      const h = Math.max(2, Math.abs(v) / maxVal * 60);
+      const dir = v >= 0 ? "up" : "down";
+      return `<div style="flex:1;display:flex;flex-direction:column;align-items:center;justify-content:flex-end;height:60px">
+        <div style="width:70%;height:${h}px;background:${color};border-radius:3px 3px 0 0;opacity:.85;min-height:2px"></div>
+      </div>`;
+    }).join("");
+    return `
+      <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px">
+        <div style="width:60px;font-size:10px;font-weight:600;color:#64748b;text-align:right">${label}</div>
+        <div style="flex:1;display:flex;gap:2px;align-items:flex-end;height:60px">${bars}</div>
+      </div>
+    `;
+  }
+
+  // Insight cards (split into 2 columns)
+  const insightHtml = items.length
+    ? `<div style="display:grid;grid-template-columns:repeat(2,1fr);gap:4px 12px;margin-top:8px">
+        ${items.slice(0, 8).map(x => `<div style="font-size:11px;color:#475569;padding:3px 0;border-bottom:1px dashed rgba(148,163,184,.2)">${x}</div>`).join("")}
+      </div>`
+    : `<div style="color:#94a3b8;font-size:11px;padding:8px 0">No insights available for this period.</div>`;
+
+  const html = `
+    <div style="padding:12px 16px">
+      <!-- KPI Cards Row -->
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:14px">
+        ${kpiCards.map(k => `
+          <div style="background:#f8fafc;border-radius:8px;padding:8px 10px;border-left:3px solid ${k.color}">
+            <div style="font-size:9px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#94a3b8">${k.label}</div>
+            <div style="font-size:15px;font-weight:800;color:${k.color};font-variant-numeric:tabular-nums;margin-top:2px">
+              ${k.suffix === "%" ? Number(k.value).toFixed(1) + "%" : fmtMoney(k.value)}
+            </div>
+          </div>
+        `).join("")}
+      </div>
+
+      <!-- Mini Bar Chart -->
+      ${trendLabels.length > 0 ? `
+        <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;margin-bottom:12px">
+          <div style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#64748b;margin-bottom:6px">Trend Overview</div>
+          ${barRow("Revenue", revTrend, "#047857")}
+          ${barRow("Expenses", expTrend, "#be123c")}
+          ${barRow("Profit", profitTrend, "#7c3aed")}
+          <div style="display:flex;gap:2px;margin-left:68px">
+            ${trendLabels.map(l => `<div style="flex:1;text-align:center;font-size:8px;color:#94a3b8;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${l}</div>`).join("")}
+          </div>
+        </div>
+      ` : ""}
+
+      <!-- Insights -->
+      <div style="background:#fff;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px">
+        <div style="font-size:10px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#64748b;margin-bottom:4px">Key Insights</div>
+        ${insightHtml}
+      </div>
+    </div>
+  `;
 
   showAnalysisTextMode({
-    title: "Brief Financial Analysis",
+    title: "Financial Analysis",
     subtitle: snap?.meta?.label || "Selected period",
     html,
   });
@@ -21010,8 +21112,12 @@ async function loadDashboard() {
   bindChangePasswordForm();
 
   async function refreshDashboardByPeriod() {
+    // Clear dashboard data cache so fresh data is fetched for the new period
+    window.__FS_DASHBOARD_CACHE__ = null;
+    window.__FS_DASHBOARD_CACHE_KEY__ = "";
+
     await safeWidget("Main KPIs", window.renderDashboardKPIs, CURRENT_PERIOD_KEY);
-    await safeWidget("Month-end close", window.renderMonthEndClose);
+    await safeWidget("Month-end close", window.renderMonthEndClose, CURRENT_PERIOD_KEY);
     await safeWidget("AR aging snapshot", window.renderARAgingSnapshot, CURRENT_PERIOD_KEY);
     await safeWidget("AP aging snapshot", window.renderAPAgingSnapshot, CURRENT_PERIOD_KEY);
     await safeWidget("Fixed assets snapshot", window.renderFixedAssetsSnapshot, CURRENT_PERIOD_KEY);
@@ -21276,8 +21382,8 @@ async function renderDashboardKPIs(periodKey = "this_month") {
     //  doesn't take down the whole KPI strip)
     const [tbMiniRes, pnlMiniRes, vatSummaryRes,
            prevTbMiniRes, prevPnlMiniRes, prevVatSummaryRes] = await Promise.allSettled([
-      apiFetch(ENDPOINTS.trialBalanceMini(cid, { preset: periodKey })),
-      apiFetch(ENDPOINTS.pnlMini(cid, null, null, { preset: periodKey })),
+      apiFetch(ENDPOINTS.trialBalanceMini(cid, resolvePeriodParams(periodKey))),
+      apiFetch(ENDPOINTS.pnlMini(cid, null, null, resolvePeriodParams(periodKey))),
       (typeof ENDPOINTS.vatSummary === "function" && vatFrom && vatTo)
         ? apiFetch(ENDPOINTS.vatSummary(cid, vatFrom, vatTo))
         : Promise.resolve(null),
@@ -30149,14 +30255,30 @@ async function renderCFSummary(periodKey = CURRENT_PERIOD_KEY) {
 // P&L and Balance Sheet mini cards
 // ==============================
 function buildMiniPeriodParams(periodKey) {
-  const pr = computePeriodRange(periodKey) || {};
-  const label = pr.label || periodKey;
+  // Use resolvePeriodParams which reads window._fsCustomPeriod for "custom"
+  const params = resolvePeriodParams(periodKey);
 
-  // calendar mode
-  if (pr.from && pr.to) return { label, params: { from: pr.from, to: pr.to } };
+  // Build label
+  let label = periodKey;
+  if (periodKey === "custom") {
+    const cp = window._fsCustomPeriod || {};
+    label = cp.from && cp.to ? `${cp.from} → ${cp.to}` : "Custom period range";
+  } else {
+    // Human-readable label for presets
+    const labels = {
+      this_month: "This month",
+      prev_month: "Previous month",
+      this_quarter: "This quarter",
+      prev_quarter: "Previous quarter",
+      last_2_quarters: "Last 2 quarters",
+      ytd: "Year to date",
+      this_year: "This financial year",
+      prev_year: "Previous financial year",
+    };
+    label = labels[periodKey] || periodKey;
+  }
 
-  // preset mode (backend-resolved)
-  return { label, params: { preset: pr.preset || periodKey } };
+  return { label, params };
 }
 
 async function renderPnLMini(periodKey = CURRENT_PERIOD_KEY) {
@@ -30408,22 +30530,20 @@ async function renderCashFlow(periodKey = CURRENT_PERIOD_KEY) {
   host.innerHTML = `<div class="text-xs text-slate-400">Loading Cash Flow…</div>`;
 
   try {
-    const pr = computePeriodRange(periodKey);
-    let label = pr?.label || periodKey;
+    // Use resolvePeriodParams to handle "custom" with window._fsCustomPeriod
+    const pp = resolvePeriodParams(periodKey);
+    let label = periodKey;
+    if (periodKey === "custom") {
+      const cp = window._fsCustomPeriod || {};
+      label = cp.from && cp.to ? `${cp.from} → ${cp.to}` : "Custom period range";
+    }
 
-    // ✅ build params hybrid-style (calendar => from/to, FY => preset)
     const params = {
       method: "direct",
       compare: "none",
       format: "json",
+      ...pp,
     };
-
-    if (pr?.from && pr?.to) {
-      params.from = pr.from;
-      params.to = pr.to;
-    } else {
-      params.preset = pr?.preset || periodKey;  // backend resolves FY
-    }
 
     // ✅ IMPORTANT: don't force from/to anymore (preset is valid now)
     const url = ENDPOINTS.journal.cashflowMini(cid, params);
@@ -30445,38 +30565,44 @@ async function renderCashFlow(periodKey = CURRENT_PERIOD_KEY) {
     const inv = rows.filter(r => r.section === "investing");
     const fin = rows.filter(r => r.section === "financing");
 
-    function renderSection(list, title) {
-      if (!list.length) return "";
-      const total = list.reduce((s, r) => s + (+r.amount || 0), 0);
+    // Mini summary: show only section totals (not individual line items)
+    function sectionTotal(list) {
+      return list.reduce((s, r) => s + (+r.amount || 0), 0);
+    }
 
-      const items = list.map(r => `
-        <div class="flex items-center justify-between text-xs">
-          <span class="truncate pr-2">${esc(r.label || "")}</span>
-          <span class="tabular-nums">${fmt(+r.amount || 0)}</span>
-        </div>
-      `).join("");
+    const opsTotal = sectionTotal(ops);
+    const invTotal = sectionTotal(inv);
+    const finTotal = sectionTotal(fin);
+    const netChange = opsTotal + invTotal + finTotal;
 
-      return `
-        <div class="mt-1">
-          <div class="text-xs font-semibold text-slate-500 mb-1">${esc(title)}</div>
-          ${items}
-          <div class="border-t pt-1 mt-1 flex items-center justify-between text-xs font-semibold">
-            <span>Net ${esc(title)}</span>
-            <span class="tabular-nums">${fmt(total)}</span>
-          </div>
-        </div>
-      `;
+    function fmtColored(val) {
+      const color = val >= 0 ? "#047857" : "#be123c";
+      const sign = val >= 0 ? "+" : "";
+      return `<span class="tabular-nums" style="color:${color};font-weight:700">${sign}${fmt(val)}</span>`;
     }
 
     host.innerHTML = `
-      <div class="space-y-2">
+      <div class="space-y-1">
         <div class="flex items-center justify-between text-[11px] text-slate-500 mb-1">
           <span>Period</span>
           <span class="truncate max-w-[65%] text-right">${esc(label)}</span>
         </div>
-        ${renderSection(ops, "Operating Activities")}
-        ${renderSection(inv, "Investing Activities")}
-        ${renderSection(fin, "Financing Activities")}
+        <div class="flex items-center justify-between text-xs">
+          <span style="color:#64748b">Operating</span>
+          ${fmtColored(opsTotal)}
+        </div>
+        <div class="flex items-center justify-between text-xs">
+          <span style="color:#64748b">Investing</span>
+          ${fmtColored(invTotal)}
+        </div>
+        <div class="flex items-center justify-between text-xs">
+          <span style="color:#64748b">Financing</span>
+          ${fmtColored(finTotal)}
+        </div>
+        <div class="border-t pt-1 mt-1 flex items-center justify-between text-xs font-bold">
+          <span>Net Change</span>
+          ${fmtColored(netChange)}
+        </div>
       </div>
     `;
   } catch (err) {
@@ -128671,6 +128797,12 @@ function bindCatalogQuickTabs() {
   if (!root || root.dataset.tabsBound === "1") return;
   root.dataset.tabsBound = "1";
 
+  // ── Hide/show internal cat3-tabs based on company type ──
+  // Manufacturing tab: only for manufacturing + restaurant industries
+  const mfgTabs = root.querySelectorAll('.cat3-tab[data-nav="manufacturing"]');
+  const isMfg = (typeof companyIsManufacturing === "function" && companyIsManufacturing());
+  mfgTabs.forEach(btn => { btn.style.display = isMfg ? "" : "none"; });
+
   root.querySelectorAll("[data-nav]").forEach(btn => {
     btn.addEventListener("click", () => {
       const route = btn.getAttribute("data-nav");
@@ -144067,6 +144199,30 @@ function renderGoodsReceiptsTable(items = []) {
     return;
   }
 
+  // Format date nicely (YYYY-MM-DD → DD Mon YYYY)
+  const fmtDate = (d) => {
+    const s = String(d || "").slice(0, 10);
+    if (!s) return "—";
+    try {
+      const dt = new Date(s + "T00:00:00");
+      return dt.toLocaleDateString("en-GB", { day: "2-digit", month: "short", year: "numeric" });
+    } catch { return s; }
+  };
+
+  // Try many possible vendor field names
+  const getVendor = (r) => {
+    return r.vendor_name || r.supplier_name || r.party_name || r.counterparty_name ||
+      r.vendor?.name || r.supplier?.name || r.party?.name ||
+      r.linked_vendor_name || r.vendor_id || "—";
+  };
+
+  // Try many possible amount field names
+  const getAmount = (r) => {
+    const v = Number(r.total_amount || r.gross_amount || r.net_amount || r.amount ||
+      r.lines_total || r.receipt_amount || r.value || 0);
+    return v;
+  };
+
   mount.innerHTML = `
     <div class="overflow-auto">
       <table class="w-full text-xs">
@@ -144081,12 +144237,16 @@ function renderGoodsReceiptsTable(items = []) {
         </thead>
         <tbody>
           ${items.map(r => `
-            <tr class="border-b">
-              <td class="px-2 py-2">${esc(r.ref || r.grn_no || `GRN-${r.id || ""}`)}</td>
-              <td class="px-2 py-2">${esc(String(r.tx_date || r.date || "").slice(0, 10))}</td>
-              <td class="px-2 py-2">${esc(r.vendor_name || r.supplier_name || r.vendor_id || "—")}</td>
-              <td class="px-2 py-2">${esc(r.grni_status || r.status || "—")}</td>
-              <td class="px-2 py-2 text-right">${fmtMoney?.(r.total_amount || r.amount || 0) || Number(r.total_amount || r.amount || 0).toFixed(2)}</td>
+            <tr class="border-b hover:bg-slate-50 cursor-pointer" data-tx-id="${r.id || ""}">
+              <td class="px-2 py-2 font-medium">${esc(r.ref || r.grn_no || `GRN-${r.id || ""}`)}</td>
+              <td class="px-2 py-2 whitespace-nowrap">${fmtDate(r.tx_date || r.date)}</td>
+              <td class="px-2 py-2">${esc(getVendor(r))}</td>
+              <td class="px-2 py-2">
+                <span style="font-size:10px;padding:2px 8px;border-radius:99px;background:#ecfdf5;color:#047857;border:1px solid #a7f3d0">
+                  ${esc(r.grni_status || r.status || "posted")}
+                </span>
+              </td>
+              <td class="px-2 py-2 text-right tabular-nums">${fmtMoney?.(getAmount(r)) || getAmount(r).toFixed(2)}</td>
             </tr>
           `).join("")}
         </tbody>
@@ -152933,7 +153093,7 @@ async function renderMonthEndClose(periodKey = "this_month") {
     bar.style.width = `${pct}%`;
 
     list.innerHTML = steps
-      .map(s => `<li>${s.done ? "☑" : "☐"} ${s.label}</li>`)
+      .map(s => `<li class="${s.done ? "done" : ""}">${s.label}</li>`)
       .join("");
   } catch (e) {
     console.error("renderMonthEndClose error:", e);
@@ -153039,19 +153199,56 @@ async function renderInventorySnapshot(periodKey = "this_month") {
   const a = $("#invAlerts");
   if (!v || !s || !d || !a) return;
 
+  const cid = getActiveCompanyId?.() || window.CURRENT_COMPANY_ID;
+  if (!cid) {
+    v.textContent = money(0);
+    s.textContent = "0";
+    d.textContent = "0";
+    a.textContent = "0";
+    return;
+  }
+
   try {
-    const snap = await getDashboardData(periodKey);
-    const inv = snap?.inventory || {};
+    // Fetch inventory valuation directly (dashboard snapshot has no inventory field)
+    const valParams = new URLSearchParams();
+    valParams.set("as_of", new Date().toISOString().slice(0, 10));
+    const valData = await apiFetch(ENDPOINTS.inventory.valuation(cid, valParams.toString()));
 
-    const value = Number(inv.value || 0);
-    const skus = Number(inv.skus || 0);
-    const days = Number(inv.days || 0);
-    const alerts = Number(inv.alerts || 0);
+    const valItems = valData?.items || [];
+    const totalValue = Number(valData?.total_value || 0);
+    const skuCount = valItems.length;
 
-    v.textContent = money(value);
-    s.textContent = String(skus);
-    d.textContent = String(days);
-    a.textContent = String(alerts);
+    // Low stock alerts: count items with on_hand <= 0
+    let lowAlerts = 0;
+    valItems.forEach(i => {
+      if (Number(i.on_hand || 0) <= 0) lowAlerts++;
+    });
+
+    // Days of stock: rough estimate (total value / average daily COGS)
+    // Falls back to "—" if no COGS data
+    let daysStock = "—";
+    try {
+      const snap = await getDashboardData(periodKey);
+      const cogs = Number(snap?.pnl?.cogs || 0);
+      if (cogs > 0 && totalValue > 0) {
+        // Period is typically a month, so daily COGS = cogs / 30
+        const dailyCogs = cogs / 30;
+        daysStock = String(Math.round(totalValue / dailyCogs));
+      }
+    } catch {}
+
+    v.textContent = money(totalValue);
+    s.textContent = String(skuCount);
+    d.textContent = daysStock;
+    a.textContent = String(lowAlerts);
+
+    // Update alert color: only amber if alerts > 0
+    if (lowAlerts > 0) {
+      a.classList.add("ckp-warn");
+    } else {
+      a.classList.remove("ckp-warn");
+      a.classList.add("ckp-pos");
+    }
   } catch (e) {
     console.error("renderInventorySnapshot error:", e);
     v.textContent = money(0);
