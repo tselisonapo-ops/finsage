@@ -84827,7 +84827,11 @@ async function saveEditModal() {
     if (!host) return;
 
     const active = employees.filter(e => String(e.status||e.employment_status||"active").toLowerCase() === "active");
-    const recent = active.slice(0, 6);
+    // Show up to 9 employees so the Team Snapshot column fills the
+    // vertical space next to Recent Payroll Runs (5 rows) and the
+    // Management Shortcut stack (5 buttons). 6 left the middle column
+    // much shorter than its siblings, producing a big blank gap below.
+    const recent = active.slice(0, 9);
 
     if (recent.length === 0) {
       host.innerHTML = `
@@ -106431,13 +106435,40 @@ function renderPayrollPayeRunClearing(
       $("revMilestoneAllocatedAmount").value = pj.milestone_allocated_amount ?? "";
     }
 
-    if ($("revPerformanceStartDate")) {
-      $("revPerformanceStartDate").value = toDateInputValue(pj.performance_start_date);
+    // ✅ Time-elapsed performance dates — write to the actual DOM IDs
+    // (revElapsedStartDate / revElapsedEndDate). The previous code wrote
+    // to revPerformanceStartDate / revPerformanceEndDate which don't
+    // exist, so editing a time-elapsed obligation always showed empty
+    // date fields. Also restore billing cycle, time basis and notes,
+    // then re-run the elapsed-progress calculator so the read-only
+    // Elapsed Days / Completion % fields stay in sync.
+    if ($("revElapsedStartDate")) {
+      $("revElapsedStartDate").value = toDateInputValue(
+        pj.performance_start_date || o?.performance_start_date
+      );
     }
 
-    if ($("revPerformanceEndDate")) {
-      $("revPerformanceEndDate").value = toDateInputValue(pj.performance_end_date);
+    if ($("revElapsedEndDate")) {
+      $("revElapsedEndDate").value = toDateInputValue(
+        pj.performance_end_date || o?.performance_end_date
+      );
     }
+
+    if ($("revElapsedBillingCycle")) {
+      $("revElapsedBillingCycle").value = pj.billing_cycle || "";
+    }
+
+    if ($("revElapsedBasis")) {
+      $("revElapsedBasis").value = pj.time_basis || "calendar_days";
+    }
+
+    if ($("revElapsedNotes")) {
+      $("revElapsedNotes").value = pj.progress_notes || "";
+    }
+
+    // Recompute the read-only elapsed-days / completion-% now that the
+    // dates are populated. Safe to call — it no-ops if any date is missing.
+    try { calculateElapsedProgress?.(); } catch (_) { /* non-fatal */ }
 
     if ($("revProjectTaskId")) {
       $("revProjectTaskId").value =
@@ -107521,11 +107552,18 @@ async function renderContractPreview(c = {}) {
         milestoneSetupBlock?.classList.remove("hidden");
         expectedCostWrap?.classList.remove("hidden");
       } else if (method === "time_elapsed") {
+        // Time-elapsed measures progress by elapsed days vs. total days;
+        // expected total cost is NOT used in this flow, so keep the
+        // block hidden and zero the input so no stale value is sent.
         timeElapsedBlock?.classList.remove("hidden");
-        expectedCostWrap?.classList.remove("hidden");
+        expectedCostWrap?.classList.add("hidden");
+        if ($("revExpectedCost")) $("revExpectedCost").value = "0.00";
       } else if (method === "manual") {
+        // Manual progress is entered directly as a percentage; expected
+        // total cost is not part of this flow either.
         manualBlock?.classList.remove("hidden");
-        expectedCostWrap?.classList.remove("hidden");
+        expectedCostWrap?.classList.add("hidden");
+        if ($("revExpectedCost")) $("revExpectedCost").value = "0.00";
       }
 
       if (pitTrigger) pitTrigger.value = "";
@@ -109531,11 +109569,42 @@ async function renderContractPreview(c = {}) {
         collectObligationMilestonesFromUI();
     }
 
+      // ✅ Time Elapsed — read from the ACTUAL input IDs that exist in
+      // the DOM (revElapsedStartDate / revElapsedEndDate). The previous
+      // code read from revPerformanceStartDate / revPerformanceEndDate
+      // which do not exist, so the values were always null and the
+      // backend rejected the obligation. Also capture billing cycle,
+      // time basis and progress notes so the full time-elapsed config
+      // round-trips to the backend.
       if (method === "time_elapsed") {
-        payload_json.performance_start_date = $("revPerformanceStartDate")?.value || null;
-        payload_json.performance_end_date = $("revPerformanceEndDate")?.value || null;
+        payload_json.performance_start_date = $("revElapsedStartDate")?.value || null;
+        payload_json.performance_end_date   = $("revElapsedEndDate")?.value   || null;
+        payload_json.billing_cycle          = $("revElapsedBillingCycle")?.value || null;
+        payload_json.time_basis             = $("revElapsedBasis")?.value        || null;
+        payload_json.progress_notes         = $("revElapsedNotes")?.value?.trim() || null;
       }
     }
+
+    // ✅ Time-elapsed / manual don't use Expected Total Cost in their
+    // flow — the field is hidden for those methods (see
+    // toggleObligationFields). Force 0 so the backend doesn't reject
+    // the obligation on a stale value left in the input.
+    const usesExpectedCost =
+      timing === "over_time" &&
+      ["cost_to_cost", "units", "units_delivered", "milestone"].includes(method);
+
+    // ✅ The backend `_normalize_obligation_payload` reads
+    // performance_start_date / performance_end_date from the TOP-LEVEL
+    // body (body.get("performance_start_date")), not from payload_json.
+    // Mirror the values to top-level so they survive normalization.
+    const performanceStartDate =
+      (timing === "over_time" && method === "time_elapsed")
+        ? ($("revElapsedStartDate")?.value || null)
+        : null;
+    const performanceEndDate =
+      (timing === "over_time" && method === "time_elapsed")
+        ? ($("revElapsedEndDate")?.value || null)
+        : null;
 
     return {
       obligation_code: $("revObligationCode")?.value?.trim() || picked?.code || "",
@@ -109546,10 +109615,13 @@ async function renderContractPreview(c = {}) {
       standalone_selling_price: num($("revSSP")?.value),
       allocated_transaction_price: num($("revAllocatedPrice")?.value),
 
-      expected_total_cost:
-        timing === "over_time"
-          ? num($("revExpectedCost")?.value)
-          : null,
+      expected_total_cost: usesExpectedCost
+        ? num($("revExpectedCost")?.value)
+        : 0,
+
+      // ✅ Top-level performance dates — required by backend normalizer
+      performance_start_date: performanceStartDate,
+      performance_end_date: performanceEndDate,
 
       progress_percent:
         timing === "over_time" && method === "manual"

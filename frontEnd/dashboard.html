@@ -34634,33 +34634,42 @@ body{
                  Combines the previously stacked "Recent Runs + Statutory" and
                  "Live Shortcuts + Team Snapshot" rows into one wide row so
                  the dashboard stops being dominated by two big square cards.
-                 Layout (desktop): Recent Runs (1fr) | Team Snapshot (1.6fr) | Shortcuts (260px) -->
-            <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) 260px;gap:16px;margin-bottom:16px;align-items:start" class="pay5-main-row">
+                 Layout (desktop): Recent Runs (1fr) | Team Snapshot (1.6fr) | Shortcuts (260px)
+                 Columns stretch to the tallest sibling so there's no gap below
+                 the shorter Team Snapshot column. -->
+            <div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr) 260px;gap:16px;margin-bottom:16px;align-items:stretch" class="pay5-main-row">
 
-              <!-- LEFT: Recent Payroll Runs -->
-              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px;min-width:0">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+              <!-- LEFT: Recent Payroll Runs — flex-column panel so the
+                   list can grow to fill the stretched height alongside
+                   the Team Snapshot and Shortcut columns. -->
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px;min-width:0;display:flex;flex-direction:column">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex:0 0 auto">
                   <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Recent Payroll Runs</h4>
                   <button type="button" class="payroll-link" data-payroll-goto="runs" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">View all →</button>
                 </div>
-                <div id="pay5RecentRuns" style="display:flex;flex-direction:column;gap:8px"></div>
+                <div id="pay5RecentRuns" style="display:flex;flex-direction:column;gap:8px;flex:1 1 auto;justify-content:flex-start"></div>
               </div>
 
-              <!-- MIDDLE: Team Snapshot -->
-              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px;min-width:0">
-                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+              <!-- MIDDLE: Team Snapshot — flex-column panel so the inner
+                   grid grows to fill the stretched height and employee
+                   tiles distribute evenly alongside the sibling columns. -->
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px;min-width:0;display:flex;flex-direction:column">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px;flex:0 0 auto">
                   <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Team Snapshot</h4>
                   <button type="button" class="payroll-link" data-payroll-goto="employees" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">View all →</button>
                 </div>
-                <div id="pay5TeamSnapshot" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px">
+                <div id="pay5TeamSnapshot" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:10px;flex:1 1 auto;grid-auto-rows:1fr;align-content:start">
                   <div class="pay5-shimmer" style="height:80px;border-radius:10px"></div>
                   <div class="pay5-shimmer" style="height:80px;border-radius:10px"></div>
                   <div class="pay5-shimmer" style="height:80px;border-radius:10px"></div>
                 </div>
               </div>
 
-              <!-- RIGHT: Management Shortcut Cards (vertical stack) -->
-              <div class="pay5-panel" style="display:flex;flex-direction:column;gap:8px">
+              <!-- RIGHT: Management Shortcut Cards (vertical stack) —
+                   buttons distribute evenly across the stretched height
+                   via justify-content:space-between so the column
+                   balances visually with its siblings. -->
+              <div class="pay5-panel" style="display:flex;flex-direction:column;gap:8px;justify-content:space-between">
                 <button type="button" class="payroll-dashboard-action pay5-shortcut" data-payroll-goto="employees" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;text-align:left">
                   <div style="min-width:0">
                     <strong style="font-size:13px;color:#0f172a;display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">Manage Employees</strong>
