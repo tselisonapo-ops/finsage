@@ -133,7 +133,11 @@ class TestAICopilotService(unittest.TestCase):
         )
         fake_client.interactions.create.side_effect = [turn1, turn2]
 
-        with patch.object(svc, "_create_client", return_value=fake_client):
+        with patch.object(
+            svc,
+            "_provider_order",
+            return_value=[{"name": "gemini", "model": "gemini-4-hydrogen"}],
+        ), patch.object(svc, "_create_client", return_value=fake_client):
             res = svc.run_copilot_chat(db, 42, "What is my YTD profit?")
 
         self.assertTrue(res["ok"])
@@ -187,7 +191,11 @@ class TestAICopilotService(unittest.TestCase):
         ]
         fake_client.interactions.create.side_effect = [iter(stream_turn1), iter(stream_turn2)]
 
-        with patch.object(svc, "_create_client", return_value=fake_client):
+        with patch.object(
+            svc,
+            "_provider_order",
+            return_value=[{"name": "gemini", "model": "gemini-4-hydrogen"}],
+        ), patch.object(svc, "_create_client", return_value=fake_client):
             events = list(svc.stream_copilot_chat(db, 7, "Check AR aging"))
 
         types = [e["type"] for e in events]
@@ -232,7 +240,11 @@ class TestAICopilotService(unittest.TestCase):
             usage=SimpleNamespace(total_input_tokens=200, total_output_tokens=80, total_tokens=280),
         )
 
-        with patch.object(svc, "_create_client", return_value=fake_client):
+        with patch.object(
+            svc,
+            "_provider_order",
+            return_value=[{"name": "gemini", "model": "gemini-4-hydrogen"}],
+        ), patch.object(svc, "_create_client", return_value=fake_client):
             res = svc.generate_executive_brief(db, 42, preset="ytd")
 
         self.assertTrue(res["ok"])
@@ -310,7 +322,7 @@ class TestAICopilotRoutes(unittest.TestCase):
                 json={"message": "Summarize P&L"},
             )
             self.assertEqual(r_unconf.status_code, 503)
-            self.assertEqual(r_unconf.get_json()["code"], "GEMINI_NOT_CONFIGURED")
+            self.assertEqual(r_unconf.get_json()["code"], "AI_PROVIDER_NOT_CONFIGURED")
 
     def test_stream_and_brief_routes(self):
         p1, p2, p3, p4, p5 = self._with_mock_auth(10)
