@@ -14645,7 +14645,7 @@ async function switchScreen(
                 apTopRow.classList.add("ap3-force-hide");
                 apTopRow.style.display = "none";
               }
-              hideAPBillUploadSections?.();
+              window.hideAPBillUploadSections?.();
             }
           }
         }, 300);
@@ -166729,6 +166729,7 @@ async function bootstrapApp(currentUser) {
         }
       });
     }
+    window.hideAPBillUploadSections = hideAPBillUploadSections;
 
     // Show the bill upload/scan section as its own view (hides the bill form, shows only the upload area)
     function showAPBillUploadView() {

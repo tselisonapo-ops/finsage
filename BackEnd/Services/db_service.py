@@ -156925,29 +156925,37 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         LIMIT %s OFFSET %s;
         """
 
-        # Insert the sub-query company_id params before LIMIT/OFFSET
-        # We need to insert 5 copies of company_id for the 5 sub-queries
-        # The params list currently has: [company_id, ...status/search..., limit, offset]
-        # We need to insert company_id × 5 before limit/offset
+        # ── Build params in SQL string order ──
+        # The %s placeholders appear in the SQL in this order:
+        #   1. Sub-query 1 (budget_lines): WHERE company_id = %s
+        #   2. Sub-query 2 (material):     WHERE company_id = %s
+        #   3. Sub-query 3 (expenses):     WHERE company_id = %s
+        #   4. Sub-query 4 (labour):       WHERE company_id = %s
+        #   5. Sub-query 5 (tasks):        WHERE company_id = %s
+        #   6. Main WHERE: p.company_id = %s
+        #   7. (optional) status filter:   LOWER(p.status) = LOWER(%s)
+        #   8. (optional) search:          3 × LIKE %s
+        #   9. LIMIT %s
+        #  10. OFFSET %s
 
         final_params = []
-        idx = 0
-        # First param is always company_id (for the main WHERE)
-        final_params.append(params[0])
-        idx = 1
 
-        # Add status/search params if present
-        if status_filter:
-            final_params.append(params[idx])
-            idx += 1
-        if search:
-            final_params.extend(params[idx:idx+3])
-            idx += 3
-
-        # Add 5 × company_id for sub-queries
+        # 1-5: Sub-query company_id params (appear first in SQL string)
         final_params.extend([int(company_id)] * 5)
 
-        # Add limit + offset
+        # 6: Main WHERE company_id
+        final_params.append(int(company_id))
+
+        # 7: Status filter (if present)
+        if status_filter:
+            final_params.append(status_filter)
+
+        # 8: Search params (if present)
+        if search:
+            search_pct = f"%{search}%"
+            final_params.extend([search_pct, search_pct, search_pct])
+
+        # 9-10: LIMIT and OFFSET
         final_params.append(limit)
         final_params.append(offset)
 
