@@ -121673,6 +121673,11 @@ class DatabaseService:
                                 if obligation_id is not None
                                 else None
                             ),
+                            # The obligation came straight from the invoice
+                            # line (revenue_obligation_id) — treat it as an
+                            # explicit tag so periodic contracts do not
+                            # downgrade it into the contract-level pool.
+                            "explicit_obligation_tag": obligation_id is not None,
                             "event_date": inv_date,
                             "event_type": "invoice",
                             "source_invoice_id": int(invoice_id),
@@ -147105,6 +147110,16 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             elif obligation_id is not None:
                 obligation_id = int(obligation_id)
 
+            # True when the caller explicitly targeted an obligation (e.g. an
+            # invoice line created from the obligation's billable preview, or
+            # an obligation-tagged AR invoice line). Such explicit tags must
+            # survive the periodic-billing contract-level downgrade below,
+            # otherwise every obligation-linked invoice lands in the
+            # contract-level billing pool and gets spread proportionally
+            # across ALL obligations by _allocated_obligation_billed_to_date,
+            # corrupting each obligation's billed_to_date / available_to_bill.
+            explicit_obligation_tag = bool(data.get("explicit_obligation_tag")) and obligation_id is not None
+
             amount = float(data.get("amount") or 0.0)
             event_type = (data.get("event_type") or "invoice").strip().lower()
 
@@ -147205,7 +147220,18 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     payload_json["billing_level"] = "obligation"
 
             elif method == "periodic":
-                if obligation_id is not None and not allow_obligation_override:
+                # Periodic billing is contract-level by default, but an
+                # explicitly obligation-tagged billing event (invoice line
+                # carrying revenue_obligation_id) must keep its obligation:
+                # the caller deliberately billed that obligation. Only
+                # auto-downgrade untagged events, or tagged events when the
+                # contract explicitly enabled allow_obligation_override =
+                # False AND the tag was not explicit.
+                if (
+                    obligation_id is not None
+                    and not allow_obligation_override
+                    and not explicit_obligation_tag
+                ):
                     obligation_id = None
                 payload_json["billing_level"] = "contract" if obligation_id is None else "obligation"
 
@@ -151886,6 +151912,15 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         if available_to_bill < Decimal("0.00"):
             available_to_bill = Decimal("0.00")
 
+        # Over-time obligation holding recognised-but-unbilled revenue
+        # (contract asset). True whenever the obligation is over_time and a
+        # recognised amount is still available to bill, independent of the
+        # contract-level settlement pattern (see "ui" block below).
+        has_billable_recognized = bool(
+            timing == "over_time"
+            and available_to_bill > Decimal("0.00")
+        )
+
         linked_invoice = self._get_latest_revenue_obligation_invoice_link(
             company_id=int(company_id),
             obligation_id=int(obligation_id),
@@ -151940,13 +151975,22 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             } if linked_invoice else None,
 
             "ui": {
-                "view_only": bool(timing == "over_time" and settlement_pattern == "revenue_before_billing"),
+                # An over-time obligation with recognised-but-unbilled revenue
+                # (contract asset) is billable against the asset regardless of
+                # the contract's nominal settlement pattern: the invoice
+                # posting position (calculate_revenue_billing_position)
+                # releases the contract asset or increases the contract
+                # liability from the ACTUAL billed-vs-recognized position, not
+                # from the settlement pattern. Requiring
+                # settlement_pattern == "revenue_before_billing" here used to
+                # hide "Available to bill" for over-time obligations on
+                # periodic/billing-first contracts that legitimately hold a
+                # contract asset after a recognition run.
+                "view_only": has_billable_recognized,
                 "has_linked_invoice": bool(linked_invoice and linked_invoice.get("invoice_id")),
-                "can_create_invoice": bool(
-                    timing == "over_time"
-                    and settlement_pattern == "revenue_before_billing"
-                    and available_to_bill > Decimal("0.00")
-                    # and not (linked_invoice and linked_invoice.get("invoice_id"))
+                "can_create_invoice": has_billable_recognized,
+                "settlement_pattern_allows_obligation_billing": bool(
+                    settlement_pattern == "revenue_before_billing"
                 ),
             },
         }

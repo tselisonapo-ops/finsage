@@ -2325,6 +2325,9 @@ def record_invoice_revenue_billing_and_allocation(
             "event_type": "invoice",
             "source_invoice_id": int(invoice_id),
             "obligation_id": billing_obligation_id,
+            # Obligation tag derived from the invoice lines — explicit when
+            # present (see record_revenue_billing_event).
+            "explicit_obligation_tag": billing_obligation_id is not None,
             "amount": billing_amount,
             "currency": inv.get("currency") or "USD",
             "notes": f"From AR invoice {inv.get('number') or invoice_id}",
@@ -11193,6 +11196,9 @@ def create_invoice(cid: int):
                             "event_type": "invoice",
                             "source_invoice_id": int(invoice_id),
                             "obligation_id": billing_obligation_id,
+                            # Obligation tag derived from the invoice lines —
+                            # explicit when present (see record_revenue_billing_event).
+                            "explicit_obligation_tag": billing_obligation_id is not None,
                             "amount": billing_amount,
                             "currency": inv.get("currency") or header.get("currency") or "USD",
                             "notes": f"From AR invoice {inv.get('number') or invoice_id}",

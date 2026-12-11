@@ -107929,17 +107929,37 @@ async function renderContractPreview(c = {}) {
     emptyEl.classList.add("hidden");
     wrapEl.classList.remove("hidden");
 
+    const timingLc = String(p.recognition_timing || "").trim().toLowerCase();
     const pattern = String(p.settlement_pattern || "").trim().toLowerCase();
-    toggleRevenueBillingMode(pattern);
+    const availableNum = Number(p.available_to_bill || 0);
+
+    // Over-time obligation with recognised-but-unbilled revenue (contract
+    // asset): always billable against the asset, regardless of the contract's
+    // nominal settlement pattern. Invoice posting derives the journal
+    // treatment (asset release vs liability increase) from the ACTUAL
+    // billed-vs-recognized position via calculate_revenue_billing_position,
+    // not from the settlement pattern, so showing the "Available to bill"
+    // card here is accounting-safe.
+    // cash_before_service keeps its own card: the recognised amount is
+    // typically already settled in cash, so billing it again would
+    // double-collect.
+    const hasBillableAsset =
+      timingLc === "over_time" &&
+      availableNum > 0 &&
+      pattern !== "cash_before_service";
+
+    const cardPattern = hasBillableAsset ? "revenue_before_billing" : pattern;
+
+    toggleRevenueBillingMode(cardPattern);
 
     if (cardTitle) {
       cardTitle.textContent =
-        pattern === "billing_before_revenue" || pattern === "cash_before_service"
+        cardPattern === "billing_before_revenue" || cardPattern === "cash_before_service"
           ? "Billing History / Allocation"
           : "Billing Preview";
     }
 
-    if (pattern === "revenue_before_billing") {
+    if (cardPattern === "revenue_before_billing") {
       setText("revBillPrevObligationName", p.obligation_name || "—");
       setText("revBillPrevSettlementPattern", p.settlement_pattern || "—");
       setText("revBillPrevTiming", p.recognition_timing || "—");
@@ -108015,7 +108035,7 @@ async function renderContractPreview(c = {}) {
       }
     }
 
-    else if (pattern === "billing_before_revenue") {
+    else if (cardPattern === "billing_before_revenue") {
       setText("revBillHistObligationName", p.obligation_name || "—");
       setText("revBillHistSettlementPattern", p.settlement_pattern || "—");
       setText("revBillHistAllocated", money(p.allocated_transaction_price || 0));
@@ -108052,7 +108072,7 @@ async function renderContractPreview(c = {}) {
       }
     }
 
-    else if (pattern === "cash_before_service") {
+    else if (cardPattern === "cash_before_service") {
       setText("revBillHistObligationName", p.obligation_name || "—");
       setText("revBillHistSettlementPattern", p.settlement_pattern || "—");
       setText("revBillHistAllocated", money(p.allocated_transaction_price || 0));
