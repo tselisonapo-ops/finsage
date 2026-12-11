@@ -84595,20 +84595,36 @@ async function saveEditModal() {
     setTxt("pay5KpiPostedRuns", String(postedRuns.length));
     setTxt("pay5KpiPostedSub", postedRuns.length === 1 ? "paid this period" : "paid this period");
 
-    // Next payday with countdown
+    // Next payday with countdown — be defensive about the date format.
+    // `payment_date` may arrive as "YYYY-MM-DD", "YYYY-MM-DDTHH:MM:SS",
+    // "YYYY-MM-DD HH:MM:SS" or even an RFC string; we normalise to a
+    // YYYY-MM-DD prefix before constructing a Date so we never produce
+    // "Invalid Date" / "NaNd ago".
     if (next) {
-      const paydayDate = new Date(next + "T00:00:00");
-      const today = new Date();
-      today.setHours(0,0,0,0);
-      const daysUntil = Math.round((paydayDate - today) / 86400000);
-      const dateStr = paydayDate.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
-      setTxt("pay5KpiNextPayday", dateStr);
-      if (daysUntil > 0) {
-        setTxt("pay5KpiNextPaydaySub", `${daysUntil} day${daysUntil === 1 ? "" : "s"} away`);
-      } else if (daysUntil === 0) {
-        setTxt("pay5KpiNextPaydaySub", "today!");
+      const isoPrefix = String(next).trim().match(/^(\d{4})-(\d{2})-(\d{2})/);
+      const paydayDate = isoPrefix
+        ? new Date(Number(isoPrefix[1]), Number(isoPrefix[2]) - 1, Number(isoPrefix[3]))
+        : new Date(next);
+
+      if (isNaN(paydayDate.getTime())) {
+        // Last-resort fallback: show the raw value rather than "Invalid Date"
+        setTxt("pay5KpiNextPayday", String(next).slice(0, 10));
+        setTxt("pay5KpiNextPaydaySub", "scheduled");
       } else {
-        setTxt("pay5KpiNextPaydaySub", `${Math.abs(daysUntil)}d ago`);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const daysUntil = Math.round((paydayDate - today) / 86400000);
+        const dateStr = (window.formatPayrollDate
+          ? window.formatPayrollDate(next, false)
+          : paydayDate.toLocaleDateString("en-GB", { day: "2-digit", month: "short" }));
+        setTxt("pay5KpiNextPayday", dateStr);
+        if (daysUntil > 0) {
+          setTxt("pay5KpiNextPaydaySub", `${daysUntil} day${daysUntil === 1 ? "" : "s"} away`);
+        } else if (daysUntil === 0) {
+          setTxt("pay5KpiNextPaydaySub", "today!");
+        } else {
+          setTxt("pay5KpiNextPaydaySub", `${Math.abs(daysUntil)}d ago`);
+        }
       }
     } else {
       setTxt("pay5KpiNextPayday", "—");
@@ -84620,6 +84636,13 @@ async function saveEditModal() {
 
     // ── Action Items ──
     renderPay5ActionItems(employees, runs, statutoryReturns);
+
+    // ── Payroll Flow Summary (new sections) ──
+    renderPay5FinancialSummary(runs);
+    renderPay5SetupSummary();
+    renderPay5RecentRuns(runs);
+    renderPay5StatutorySummary(statutoryReturns);
+    renderPay5IncentiveSummary();
 
     // ── Live shortcut counts ──
     setTxt("pay5ShortcutEmpCount", String(employees.length));
@@ -84852,6 +84875,213 @@ async function saveEditModal() {
         </div>
       `;
     }).join("");
+  }
+
+  // ═════════════════════════════════════════════════════════════════
+  // PAYROLL FLOW SUMMARY — financial totals, setup, recent runs,
+  // statutory status, incentives. Together these turn the dashboard
+  // into a true review of the entire payroll flow.
+  // ═════════════════════════════════════════════════════════════════
+
+  function pay5Money(v) {
+    const n = Number(v || 0);
+    return Number.isFinite(n)
+      ? (window.money ? window.money(n) : n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }))
+      : "0.00";
+  }
+
+  function renderPay5FinancialSummary(runs) {
+    const posted = (runs || []).filter(r =>
+      String(r.status || "").toLowerCase() === "posted"
+    );
+
+    const gross = posted.reduce((s, r) => s + Number(r.gross_pay || 0), 0);
+    const net = posted.reduce((s, r) => s + Number(r.net_pay || 0), 0);
+    const tax = posted.reduce(
+      (s, r) => s + Number(
+        r.total_paye || r.paye_tax || r.total_tax_withheld ||
+        r.employee_tax || r.total_paye_tax || 0
+      ),
+      0
+    );
+    const contrib = posted.reduce(
+      (s, r) => s + Number(r.total_employer_contributions || 0),
+      0
+    );
+
+    setTxt("pay5FinGross", pay5Money(gross));
+    setTxt("pay5FinNet", pay5Money(net));
+    setTxt("pay5FinTax", pay5Money(tax));
+    setTxt("pay5FinContrib", pay5Money(contrib));
+  }
+
+  function renderPay5SetupSummary() {
+    const host = document.getElementById("pay5SetupGrid");
+    if (!host) return;
+
+    const setup = payrollState.setup || {};
+    const taxAuthorities = payrollState.taxAuthorities || [];
+
+    const items = [
+      { label: "Tax Authorities",   value: taxAuthorities.length,         tab: "tax-admin" },
+      { label: "Departments",       value: (setup.departments || []).length,        tab: "settings" },
+      { label: "Positions",         value: (setup.positions || []).length,          tab: "settings" },
+      { label: "Earning Types",     value: (setup.earning_types || []).length,      tab: "settings" },
+      { label: "Deduction Types",   value: (setup.deduction_types || []).length,    tab: "settings" },
+      { label: "Contribution Types",value: (setup.contribution_types || []).length, tab: "settings" },
+      { label: "Benefit Types",     value: (setup.benefit_types || []).length,      tab: "employee-benefits" },
+      { label: "Leave Types",       value: (setup.leave_types || []).length,        tab: "settings" },
+      { label: "GL Mappings",       value: (setup.gl_mappings || []).length,        tab: "settings" },
+    ];
+
+    host.innerHTML = items.map(it => `
+      <div data-payroll-goto="${it.tab}" class="pay5-shortcut"
+        style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;cursor:pointer">
+        <div style="font-size:10px;color:#64748b">${esc(it.label)}</div>
+        <div style="font-size:18px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums;margin-top:2px">${it.value}</div>
+      </div>
+    `).join("");
+  }
+
+  function renderPay5RecentRuns(runs) {
+    const host = document.getElementById("pay5RecentRuns");
+    if (!host) return;
+
+    if (!runs || !runs.length) {
+      host.innerHTML = `<div style="color:#94a3b8;font-size:12px;text-align:center;padding:20px">No payroll runs yet — create one to get started</div>`;
+      return;
+    }
+
+    // Most recent first by start date, fall back to id
+    const sorted = [...runs].sort((a, b) => {
+      const ad = String(a.period_start || a.start_date || "").slice(0, 10);
+      const bd = String(b.period_start || b.start_date || "").slice(0, 10);
+      if (ad && bd) return bd.localeCompare(ad);
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+    const recent = sorted.slice(0, 5);
+
+    const statusColor = (s) => {
+      s = String(s || "").toLowerCase();
+      if (s === "draft")      return "#b45309";
+      if (s === "calculated") return "#4338ca";
+      if (s === "approved")   return "#0284c7";
+      if (s === "posted")     return "#059669";
+      return "#64748b";
+    };
+
+    host.innerHTML = recent.map(r => {
+      const start = String(r.period_start || r.start_date || "").slice(0, 10) || "—";
+      const end   = String(r.period_end   || r.end_date   || "").slice(0, 10) || "—";
+      const label = r.run_number || r.code || r.reference || ("Run #" + (r.id || "?"));
+      const gross = pay5Money(r.gross_pay || 0);
+      const sc    = statusColor(r.status);
+      return `
+        <div class="pay5-action-item" data-payroll-goto="runs"
+          style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 10px;border-radius:8px;background:#f8fafc;border:1px solid #e2e8f0;cursor:pointer">
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12px;font-weight:600;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(label)}</div>
+            <div style="font-size:10px;color:#94a3b8;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(start)} → ${esc(end)}</div>
+          </div>
+          <div style="text:right;white-space:nowrap">
+            <div style="font-size:11px;color:#475569;font-weight:600">${gross}</div>
+            <span style="font-size:9px;font-weight:700;padding:2px 7px;border-radius:99px;background:#fff;color:${sc};border:1px solid ${sc};text-transform:capitalize;display:inline-block;margin-top:2px">${esc(r.status || "—")}</span>
+          </div>
+        </div>
+      `;
+    }).join("");
+  }
+
+  function renderPay5StatutorySummary(statutoryReturns) {
+    const host = document.getElementById("pay5StatutorySummary");
+    if (!host) return;
+
+    const rows = Array.isArray(statutoryReturns) ? statutoryReturns : [];
+    if (!rows.length) {
+      host.innerHTML = `<div style="color:#94a3b8;font-size:12px;text-align:center;padding:20px">No statutory returns recorded</div>`;
+      return;
+    }
+
+    const filed   = rows.filter(r => ["filed", "submitted"].includes(String(r.status || "").toLowerCase())).length;
+    const pending = rows.filter(r => ["pending", "draft"].includes(String(r.status || "").toLowerCase())).length;
+
+    const overdue = rows.filter(r => {
+      const s = String(r.status || "").toLowerCase();
+      if (["filed", "submitted"].includes(s)) return false;
+      const due = r.due_date || r.filing_due_date;
+      if (!due) return false;
+      const d = new Date(String(due).slice(0, 10) + "T00:00:00");
+      if (isNaN(d.getTime())) return false;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      return d < today;
+    }).length;
+
+    const nextDue = rows
+      .filter(r => !["filed", "submitted"].includes(String(r.status || "").toLowerCase()))
+      .map(r => r.due_date || r.filing_due_date)
+      .filter(Boolean)
+      .sort()[0];
+
+    const nextStr = nextDue
+      ? (window.formatPayrollDate
+          ? window.formatPayrollDate(nextDue, true)
+          : String(nextDue).slice(0, 10))
+      : "—";
+
+    host.innerHTML = `
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-bottom:10px">
+        <div style="background:#ecfdf5;border-radius:8px;padding:10px 6px;text-align:center">
+          <div style="font-size:20px;font-weight:800;color:#059669;font-variant-numeric:tabular-nums">${filed}</div>
+          <div style="font-size:9px;color:#475569;text-transform:uppercase;letter-spacing:.06em;margin-top:2px">Filed</div>
+        </div>
+        <div style="background:#fffbeb;border-radius:8px;padding:10px 6px;text-align:center">
+          <div style="font-size:20px;font-weight:800;color:#b45309;font-variant-numeric:tabular-nums">${pending}</div>
+          <div style="font-size:9px;color:#475569;text-transform:uppercase;letter-spacing:.06em;margin-top:2px">Pending</div>
+        </div>
+        <div style="background:${overdue > 0 ? '#fee2e2' : '#f8fafc'};border-radius:8px;padding:10px 6px;text-align:center">
+          <div style="font-size:20px;font-weight:800;color:${overdue > 0 ? '#dc2626' : '#94a3b8'};font-variant-numeric:tabular-nums">${overdue}</div>
+          <div style="font-size:9px;color:#475569;text-transform:uppercase;letter-spacing:.06em;margin-top:2px">Overdue</div>
+        </div>
+      </div>
+      <div style="font-size:11px;color:#475569;padding:8px 10px;background:#f8fafc;border-radius:6px;display:flex;justify-content:space-between;align-items:center">
+        <span style="color:#64748b">Next due</span>
+        <span style="font-weight:600;color:#0f172a">${nextStr}</span>
+      </div>
+    `;
+  }
+
+  function renderPay5IncentiveSummary() {
+    const host = document.getElementById("pay5IncentiveSummary");
+    if (!host) return;
+
+    const plans        = payrollState.incentivePlans        || [];
+    const evaluations  = payrollState.incentiveEvaluations  || [];
+    const assignments  = payrollState.incentiveAssignments  || [];
+
+    if (!plans.length && !evaluations.length && !assignments.length) {
+      host.innerHTML = `<div style="color:#94a3b8;font-size:12px;text-align:center;padding:20px;grid-column:1/-1">No incentive plans configured yet</div>`;
+      return;
+    }
+
+    const activePlans     = plans.filter(p => String(p.status || "").toLowerCase() === "active");
+    const paidEvaluations = evaluations.filter(e => String(e.status || "").toLowerCase() === "paid");
+
+    const items = [
+      { label: "Total Plans",   value: plans.length,           color: "#00284f" },
+      { label: "Active Plans",  value: activePlans.length,      color: "#059669" },
+      { label: "Assignments",   value: assignments.length,      color: "#0284c7" },
+      { label: "Evaluations",   value: evaluations.length,      color: "#4338ca" },
+      { label: "Paid Out",      value: paidEvaluations.length,  color: "#10b981" },
+    ];
+
+    host.innerHTML = items.map(it => `
+      <div data-payroll-goto="incentives" class="pay5-shortcut"
+        style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;cursor:pointer">
+        <div style="font-size:10px;color:#64748b">${esc(it.label)}</div>
+        <div style="font-size:20px;font-weight:800;color:${it.color};font-variant-numeric:tabular-nums;margin-top:2px">${it.value}</div>
+      </div>
+    `).join("");
   }
 
   function renderPayrollTaxAuthoritySelects() {
@@ -111854,29 +112084,65 @@ async function renderContractPreview(c = {}) {
     });
 
     // ✅ FIXED CODE:
-    $("revAddObligation")?.addEventListener("click", async () => {
-      if (!state.selectedContract?.id) {
-        setMsg("Select a contract first. Obligations belong to a specific contract.", "error");
-        setActiveTab("contracts");
-        return;
+    // Add Obligation must always open the new-obligation form on the
+    // obligations tab. The previous version bounced the user to the
+    // contracts tab when no contract was selected — which surfaced a
+    // previously-viewed contract and looked like "an unrelated contract
+    // opened". We now stay on the obligations tab and prompt inline.
+    $("revAddObligation")?.addEventListener("click", async (e) => {
+      try {
+        // Stop any screen-level delegated handler from misinterpreting
+        // this click as a contract / step / tab activation.
+        e?.stopPropagation?.();
+
+        // Defensive: if the user reached the obligations tab without a
+        // selected contract, surface an inline banner instead of jumping
+        // to the contracts tab.
+        if (!state.selectedContract?.id) {
+          hydrateObligationForm({});
+          renderObligationContractBanner(null);
+          setObligationViewMode("preview");
+
+          const previewBody = $("revObligationPreviewBody");
+          if (previewBody) {
+            previewBody.innerHTML = `
+              <div class="text-sm text-slate-700 space-y-2">
+                <div class="font-medium text-slate-800">Pick a contract first</div>
+                <div class="text-slate-500">
+                  Obligations belong to a specific revenue contract.
+                  Select one from the <b>Contract Register</b> in the
+                  Revenue Workspace sidebar, then click
+                  <b>Add Obligation</b> again.
+                </div>
+              </div>
+            `;
+          }
+
+          setMsg("Select a contract first. Obligations belong to a specific contract.", "error");
+          setActiveTab("obligations");
+          return;
+        }
+
+        // sync hidden field
+        $("revContractId").value = state.selectedContract.id;
+
+        hydrateObligationForm({});
+
+        // banner always uses actual selected contract
+        renderObligationContractBanner(state.selectedContract);
+
+        // ✅ NEW: Load project tasks into dropdown when contract has a project!
+        await loadRevenueProjectTaskOptions(
+          "",  // No task pre-selected for new obligation
+          state.selectedContract?.project_id || null  // Use contract's project ID
+        );
+
+        setObligationViewMode("form");
+        setActiveTab("obligations");
+      } catch (err) {
+        console.error("[Revenue] Add Obligation failed", err);
+        setMsg(err?.message || "Could not open the obligation form", "error");
       }
-
-      // sync hidden field
-      $("revContractId").value = state.selectedContract.id;
-
-      hydrateObligationForm({});
-
-      // banner always uses actual selected contract
-      renderObligationContractBanner(state.selectedContract);
-
-      // ✅ NEW: Load project tasks into dropdown when contract has a project!
-      await loadRevenueProjectTaskOptions(
-        "",  // No task pre-selected for new obligation
-        state.selectedContract?.project_id || null  // Use contract's project ID
-      );
-
-      setObligationViewMode("form");
-      setActiveTab("obligations");
     });
 
     $("revObligationName")?.addEventListener("change", () => {

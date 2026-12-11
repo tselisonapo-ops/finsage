@@ -34461,7 +34461,7 @@ body{
           <div class="payroll-hero">
             <div>
               <h2>Payroll</h2>
-              <p>Employees, pay calendars, contracts, tax profiles, bank details and payroll reports.</p>
+              <p>A single review of the entire payroll flow — employees, calendars, runs, statutory returns, benefits, incentives and configuration.</p>
             </div>
 
             <div class="payroll-hero-actions">
@@ -34473,7 +34473,7 @@ body{
           <div id="payrollStatus" class="notice hidden"></div>
 
           <div class="payroll-tabs">
-            <button class="active" data-payroll-tab="overview">Dashboard</button>
+            <button class="active" data-payroll-tab="overview">Summary</button>
             <button data-payroll-tab="tax-admin">Tax Tables</button>
             <button data-payroll-tab="employees">Employees</button>
             <button data-payroll-tab="calendars">Calendars</button>
@@ -34559,6 +34559,71 @@ body{
                 <div id="pay5KpiNextPayday" class="pay5-kpi-val" style="font-size:16px;font-weight:800;color:#00284f;margin-top:4px">—</div>
                 <div id="pay5KpiNextPaydaySub" style="font-size:10px;color:#94a3b8;margin-top:2px">—</div>
               </div>
+            </div>
+
+            <!-- ═══ PAYROLL FLOW SUMMARY — financial totals, setup,
+                 recent runs, statutory status, incentives ═══ -->
+
+            <!-- Financial Summary strip (posted runs YTD) -->
+            <div class="pay5-panel" style="margin-bottom:16px;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Financial Summary · Posted Runs</h4>
+                <button type="button" class="payroll-link" data-payroll-goto="reports" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">Reports →</button>
+              </div>
+              <div style="display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px">
+                <div style="background:#f8fafc;border-radius:10px;padding:10px 12px">
+                  <div style="font-size:10px;color:#64748b">Gross Pay</div>
+                  <div id="pay5FinGross" class="pay5-kpi-val" style="font-size:18px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums;margin-top:2px">0.00</div>
+                </div>
+                <div style="background:#f8fafc;border-radius:10px;padding:10px 12px">
+                  <div style="font-size:10px;color:#64748b">Net Pay</div>
+                  <div id="pay5FinNet" class="pay5-kpi-val" style="font-size:18px;font-weight:800;color:#059669;font-variant-numeric:tabular-nums;margin-top:2px">0.00</div>
+                </div>
+                <div style="background:#f8fafc;border-radius:10px;padding:10px 12px">
+                  <div style="font-size:10px;color:#64748b">PAYE / Tax Withheld</div>
+                  <div id="pay5FinTax" class="pay5-kpi-val" style="font-size:18px;font-weight:800;color:#b45309;font-variant-numeric:tabular-nums;margin-top:2px">0.00</div>
+                </div>
+                <div style="background:#f8fafc;border-radius:10px;padding:10px 12px">
+                  <div style="font-size:10px;color:#64748b">Employer Contributions</div>
+                  <div id="pay5FinContrib" class="pay5-kpi-val" style="font-size:18px;font-weight:800;color:#0284c7;font-variant-numeric:tabular-nums;margin-top:2px">0.00</div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Pay Setup & Configuration status -->
+            <div class="pay5-panel" style="margin-bottom:16px;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Pay Setup &amp; Configuration</h4>
+                <button type="button" class="payroll-link" data-payroll-goto="settings" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">Open settings →</button>
+              </div>
+              <div id="pay5SetupGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px"></div>
+            </div>
+
+            <!-- Recent Runs + Statutory Returns (two-column) -->
+            <div style="display:grid;grid-template-columns:1fr 380px;gap:16px;margin-bottom:16px" class="pay5-mid-row">
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                  <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Recent Payroll Runs</h4>
+                  <button type="button" class="payroll-link" data-payroll-goto="runs" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">View all →</button>
+                </div>
+                <div id="pay5RecentRuns" style="display:flex;flex-direction:column;gap:8px"></div>
+              </div>
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                  <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Statutory Returns</h4>
+                  <button type="button" class="payroll-link" data-payroll-goto="statutory" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">Manage →</button>
+                </div>
+                <div id="pay5StatutorySummary" style="display:flex;flex-direction:column;gap:8px"></div>
+              </div>
+            </div>
+
+            <!-- Incentive Plans summary -->
+            <div class="pay5-panel" style="margin-bottom:16px;background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+              <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+                <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Incentive Plans</h4>
+                <button type="button" class="payroll-link" data-payroll-goto="incentives" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">View all →</button>
+              </div>
+              <div id="pay5IncentiveSummary" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px"></div>
             </div>
 
             <!-- Run Pipeline + Action Items (two-column) -->
@@ -41911,7 +41976,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261201a", { module: true });
 
-    loadScript("/dashboard.js?v=20261211b");
+    loadScript("/dashboard.js?v=20261211c");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================
@@ -51335,6 +51400,64 @@ th.num { text-align: right; }
   border:1px solid rgba(15,23,42,.14) !important; color:#334155 !important;
 }
 @media (prefers-reduced-motion: reduce){ #dt1SetupModal{ backdrop-filter:none; } }
+</style>
+
+<style id="fs-fullwidth-override">
+/* ════════════════════════════════════════════════════════════════
+   FULL-WIDTH LAYOUT OVERRIDE
+   Every screen and the app header now use the full width of the
+   main area (the space to the right of the 270px sidenav).
+   Modal dialogs keep their own max-width so popups stay readable.
+   ════════════════════════════════════════════════════════════════ */
+
+/* App header — drop the 1760px cap */
+#appHeader > div,
+#appHeader .max-w-\[1760px\] {
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+/* Each screen section fills its parent (no caps) */
+.screen,
+.screen.active {
+  width: 100%;
+  max-width: 100% !important;
+}
+
+/* Specific screens previously capped at 1560px / 1280px / 7xl */
+#screen-ar .ar2-wrap,
+#screen-ap > .ap2-intro,
+#screen-ap > #apGrid,
+#screen-controls #controls-mount,
+#screen-invoice-templates,
+#screen-bank-feeds {
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+/* Generic Tailwind 7xl/6xl/5xl/4xl containers that are direct
+   children of a screen — release the cap so dashboards stretch
+   full width. Modals (which sit inside dialog wrappers, not as
+   direct children of .screen) keep their max-width. */
+.screen > .max-w-7xl,
+.screen > .max-w-6xl,
+.screen > .max-w-5xl,
+.screen > .max-w-4xl {
+  max-width: 100% !important;
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
+
+/* The dashboard's own padding remains; we only widen the inner
+   content. Some legacy screens wrap their content in an inner
+   `mx-auto` div — neutralise those too. */
+.screen > .mx-auto,
+.screen > * > .mx-auto:not(.fs-modal):not([role="dialog"]) {
+  margin-left: 0 !important;
+  margin-right: 0 !important;
+}
 </style>
 
 <script id="dt1-boot">
