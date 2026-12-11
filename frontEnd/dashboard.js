@@ -107156,42 +107156,12 @@ async function renderContractPreview(c = {}) {
       $("revProgressPercent").value = elapsedPercent.toFixed(2);
     }
 
-    // ✅ Live-refresh the preview summary card for time-elapsed obligations so
-    // editing the reporting period immediately moves Elapsed Days / Elapsed %
-    // while Total Contract Days (performance end − performance start) stays
-    // intact. Fixes the stale "Progress 100% / 0 days" card next to the form.
-    refreshTimeElapsedSummaryCard();
-
     return {
       elapsed_days: elapsedDays,
       total_days: totalDays,
       elapsed_percent: elapsedPercent,
       basis,
     };
-  }
-
-  // ✅ Re-render the "Latest Preview Summary" card with the inputs it was last
-  // rendered from. The card recomputes time-elapsed numbers from the
-  // obligation's performance window + the reporting period, so this makes the
-  // card follow Period End edits immediately. Safe to call repeatedly; does
-  // nothing when the card has never been rendered or the selected obligation
-  // is not time_elapsed.
-  function refreshTimeElapsedSummaryCard() {
-    try {
-      const sel = state?.selectedObligation;
-      if (
-        sel &&
-        String(sel.progress_method || "").toLowerCase() === "time_elapsed" &&
-        state?._progressSummaryRenderArgs &&
-        $("revProgressSummary")
-      ) {
-        renderRevenueProgressSummary(
-          state._progressSummaryRenderArgs.obligation,
-          state._progressSummaryRenderArgs.latestProgress,
-          state._progressSummaryRenderArgs.summary
-        );
-      }
-    } catch (_) { /* non-fatal */ }
   }
 
   function countWorkingDays(startDate, endDate) {
@@ -107207,119 +107177,7 @@ async function renderContractPreview(c = {}) {
     return count;
   }
 
-  // ✅ UTC-safe calendar-day difference between two date strings/values.
-  // Returns null when either side is missing or unparseable.
-  function daysBetweenUtc(a, b) {
-    const da = new Date(a);
-    const db = new Date(b);
-    if (Number.isNaN(da.getTime()) || Number.isNaN(db.getTime())) return null;
-
-    const aUtc = Date.UTC(da.getFullYear(), da.getMonth(), da.getDate());
-    const bUtc = Date.UTC(db.getFullYear(), db.getMonth(), db.getDate());
-    return Math.round((bUtc - aUtc) / (24 * 60 * 60 * 1000));
-  }
-
-  // ✅ Time-elapsed display numbers for the "Latest Preview Summary" card.
-  //
-  //   Total Contract Days = performance_end − performance_start  (STAYS
-  //   INTACT — it is only the calculation denominator and is never
-  //   rewritten by the reporting period).
-  //
-  //   Elapsed Days = clamp(as_of − performance_start, 0, total), where as_of
-  //   is the reporting Period End the user is working with in the form,
-  //   falling back to the latest saved update's period end, then today.
-  //
-  // This keeps the summary card consistent with the form calculator and
-  // fixes two defects:
-  //   1. Tiles showed "Elapsed Days 0 / Total Days 0 / Elapsed % 0.00%"
-  //      because the saved payload had no time_elapsed block yet.
-  //   2. The bar showed 100% while the form showed 81.28%, because the
-  //      backend summary computes progress_percent as of TODAY instead of
-  //      the reporting period end.
-  function computeTimeElapsedDisplay(obligation, latestProgress = null, summary = null) {
-    const pj = obligation?.payload_json || {};
-    const mf = summary?.method_fields || {};
-
-    // ✅ Mirror calculateElapsedProgress()'s input chain exactly (progress
-    // form → obligation-setup form → stored values), so the card always
-    // agrees with the form while the user types.
-    const performanceStart =
-      $("revProgressPerformanceStartDate")?.value ||
-      $("revElapsedStartDate")?.value ||
-      mf.performance_start_date ||
-      pj.performance_start_date ||
-      null;
-    const performanceEnd =
-      $("revProgressPerformanceEndDate")?.value ||
-      $("revElapsedEndDate")?.value ||
-      mf.performance_end_date ||
-      pj.performance_end_date ||
-      null;
-
-    const basis =
-      $("revProgressTimeBasis")?.value ||
-      $("revElapsedBasis")?.value ||
-      mf.basis ||
-      pj.time_basis ||
-      "calendar_days";
-
-    const asOfRaw =
-      $("revProgressPeriodEnd")?.value ||
-      $("revPeriodEnd")?.value ||
-      latestProgress?.period_end ||
-      summary?.latest_progress?.period_end ||
-      new Date().toISOString().slice(0, 10);
-
-    const out = {
-      performance_start_date: performanceStart,
-      performance_end_date: performanceEnd,
-      basis,
-      as_of: asOfRaw ? String(asOfRaw).slice(0, 10) : null,
-      total_days: null,
-      elapsed_days: null,
-      elapsed_percent: null,
-    };
-
-    if (!performanceStart || !performanceEnd || !out.as_of) return out;
-
-    let totalDays = daysBetweenUtc(performanceStart, performanceEnd);
-    if (totalDays == null || totalDays <= 0) return out;
-
-    let elapsedDays = daysBetweenUtc(performanceStart, out.as_of);
-    if (elapsedDays == null) return out;
-
-    if (basis === "working_days") {
-      const s = new Date(performanceStart);
-      const e = new Date(performanceEnd);
-      const a = new Date(out.as_of);
-
-      if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
-        totalDays = countWorkingDays(s, e);
-      }
-      if (!Number.isNaN(s.getTime()) && !Number.isNaN(a.getTime())) {
-        elapsedDays = countWorkingDays(s, a);
-      }
-      if (totalDays <= 0) return out;
-    }
-
-    elapsedDays = Math.max(0, Math.min(elapsedDays, totalDays));
-
-    out.total_days = totalDays;
-    out.elapsed_days = elapsedDays;
-    out.elapsed_percent = Number(((elapsedDays / totalDays) * 100).toFixed(2));
-    return out;
-  }
-
   function bindElapsedProgressEvents() {
-    // ✅ One combined handler: run the form calculator AND live-refresh the
-    // preview summary card. The card refresh also fires when the form
-    // calculator early-returns (empty date inputs), because the card computes
-    // from the obligation's stored performance window.
-    const onElapsedInput = () => {
-      calculateElapsedProgress();
-      refreshTimeElapsedSummaryCard();
-    };
-
     [
       "revElapsedStartDate",
       "revElapsedEndDate",
@@ -107333,8 +107191,8 @@ async function renderContractPreview(c = {}) {
       if (!el || el.dataset.elapsedBound === "1") return;
 
       el.dataset.elapsedBound = "1";
-      el.addEventListener("change", onElapsedInput);
-      el.addEventListener("input", onElapsedInput);
+      el.addEventListener("change", calculateElapsedProgress);
+      el.addEventListener("input", calculateElapsedProgress);
     });
   }
 
@@ -107614,14 +107472,8 @@ async function renderContractPreview(c = {}) {
       [startDate, endDate, $("revProgressTimeBasis"), $("revProgressPeriodEnd")].forEach((el) => {
         if (el && el.dataset.teBound !== "1") {
           el.dataset.teBound = "1";
-          el.addEventListener("change", () => {
-            calculateElapsedProgress();
-            refreshTimeElapsedSummaryCard();
-          });
-          el.addEventListener("input", () => {
-            calculateElapsedProgress();
-            refreshTimeElapsedSummaryCard();
-          });
+          el.addEventListener("change", calculateElapsedProgress);
+          el.addEventListener("input", calculateElapsedProgress);
         }
       });
 
@@ -109359,7 +109211,7 @@ async function renderContractPreview(c = {}) {
     const allocated = num(summary?.allocated_transaction_price ?? obligation?.allocated_transaction_price);
     const revenueLtd = num(summary?.revenue_to_date ?? obligation?.revenue_to_date);
     const progressPct = num(summary?.progress_percent || latestProgress?.progress_percent || obligation?.progress_percent || 0);
-    let clampedPct = Math.max(0, Math.min(100, progressPct));
+    const clampedPct = Math.max(0, Math.min(100, progressPct));
     const remainingRevenue = Math.max(0, allocated - revenueLtd);
 
     // Method + billing context
@@ -109374,20 +109226,6 @@ async function renderContractPreview(c = {}) {
     const mf = summary?.method_fields && Object.keys(summary?.method_fields || {}).length
       ? summary.method_fields
       : _deriveMethodFieldsFromObligation(obligation, latestProgress);
-
-    // ✅ Time-elapsed: derive the display numbers from the obligation's own
-    // performance window + the reporting period the user is working with.
-    // Without this the card showed "Elapsed Days 0 / Total Days 0" (empty
-    // payload) and a 100% bar (backend computes progress as of TODAY), while
-    // the form showed e.g. 395 / 486 / 81.28% for period end 2026-08-31.
-    const teComputed =
-      method === "time_elapsed"
-        ? computeTimeElapsedDisplay(obligation, latestProgress, summary)
-        : null;
-
-    if (teComputed && teComputed.elapsed_percent != null) {
-      clampedPct = Math.max(0, Math.min(100, teComputed.elapsed_percent));
-    }
 
     // Common KPIs that always show (Allocated Price, Revenue LTD, Remaining Revenue)
     const commonKpis = [
@@ -109445,22 +109283,13 @@ async function renderContractPreview(c = {}) {
       ].join("");
     } else if (method === "time_elapsed") {
       methodHeaderText = "Time-elapsed recognition";
-      // ✅ Prefer the live-computed window (computeTimeElapsedDisplay) so the
-      // tiles match the form, follow the selected reporting period, and never
-      // collapse to 0/0 when the saved payload has no time_elapsed block yet.
-      const teStart = teComputed?.performance_start_date ?? mf.performance_start_date;
-      const teEnd = teComputed?.performance_end_date ?? mf.performance_end_date;
-      const teElapsed = teComputed?.elapsed_days ?? mf.elapsed_days;
-      const teTotal = teComputed?.total_days ?? mf.total_days;
-      const tePct = teComputed?.elapsed_percent ?? mf.elapsed_percent;
-      const teBasis = teComputed?.basis || mf.basis || "calendar_days";
       methodKpis = [
-        _progressKpiTile("Performance Start", teStart ? esc(String(teStart).slice(0, 10)) : "—"),
-        _progressKpiTile("Performance End", teEnd ? esc(String(teEnd).slice(0, 10)) : "—"),
-        _progressKpiTile("Elapsed Days", num(teElapsed).toLocaleString()),
-        _progressKpiTile("Total Days", num(teTotal).toLocaleString()),
-        _progressKpiTile("Elapsed %", `${num(tePct).toFixed(2)}%`),
-        _progressKpiTile("Basis", esc(teBasis)),
+        _progressKpiTile("Performance Start", mf.performance_start_date ? esc(String(mf.performance_start_date).slice(0, 10)) : "—"),
+        _progressKpiTile("Performance End", mf.performance_end_date ? esc(String(mf.performance_end_date).slice(0, 10)) : "—"),
+        _progressKpiTile("Elapsed Days", num(mf.elapsed_days).toLocaleString()),
+        _progressKpiTile("Total Days", num(mf.total_days).toLocaleString()),
+        _progressKpiTile("Elapsed %", `${num(mf.elapsed_percent).toFixed(2)}%`),
+        _progressKpiTile("Basis", esc(mf.basis || "calendar_days")),
       ].join("");
     } else if (method === "manual") {
       methodHeaderText = "Manual recognition";
@@ -109507,11 +109336,6 @@ async function renderContractPreview(c = {}) {
               style="width:${clampedPct}%; background: linear-gradient(90deg, #0f766e, #14b8a6);"
             ></div>
           </div>
-          ${
-            teComputed && teComputed.as_of
-              ? `<div class="text-[11px] text-slate-500 mt-1">As of ${esc(teComputed.as_of)} · ${num(teComputed.elapsed_days).toLocaleString()} of ${num(teComputed.total_days).toLocaleString()} contract days elapsed</div>`
-              : ""
-          }
         </div>
 
         ${methodHeaderText ? `
@@ -109560,11 +109384,6 @@ async function renderContractPreview(c = {}) {
         setMsg("Editing latest progress update.");
       });
     }
-
-    // ✅ Remember the inputs used for this render so calculateElapsedProgress
-    // can live-refresh the card when the user edits the reporting period
-    // (elapsed moves, total contract days stays intact).
-    state._progressSummaryRenderArgs = { obligation, latestProgress, summary };
   }
 
   async function loadLatestRevenueProgressForSelectedObligation() {
@@ -111750,30 +111569,6 @@ async function renderContractPreview(c = {}) {
       throw new Error("Select or enter an obligation name.");
     }
 
-    // ✅ Time-elapsed guard: the backend rejects time-elapsed obligations
-    // without performance dates ("Time elapsed requires
-    // performance_start_date and performance_end_date."). Fail fast HERE
-    // with an actionable message instead of a raw 400 from the API.
-    if (
-      payload.recognition_timing === "over_time" &&
-      payload.progress_method === "time_elapsed"
-    ) {
-      const teStart = payload.performance_start_date;
-      const teEnd = payload.performance_end_date;
-
-      if (!teStart || !teEnd) {
-        throw new Error(
-          "Time elapsed requires Performance Start and Performance End dates — pick both dates in the Time Elapsed Progress panel before saving."
-        );
-      }
-
-      if (String(teStart) >= String(teEnd)) {
-        throw new Error(
-          "Performance End date must be after Performance Start date."
-        );
-      }
-    }
-
     const out = await apiFetch(ENDPOINTS.revenue.obligations(cid, contractId), {
       method: "POST",
       body: JSON.stringify(payload),
@@ -111805,30 +111600,6 @@ async function renderContractPreview(c = {}) {
 
     if (!payload.obligation_name?.trim()) {
       throw new Error("Select or enter an obligation name.");
-    }
-
-    // ✅ Time-elapsed guard: the backend rejects time-elapsed obligations
-    // without performance dates ("Time elapsed requires
-    // performance_start_date and performance_end_date."). Fail fast HERE
-    // with an actionable message instead of a raw 400 from the API.
-    if (
-      payload.recognition_timing === "over_time" &&
-      payload.progress_method === "time_elapsed"
-    ) {
-      const teStart = payload.performance_start_date;
-      const teEnd = payload.performance_end_date;
-
-      if (!teStart || !teEnd) {
-        throw new Error(
-          "Time elapsed requires Performance Start and Performance End dates — pick both dates in the Time Elapsed Progress panel before saving."
-        );
-      }
-
-      if (String(teStart) >= String(teEnd)) {
-        throw new Error(
-          "Performance End date must be after Performance Start date."
-        );
-      }
     }
 
     const out = await apiFetch(ENDPOINTS.revenue.obligation(cid, obligationId), {
@@ -113204,92 +112975,6 @@ async function renderContractPreview(c = {}) {
     setMsg("Revenue contract approval review loaded.");
   };
 
-  // ✅ Reliable "open this exact contract" entry point for the rev2/rev3
-  // visual layer. The landing portfolio cards and the "Switch contract"
-  // menu both delegate to the sidebar register pick (.rev-contract-pick).
-  // When that row is missing (register filtered, still loading, or the
-  // contracts fetch failed) those layers used to fall back to
-  // setMode("work") alone — which surfaced the PREVIOUS contract and made
-  // "Add Obligation" target an unrelated contract. This function loads a
-  // specific contract by id with no dependency on the register DOM, and it
-  // mirrors the register pick's exact workspace-loading sequence.
-  window.openRevenueContractById = async function openRevenueContractById(contractId) {
-    const id = Number(contractId || 0);
-
-    if (!id) return false;
-
-    const cid = state.cid || activeCid();
-    if (!cid) throw new Error("Missing company id");
-
-    state.cid = cid;
-
-    // Resolve the row from the loaded list first; refresh the list once if
-    // the id is not present (stale list / first visit after a filter).
-    let row = (state.contracts || []).find((x) => Number(x.id) === id) || null;
-
-    if (!row) {
-      await loadContracts();
-      row = (state.contracts || []).find((x) => Number(x.id) === id) || null;
-    }
-
-    if (!row) {
-      throw new Error("Revenue contract not found");
-    }
-
-    // ═══ Same sequence as the register pick handler (renderContractList) ═══
-    clearRevenueWorkspace();
-
-    let fullContract = row;
-
-    try {
-      const out = await apiFetch(
-        ENDPOINTS.revenue.contract(state.cid || activeCid(), id),
-        { method: "GET" }
-      );
-
-      fullContract = out?.data || out || row;
-    } catch (e) {
-      console.warn("[Revenue] full contract fetch failed, using list row", e);
-    }
-
-    state.selectedContract = fullContract;
-    state.selectedObligation = null;
-
-    await loadSelectedContractBillingPolicy();
-
-    // reset obligation ui for the incoming contract
-    hydrateObligationForm({});
-    renderObligationPreview({});
-    renderObligationContractBanner(null);
-    setObligationViewMode("preview");
-
-    if ($("revContractId")) $("revContractId").value = fullContract.id || "";
-    if ($("revContractNumber")) {
-      $("revContractNumber").value = fullContract.contract_number || "";
-    }
-    if ($("revCustomerId") && fullContract.customer_id) {
-      $("revCustomerId").value = String(fullContract.customer_id);
-    }
-
-    renderContractPreview(fullContract);
-    renderContractKpis(fullContract);
-
-    if ($("revContractStatusPill")) {
-      $("revContractStatusPill").textContent = fullContract.status || "draft";
-    }
-
-    setContractViewMode("preview");
-
-    await loadContractVersions(fullContract.id);
-    await loadObligations(fullContract.id);
-    await loadRuns();
-    await loadRevenueCashBankAccounts();
-    await loadBillingOverview(fullContract.id);
-    await loadCashOverview(fullContract.id);
-
-    return true;
-  };
-
   window.openRevenueForProject =
     async function openRevenueForProject(
       project,
@@ -114637,7 +114322,142 @@ async function submitInvoiceForApprovalFlow({ cid, invId }) {
 // ==============================
 // Invoice → Journal
 // ==============================
+
+// ✅ UX: "Customer billing in process" overlay + locked action buttons for the
+//    whole create/approve/post process. The real logic lives in
+//    commitInvoiceInner; this wrapper guarantees the overlay is hidden and the
+//    buttons restored even when something throws mid-way.
 async function commitInvoice(action) {
+  const overlayStatus = {
+    draft: "Saving invoice draft…",
+    submit_for_approval: "Submitting invoice for approval…",
+    approve_post: "Creating and posting the invoice…",
+  }[action] || "Customer billing in process…";
+
+  showBillingInvoiceOverlay(overlayStatus);
+  setInvoiceActionButtonsDisabled(true);
+
+  let result = null;
+  let thrown = null;
+  try {
+    result = await commitInvoiceInner(action);
+  } catch (e) {
+    thrown = e;
+  } finally {
+    setInvoiceActionButtonsDisabled(false);
+    hideBillingInvoiceOverlay();
+  }
+
+  if (thrown) throw thrown;
+  return result;
+}
+
+// ✅ Overlay helpers — ref-counted so nested show/hide never flickers.
+let _fsBillingOverlayRefCount = 0;
+
+function ensureBillingInvoiceOverlay() {
+  let ov = document.getElementById("fsBillingOverlay");
+  if (ov) return ov;
+
+  if (!document.getElementById("fsBillingOverlayStyles")) {
+    const st = document.createElement("style");
+    st.id = "fsBillingOverlayStyles";
+    st.textContent = `
+      #fsBillingOverlay{position:fixed;inset:0;z-index:99999;display:flex;align-items:center;justify-content:center;background:rgba(15,23,42,.45);backdrop-filter:blur(2px);}
+      #fsBillingOverlay.fs-hidden{display:none;}
+      .fs-billing-card{background:#fff;border-radius:16px;box-shadow:0 20px 60px rgba(2,6,23,.35);padding:26px 34px;text-align:center;min-width:320px;max-width:90vw;font-family:inherit;}
+      .fs-billing-title{font-size:16px;font-weight:800;color:#0f172a;letter-spacing:.2px;}
+      .fs-billing-dots{display:flex;gap:9px;justify-content:center;margin:16px 0 10px;}
+      .fs-billing-dots i{width:11px;height:11px;border-radius:9999px;background:#e2e8f0;display:inline-block;transform:scale(1);animation:fsBillingDotsCycle 2.5s linear infinite;}
+      .fs-billing-dots i:nth-child(1){animation-name:fsBillingDotStep1;}
+      .fs-billing-dots i:nth-child(2){animation-name:fsBillingDotStep2;}
+      .fs-billing-dots i:nth-child(3){animation-name:fsBillingDotStep3;}
+      .fs-billing-dots i:nth-child(4){animation-name:fsBillingDotStep4;}
+      .fs-billing-dots i:nth-child(5){animation-name:fsBillingDotStep5;}
+      @keyframes fsBillingDotStep1{0%,91.9%{background:#0d9488;transform:scale(1.25);box-shadow:0 0 0 3px rgba(13,148,136,.15);}92%,100%{background:#e2e8f0;transform:scale(1);box-shadow:none;}}
+      @keyframes fsBillingDotStep2{0%,17.9%{background:#e2e8f0;transform:scale(1);box-shadow:none;}18%,91.9%{background:#0d9488;transform:scale(1.25);box-shadow:0 0 0 3px rgba(13,148,136,.15);}92%,100%{background:#e2e8f0;transform:scale(1);box-shadow:none;}}
+      @keyframes fsBillingDotStep3{0%,35.9%{background:#e2e8f0;transform:scale(1);box-shadow:none;}36%,91.9%{background:#0d9488;transform:scale(1.25);box-shadow:0 0 0 3px rgba(13,148,136,.15);}92%,100%{background:#e2e8f0;transform:scale(1);box-shadow:none;}}
+      @keyframes fsBillingDotStep4{0%,53.9%{background:#e2e8f0;transform:scale(1);box-shadow:none;}54%,91.9%{background:#0d9488;transform:scale(1.25);box-shadow:0 0 0 3px rgba(13,148,136,.15);}92%,100%{background:#e2e8f0;transform:scale(1);box-shadow:none;}}
+      @keyframes fsBillingDotStep5{0%,71.9%{background:#e2e8f0;transform:scale(1);box-shadow:none;}72%,91.9%{background:#0d9488;transform:scale(1.25);box-shadow:0 0 0 3px rgba(13,148,136,.15);}92%,100%{background:#e2e8f0;transform:scale(1);box-shadow:none;}}
+      .fs-billing-status{font-size:12.5px;color:#64748b;}
+    `;
+    document.head.appendChild(st);
+  }
+
+  ov = document.createElement("div");
+  ov.id = "fsBillingOverlay";
+  ov.className = "fs-hidden";
+  ov.setAttribute("role", "alertdialog");
+  ov.setAttribute("aria-live", "assertive");
+  ov.innerHTML = `
+    <div class="fs-billing-card">
+      <div class="fs-billing-title">Customer billing in process</div>
+      <div class="fs-billing-dots"><i></i><i></i><i></i><i></i><i></i></div>
+      <div class="fs-billing-status" id="fsBillingOverlayStatus">Creating and posting the invoice…</div>
+    </div>
+  `;
+  document.body.appendChild(ov);
+  return ov;
+}
+
+function showBillingInvoiceOverlay(statusText) {
+  try {
+    const ov = ensureBillingInvoiceOverlay();
+    if (!ov) return;
+    _fsBillingOverlayRefCount++;
+    if (statusText) {
+      const stEl = document.getElementById("fsBillingOverlayStatus");
+      if (stEl) stEl.textContent = statusText;
+    }
+    ov.classList.remove("fs-hidden");
+  } catch (e) {
+    console.warn("[Invoices] showBillingInvoiceOverlay failed:", e);
+  }
+}
+
+function setBillingInvoiceOverlayStatus(statusText) {
+  try {
+    if (!statusText) return;
+    const stEl = document.getElementById("fsBillingOverlayStatus");
+    if (stEl) stEl.textContent = statusText;
+  } catch (_) {}
+}
+
+function hideBillingInvoiceOverlay() {
+  try {
+    _fsBillingOverlayRefCount = Math.max(0, _fsBillingOverlayRefCount - 1);
+    if (_fsBillingOverlayRefCount === 0) {
+      document.getElementById("fsBillingOverlay")?.classList.add("fs-hidden");
+    }
+  } catch (_) {}
+}
+
+window.showBillingInvoiceOverlay = showBillingInvoiceOverlay;
+window.setBillingInvoiceOverlayStatus = setBillingInvoiceOverlayStatus;
+window.hideBillingInvoiceOverlay = hideBillingInvoiceOverlay;
+
+// ✅ Lock the invoice action buttons while a create/post run is in flight
+//    (prevents double-click → duplicate invoices). The previous disabled state
+//    is remembered per button and restored on unlock; the callers'
+//    refreshButtons() then re-applies the policy-correct state.
+function setInvoiceActionButtonsDisabled(disabled) {
+  ["invSaveDraft", "invApprove", "invPost", "invSend", "invRecalc"].forEach((id) => {
+    const b = document.getElementById(id);
+    if (!b) return;
+
+    if (disabled) {
+      b.dataset.fsPrevDisabled = b.disabled ? "1" : "0";
+      b.disabled = true;
+      b.classList.add("opacity-60", "cursor-not-allowed");
+    } else {
+      if (b.dataset.fsPrevDisabled === "0") b.disabled = false;
+      delete b.dataset.fsPrevDisabled;
+      b.classList.remove("opacity-60", "cursor-not-allowed");
+    }
+  });
+}
+
+async function commitInvoiceInner(action) {
   const cid = FS.control.resolveCid();
   if (!cid) throw new Error("No company selected.");
 
@@ -115202,6 +115022,7 @@ async function postInvoiceAccordingToPolicy(invoiceId) {
   // (handles backend returning 202 Accepted / queued)
   // -----------------------------
   async function waitForPosted({ maxMs = 15000, intervalMs = 500 } = {}) {
+    setBillingInvoiceOverlayStatus("Confirming posting… this can take a few seconds");
     const deadline = Date.now() + maxMs;
 
     while (Date.now() < deadline) {
@@ -115251,6 +115072,7 @@ async function postInvoiceAccordingToPolicy(invoiceId) {
   const isOwner = role === "owner";
   const canOverride = isOwner || role === "cfo" || role === "admin";
 
+  setBillingInvoiceOverlayStatus("Checking customer credit…");
   if (customerId && amount > 0 && ENDPOINTS?.ar?.creditCheck) {
     const asAt = (document.getElementById("invDate")?.value || "").slice(0, 10) || null;
 
@@ -115288,6 +115110,7 @@ async function postInvoiceAccordingToPolicy(invoiceId) {
   // -----------------------------
   // Post (backend may return 202 queued)
   // -----------------------------
+  setBillingInvoiceOverlayStatus("Posting to the ledger…");
   const postResWrap = await apiFetch(`${ENDPOINTS.invoice(cid, invoiceId)}/post`, { method: "POST" });
   const postRes = unwrap(postResWrap);
 
@@ -115306,6 +115129,18 @@ async function postInvoiceAccordingToPolicy(invoiceId) {
   // -----------------------------
   // Refresh UI AFTER true post
   // -----------------------------
+
+  // ✅ Clear the invoice template NOW, at the single point where posting is a
+  //    confirmed fact. Previously the reset only ran in the button handlers, so
+  //    any error in the refresh chain below (drafts/posted list, cash flow…)
+  //    skipped it and the template kept the posted invoice's data.
+  //    Guarded so a reset problem can never hide a successful post.
+  try {
+    await window.resetInvoiceForm?.();
+  } catch (e) {
+    console.warn("[Invoices] resetInvoiceForm after post failed:", e);
+  }
+
   await renderDraftInvoiceList?.();
   await renderPostedInvoiceList?.();
   await renderCashFlow?.(CURRENT_PERIOD_KEY);
@@ -115481,7 +115316,11 @@ function bindInvoicePostingUI() {
           return;
         }
 
-        const after = parseInt(document.getElementById("invId")?.value || "0", 10) || before;
+        // ✅ Prefer the id returned by commitInvoice — the form is cleared right
+        //    after a successful post, so the hidden field may already be empty.
+        const after = Number(res?.invId || 0)
+          || parseInt(document.getElementById("invId")?.value || "0", 10)
+          || before;
         if (!after) throw new Error("Invoice ID missing, cannot send email.");
 
         await sendInvoiceEmail(after);
@@ -116662,6 +116501,8 @@ async function saveInvoiceToBackend() {
     return;
   }
 
+  showBillingInvoiceOverlay("Saving invoice…");
+
   try {
     const res = await apiFetch(ENDPOINTS.invoices(cid), {
       method: "POST",
@@ -116694,6 +116535,8 @@ async function saveInvoiceToBackend() {
   } catch (err) {
     console.error("saveInvoiceToBackend error:", err);
     alert("Error saving invoice. Check console / backend logs.");
+  } finally {
+    hideBillingInvoiceOverlay();
   }
 }
 
@@ -116880,19 +116723,37 @@ function resetInvoiceForm() {
 
   const $ = (sel) => document.querySelector(sel);
 
+  // -- 1) header fields --
   if ($("#invId")) $("#invId").value = "";
   if ($("#invCustomerId")) $("#invCustomerId").value = "";
 
   if ($("#invCustomerName")) $("#invCustomerName").value = "";
   if ($("#invNumber")) $("#invNumber").value = "";
   if ($("#invDate")) $("#invDate").value = "";
-  if ($("#invTerms")) $("#invTerms").value = "Due on receipt";
+  if ($("#invDueDate")) $("#invDueDate").value = "";
+
+  // ✅ FIX: the Terms select uses option values on_receipt / 15 / 30.
+  //    The old code set "Due on receipt" (the LABEL, not a value), which
+  //    matched no option and left the select blank after every reset.
+  if ($("#invTerms")) $("#invTerms").value = "on_receipt";
+
   if ($("#invCurrency")) $("#invCurrency").value = resolveCurrency();
 
   if ($("#invoiceBankAccount")) $("#invoiceBankAccount").selectedIndex = 0;
 
   if ($("#invVatEnabled")) $("#invVatEnabled").checked = false;
   if ($("#invDefaultVat")) $("#invDefaultVat").value = "STANDARD";
+  if ($("#invCustomVatRate")) {
+    $("#invCustomVatRate").value = "";
+    $("#invCustomVatRate").classList.add("hidden");
+  }
+
+  // ✅ FIX: the revenue-contract binding must not survive a reset — a posted
+  //    contract/obligation invoice used to leave the contract (and its
+  //    obligation UI) attached to the next new invoice.
+  if ($("#invRevenueContractId")) $("#invRevenueContractId").value = "";
+  window.toggleInvoiceContractUI?.({ hasCustomerContracts: false });
+  window.toggleInvoiceObligationUI?.({ hasRevenueContract: false, hasObligation: false });
 
   if ($("#invDisc"))  $("#invDisc").value  = "0.00";
   if ($("#invOther")) $("#invOther").value = "0.00";
@@ -116908,25 +116769,45 @@ function resetInvoiceForm() {
   const tbody = document.querySelector("#invLines");
   if (tbody) tbody.innerHTML = "";
 
-  if (typeof addLine === "function") addLine();
-  if (typeof recalcInvoice === "function") recalcInvoice();
+  // hide the VAT columns again (VAT checkbox is off after a reset)
+  document.querySelectorAll(".vat-col").forEach((col) => {
+    col.style.display = "none";
+  });
+
+  // ✅ 2) clear saved drafts + accounting context BEFORE re-rendering lines,
+  //       so a failure below can never leave the old draft behind
+  try {
+    localStorage.removeItem("invoiceDraft");
+    localStorage.removeItem("arInvoiceDraft");
+    window._CURRENT_INVOICE_DRAFT = null;
+  } catch (_) {}
+
+  try {
+    setInvoiceAccountingContext({});
+  } catch (e) {
+    console.warn("setInvoiceAccountingContext after reset failed:", e);
+  }
+
+  // ✅ 3) fresh blank line + recalc — guarded so a bug there can never abort
+  //       the reset halfway (which used to leave the template half-cleared).
+  //       addLine/recalcInvoice live inside bindAR() and are mirrored on
+  //       window, so fall back to the window copies if the bare names are
+  //       not in scope.
+  try {
+    const addLineFn = (typeof addLine === "function") ? addLine : window.addLine;
+    if (typeof addLineFn === "function") addLineFn();
+
+    const recalcFn = (typeof recalcInvoice === "function") ? recalcInvoice : window.recalcInvoice;
+    if (typeof recalcFn === "function") recalcFn({ force: true });
+  } catch (e) {
+    console.warn("addLine/recalcInvoice after reset failed:", e);
+  }
+
+  try {
+    syncInvoiceDueDateLabel?.();
+  } catch (_) {}
 
   if ($("#invCustomerName")) $("#invCustomerName").focus();
-
-  // ✅ clear saved drafts (important)
-  try {
-    localStorage.removeItem(
-      "invoiceDraft"
-    );
-
-    localStorage.removeItem(
-      "arInvoiceDraft"
-    );
-
-    window._CURRENT_INVOICE_DRAFT =
-      null;
-  } catch (_) {}
-  setInvoiceAccountingContext({});
 }
 
 // 👇 THIS LINE IS THE FIX
@@ -116937,6 +116818,8 @@ let INVOICES_CACHE = null;
 async function saveInvoiceDraft(statusOverride = "draft") {
   const cid = companyId();
   if (!cid) return alert("No active company selected.");
+
+  setBillingInvoiceOverlayStatus("Saving invoice…");
 
   // ✅ allocate number ONLY now (not on open)
   await ensureInvoiceNumberOnCommit();
