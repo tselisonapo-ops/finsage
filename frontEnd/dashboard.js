@@ -107156,12 +107156,42 @@ async function renderContractPreview(c = {}) {
       $("revProgressPercent").value = elapsedPercent.toFixed(2);
     }
 
+    // ✅ Live-refresh the preview summary card for time-elapsed obligations so
+    // editing the reporting period immediately moves Elapsed Days / Elapsed %
+    // while Total Contract Days (performance end − performance start) stays
+    // intact. Fixes the stale "Progress 100% / 0 days" card next to the form.
+    refreshTimeElapsedSummaryCard();
+
     return {
       elapsed_days: elapsedDays,
       total_days: totalDays,
       elapsed_percent: elapsedPercent,
       basis,
     };
+  }
+
+  // ✅ Re-render the "Latest Preview Summary" card with the inputs it was last
+  // rendered from. The card recomputes time-elapsed numbers from the
+  // obligation's performance window + the reporting period, so this makes the
+  // card follow Period End edits immediately. Safe to call repeatedly; does
+  // nothing when the card has never been rendered or the selected obligation
+  // is not time_elapsed.
+  function refreshTimeElapsedSummaryCard() {
+    try {
+      const sel = state?.selectedObligation;
+      if (
+        sel &&
+        String(sel.progress_method || "").toLowerCase() === "time_elapsed" &&
+        state?._progressSummaryRenderArgs &&
+        $("revProgressSummary")
+      ) {
+        renderRevenueProgressSummary(
+          state._progressSummaryRenderArgs.obligation,
+          state._progressSummaryRenderArgs.latestProgress,
+          state._progressSummaryRenderArgs.summary
+        );
+      }
+    } catch (_) { /* non-fatal */ }
   }
 
   function countWorkingDays(startDate, endDate) {
@@ -107177,7 +107207,119 @@ async function renderContractPreview(c = {}) {
     return count;
   }
 
+  // ✅ UTC-safe calendar-day difference between two date strings/values.
+  // Returns null when either side is missing or unparseable.
+  function daysBetweenUtc(a, b) {
+    const da = new Date(a);
+    const db = new Date(b);
+    if (Number.isNaN(da.getTime()) || Number.isNaN(db.getTime())) return null;
+
+    const aUtc = Date.UTC(da.getFullYear(), da.getMonth(), da.getDate());
+    const bUtc = Date.UTC(db.getFullYear(), db.getMonth(), db.getDate());
+    return Math.round((bUtc - aUtc) / (24 * 60 * 60 * 1000));
+  }
+
+  // ✅ Time-elapsed display numbers for the "Latest Preview Summary" card.
+  //
+  //   Total Contract Days = performance_end − performance_start  (STAYS
+  //   INTACT — it is only the calculation denominator and is never
+  //   rewritten by the reporting period).
+  //
+  //   Elapsed Days = clamp(as_of − performance_start, 0, total), where as_of
+  //   is the reporting Period End the user is working with in the form,
+  //   falling back to the latest saved update's period end, then today.
+  //
+  // This keeps the summary card consistent with the form calculator and
+  // fixes two defects:
+  //   1. Tiles showed "Elapsed Days 0 / Total Days 0 / Elapsed % 0.00%"
+  //      because the saved payload had no time_elapsed block yet.
+  //   2. The bar showed 100% while the form showed 81.28%, because the
+  //      backend summary computes progress_percent as of TODAY instead of
+  //      the reporting period end.
+  function computeTimeElapsedDisplay(obligation, latestProgress = null, summary = null) {
+    const pj = obligation?.payload_json || {};
+    const mf = summary?.method_fields || {};
+
+    // ✅ Mirror calculateElapsedProgress()'s input chain exactly (progress
+    // form → obligation-setup form → stored values), so the card always
+    // agrees with the form while the user types.
+    const performanceStart =
+      $("revProgressPerformanceStartDate")?.value ||
+      $("revElapsedStartDate")?.value ||
+      mf.performance_start_date ||
+      pj.performance_start_date ||
+      null;
+    const performanceEnd =
+      $("revProgressPerformanceEndDate")?.value ||
+      $("revElapsedEndDate")?.value ||
+      mf.performance_end_date ||
+      pj.performance_end_date ||
+      null;
+
+    const basis =
+      $("revProgressTimeBasis")?.value ||
+      $("revElapsedBasis")?.value ||
+      mf.basis ||
+      pj.time_basis ||
+      "calendar_days";
+
+    const asOfRaw =
+      $("revProgressPeriodEnd")?.value ||
+      $("revPeriodEnd")?.value ||
+      latestProgress?.period_end ||
+      summary?.latest_progress?.period_end ||
+      new Date().toISOString().slice(0, 10);
+
+    const out = {
+      performance_start_date: performanceStart,
+      performance_end_date: performanceEnd,
+      basis,
+      as_of: asOfRaw ? String(asOfRaw).slice(0, 10) : null,
+      total_days: null,
+      elapsed_days: null,
+      elapsed_percent: null,
+    };
+
+    if (!performanceStart || !performanceEnd || !out.as_of) return out;
+
+    let totalDays = daysBetweenUtc(performanceStart, performanceEnd);
+    if (totalDays == null || totalDays <= 0) return out;
+
+    let elapsedDays = daysBetweenUtc(performanceStart, out.as_of);
+    if (elapsedDays == null) return out;
+
+    if (basis === "working_days") {
+      const s = new Date(performanceStart);
+      const e = new Date(performanceEnd);
+      const a = new Date(out.as_of);
+
+      if (!Number.isNaN(s.getTime()) && !Number.isNaN(e.getTime())) {
+        totalDays = countWorkingDays(s, e);
+      }
+      if (!Number.isNaN(s.getTime()) && !Number.isNaN(a.getTime())) {
+        elapsedDays = countWorkingDays(s, a);
+      }
+      if (totalDays <= 0) return out;
+    }
+
+    elapsedDays = Math.max(0, Math.min(elapsedDays, totalDays));
+
+    out.total_days = totalDays;
+    out.elapsed_days = elapsedDays;
+    out.elapsed_percent = Number(((elapsedDays / totalDays) * 100).toFixed(2));
+    return out;
+  }
+
   function bindElapsedProgressEvents() {
+    // ✅ One combined handler: run the form calculator AND live-refresh the
+    // preview summary card. The card refresh also fires when the form
+    // calculator early-returns (empty date inputs), because the card computes
+    // from the obligation's stored performance window.
+    const onElapsedInput = () => {
+      calculateElapsedProgress();
+      refreshTimeElapsedSummaryCard();
+    };
+
     [
       "revElapsedStartDate",
       "revElapsedEndDate",
@@ -107191,8 +107333,8 @@ async function renderContractPreview(c = {}) {
       if (!el || el.dataset.elapsedBound === "1") return;
 
       el.dataset.elapsedBound = "1";
-      el.addEventListener("change", calculateElapsedProgress);
-      el.addEventListener("input", calculateElapsedProgress);
+      el.addEventListener("change", onElapsedInput);
+      el.addEventListener("input", onElapsedInput);
     });
   }
 
@@ -107472,8 +107614,14 @@ async function renderContractPreview(c = {}) {
       [startDate, endDate, $("revProgressTimeBasis"), $("revProgressPeriodEnd")].forEach((el) => {
         if (el && el.dataset.teBound !== "1") {
           el.dataset.teBound = "1";
-          el.addEventListener("change", calculateElapsedProgress);
-          el.addEventListener("input", calculateElapsedProgress);
+          el.addEventListener("change", () => {
+            calculateElapsedProgress();
+            refreshTimeElapsedSummaryCard();
+          });
+          el.addEventListener("input", () => {
+            calculateElapsedProgress();
+            refreshTimeElapsedSummaryCard();
+          });
         }
       });
 
@@ -109211,7 +109359,7 @@ async function renderContractPreview(c = {}) {
     const allocated = num(summary?.allocated_transaction_price ?? obligation?.allocated_transaction_price);
     const revenueLtd = num(summary?.revenue_to_date ?? obligation?.revenue_to_date);
     const progressPct = num(summary?.progress_percent || latestProgress?.progress_percent || obligation?.progress_percent || 0);
-    const clampedPct = Math.max(0, Math.min(100, progressPct));
+    let clampedPct = Math.max(0, Math.min(100, progressPct));
     const remainingRevenue = Math.max(0, allocated - revenueLtd);
 
     // Method + billing context
@@ -109226,6 +109374,20 @@ async function renderContractPreview(c = {}) {
     const mf = summary?.method_fields && Object.keys(summary?.method_fields || {}).length
       ? summary.method_fields
       : _deriveMethodFieldsFromObligation(obligation, latestProgress);
+
+    // ✅ Time-elapsed: derive the display numbers from the obligation's own
+    // performance window + the reporting period the user is working with.
+    // Without this the card showed "Elapsed Days 0 / Total Days 0" (empty
+    // payload) and a 100% bar (backend computes progress as of TODAY), while
+    // the form showed e.g. 395 / 486 / 81.28% for period end 2026-08-31.
+    const teComputed =
+      method === "time_elapsed"
+        ? computeTimeElapsedDisplay(obligation, latestProgress, summary)
+        : null;
+
+    if (teComputed && teComputed.elapsed_percent != null) {
+      clampedPct = Math.max(0, Math.min(100, teComputed.elapsed_percent));
+    }
 
     // Common KPIs that always show (Allocated Price, Revenue LTD, Remaining Revenue)
     const commonKpis = [
@@ -109283,13 +109445,22 @@ async function renderContractPreview(c = {}) {
       ].join("");
     } else if (method === "time_elapsed") {
       methodHeaderText = "Time-elapsed recognition";
+      // ✅ Prefer the live-computed window (computeTimeElapsedDisplay) so the
+      // tiles match the form, follow the selected reporting period, and never
+      // collapse to 0/0 when the saved payload has no time_elapsed block yet.
+      const teStart = teComputed?.performance_start_date ?? mf.performance_start_date;
+      const teEnd = teComputed?.performance_end_date ?? mf.performance_end_date;
+      const teElapsed = teComputed?.elapsed_days ?? mf.elapsed_days;
+      const teTotal = teComputed?.total_days ?? mf.total_days;
+      const tePct = teComputed?.elapsed_percent ?? mf.elapsed_percent;
+      const teBasis = teComputed?.basis || mf.basis || "calendar_days";
       methodKpis = [
-        _progressKpiTile("Performance Start", mf.performance_start_date ? esc(String(mf.performance_start_date).slice(0, 10)) : "—"),
-        _progressKpiTile("Performance End", mf.performance_end_date ? esc(String(mf.performance_end_date).slice(0, 10)) : "—"),
-        _progressKpiTile("Elapsed Days", num(mf.elapsed_days).toLocaleString()),
-        _progressKpiTile("Total Days", num(mf.total_days).toLocaleString()),
-        _progressKpiTile("Elapsed %", `${num(mf.elapsed_percent).toFixed(2)}%`),
-        _progressKpiTile("Basis", esc(mf.basis || "calendar_days")),
+        _progressKpiTile("Performance Start", teStart ? esc(String(teStart).slice(0, 10)) : "—"),
+        _progressKpiTile("Performance End", teEnd ? esc(String(teEnd).slice(0, 10)) : "—"),
+        _progressKpiTile("Elapsed Days", num(teElapsed).toLocaleString()),
+        _progressKpiTile("Total Days", num(teTotal).toLocaleString()),
+        _progressKpiTile("Elapsed %", `${num(tePct).toFixed(2)}%`),
+        _progressKpiTile("Basis", esc(teBasis)),
       ].join("");
     } else if (method === "manual") {
       methodHeaderText = "Manual recognition";
@@ -109336,6 +109507,11 @@ async function renderContractPreview(c = {}) {
               style="width:${clampedPct}%; background: linear-gradient(90deg, #0f766e, #14b8a6);"
             ></div>
           </div>
+          ${
+            teComputed && teComputed.as_of
+              ? `<div class="text-[11px] text-slate-500 mt-1">As of ${esc(teComputed.as_of)} · ${num(teComputed.elapsed_days).toLocaleString()} of ${num(teComputed.total_days).toLocaleString()} contract days elapsed</div>`
+              : ""
+          }
         </div>
 
         ${methodHeaderText ? `
@@ -109384,6 +109560,11 @@ async function renderContractPreview(c = {}) {
         setMsg("Editing latest progress update.");
       });
     }
+
+    // ✅ Remember the inputs used for this render so calculateElapsedProgress
+    // can live-refresh the card when the user edits the reporting period
+    // (elapsed moves, total contract days stays intact).
+    state._progressSummaryRenderArgs = { obligation, latestProgress, summary };
   }
 
   async function loadLatestRevenueProgressForSelectedObligation() {
@@ -113021,6 +113202,92 @@ async function renderContractPreview(c = {}) {
     }
 
     setMsg("Revenue contract approval review loaded.");
+  };
+
+  // ✅ Reliable "open this exact contract" entry point for the rev2/rev3
+  // visual layer. The landing portfolio cards and the "Switch contract"
+  // menu both delegate to the sidebar register pick (.rev-contract-pick).
+  // When that row is missing (register filtered, still loading, or the
+  // contracts fetch failed) those layers used to fall back to
+  // setMode("work") alone — which surfaced the PREVIOUS contract and made
+  // "Add Obligation" target an unrelated contract. This function loads a
+  // specific contract by id with no dependency on the register DOM, and it
+  // mirrors the register pick's exact workspace-loading sequence.
+  window.openRevenueContractById = async function openRevenueContractById(contractId) {
+    const id = Number(contractId || 0);
+
+    if (!id) return false;
+
+    const cid = state.cid || activeCid();
+    if (!cid) throw new Error("Missing company id");
+
+    state.cid = cid;
+
+    // Resolve the row from the loaded list first; refresh the list once if
+    // the id is not present (stale list / first visit after a filter).
+    let row = (state.contracts || []).find((x) => Number(x.id) === id) || null;
+
+    if (!row) {
+      await loadContracts();
+      row = (state.contracts || []).find((x) => Number(x.id) === id) || null;
+    }
+
+    if (!row) {
+      throw new Error("Revenue contract not found");
+    }
+
+    // ═══ Same sequence as the register pick handler (renderContractList) ═══
+    clearRevenueWorkspace();
+
+    let fullContract = row;
+
+    try {
+      const out = await apiFetch(
+        ENDPOINTS.revenue.contract(state.cid || activeCid(), id),
+        { method: "GET" }
+      );
+
+      fullContract = out?.data || out || row;
+    } catch (e) {
+      console.warn("[Revenue] full contract fetch failed, using list row", e);
+    }
+
+    state.selectedContract = fullContract;
+    state.selectedObligation = null;
+
+    await loadSelectedContractBillingPolicy();
+
+    // reset obligation ui for the incoming contract
+    hydrateObligationForm({});
+    renderObligationPreview({});
+    renderObligationContractBanner(null);
+    setObligationViewMode("preview");
+
+    if ($("revContractId")) $("revContractId").value = fullContract.id || "";
+    if ($("revContractNumber")) {
+      $("revContractNumber").value = fullContract.contract_number || "";
+    }
+    if ($("revCustomerId") && fullContract.customer_id) {
+      $("revCustomerId").value = String(fullContract.customer_id);
+    }
+
+    renderContractPreview(fullContract);
+    renderContractKpis(fullContract);
+
+    if ($("revContractStatusPill")) {
+      $("revContractStatusPill").textContent = fullContract.status || "draft";
+    }
+
+    setContractViewMode("preview");
+
+    await loadContractVersions(fullContract.id);
+    await loadObligations(fullContract.id);
+    await loadRuns();
+    await loadRevenueCashBankAccounts();
+    await loadBillingOverview(fullContract.id);
+    await loadCashOverview(fullContract.id);
+
+    return true;
   };
 
   window.openRevenueForProject =
