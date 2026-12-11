@@ -156820,7 +156820,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         FROM {schema}.projects p
         LEFT JOIN {schema}.customers c ON c.id = p.customer_id
         LEFT JOIN (
-            SELECT project_id, SUM(COALESCE(amount, 0)) AS budget_total
+            SELECT project_id, SUM(COALESCE(budget_amount, 0)) AS budget_total
             FROM {schema}.project_budget_lines WHERE company_id = %s
             GROUP BY project_id
         ) bl ON bl.project_id = p.id
