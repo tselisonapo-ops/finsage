@@ -155845,6 +155845,9 @@ function renderProjectDashboard(items = [], backendSummary = null) {
 
   // STEP 4: Render YTD Profit card (replaces Delivery Progress)
   renderYtdProfitCard(ytdProfit, rows);
+
+  // Portfolio Value card — Contract value against budget
+  renderProjectValueSummary(contract, budget);
 }
 
 window.renderProjectDashboard = renderProjectDashboard;
