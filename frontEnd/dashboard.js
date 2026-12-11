@@ -5008,6 +5008,9 @@ const ENDPOINTS = {
     list: (cid, q = "") =>
       `/api/companies/${cid}/projects${q ? `?${q}` : ""}`,
 
+    health: (cid, q = "") =>
+      `/api/companies/${cid}/projects/health${q ? `?${q}` : ""}`,
+
     create: (cid) =>
       `/api/companies/${cid}/projects`,
 
@@ -155475,46 +155478,78 @@ function applyProjectTypeBehaviour() {
 }
 window.applyProjectTypeBehaviour = applyProjectTypeBehaviour;
 
-function renderProjectDashboard(items = []) {
+function renderProjectDashboard(items = [], backendSummary = null) {
   const rows = Array.isArray(items) ? items : [];
 
-  const total = rows.length;
+  // ── Use backend-computed fields if available, otherwise compute client-side ──
+  // Backend endpoint /projects/health returns: actual_cost, cost_pct, variance,
+  // health, margin, material_cost, expense_cost, labour_cost
+  // Fallback: compute from available fields (for the regular list endpoint)
+  rows.forEach(p => {
+    if (p.cost_pct != null && p.health != null) {
+      // Backend already computed these fields — use them directly
+      p._progress_pct = Number(p.progress_percent || 0);
+      p._actual_cost = Number(p.actual_cost || 0);
+      p._budget = Number(p.budget_lines_total || p.budget_value || 0);
+      p._cost_pct = Number(p.cost_pct || 0);
+      p._variance = Number(p.variance || 0);
+      p._margin = Number(p.margin || 0);
+      p._health = p.health;
+    } else {
+      // Fallback: compute client-side (when using regular list endpoint)
+      const progressPct = Number(p.progress_percent || 0);
+      const contractVal = Number(p.contract_value || 0);
+      const budgetVal = Number(p.budget_lines_total || p.budget_value || p.budget_total || 0);
+      const actualCost = Number(
+        p.actual_cost || p.actual_cost_to_date || p.material_cost_total ||
+        (budgetVal * progressPct / 100)
+      );
 
+      p._progress_pct = progressPct;
+      p._actual_cost = actualCost;
+      p._budget = budgetVal;
+      p._cost_pct = budgetVal > 0 ? (actualCost / budgetVal) * 100 : 0;
+      p._variance = p._cost_pct - progressPct;
+      p._margin = contractVal - actualCost;
+
+      if (p._variance > 10) p._health = "over_budget";
+      else if (p._variance > 5) p._health = "at_risk";
+      else p._health = "on_track";
+    }
+  });
+
+  const total = rows.length;
   const active = rows.filter(p =>
     ["active", "approved"].includes(
       String(p.status || "").toLowerCase()
     )
   ).length;
-
-  const contract = rows.reduce(
-    (sum, p) =>
-      sum + Number(p.contract_value || 0),
-    0
-  );
-
-  const budget = rows.reduce(
-    (sum, p) =>
-      sum + Number(
-        p.budget_lines_total ||
-        p.budget_value ||
-        0
-      ),
-    0
-  );
-
-  const tasks = rows.reduce(
-    (sum, p) =>
-      sum + Number(p.task_count || 0),
-    0
-  );
-
+  const contract = rows.reduce((sum, p) => sum + Number(p.contract_value || 0), 0);
+  const budget = rows.reduce((sum, p) => sum + p._budget, 0);
+  const tasks = rows.reduce((sum, p) => sum + Number(p.task_count || 0), 0);
   const avgProgress = total
-    ? rows.reduce(
-        (sum, p) =>
-          sum + Number(p.progress_percent || 0),
-        0
-      ) / total
+    ? rows.reduce((sum, p) => sum + p._progress_pct, 0) / total
     : 0;
+
+  // Budget health summary — prefer backend-computed summary when available
+  const onTrack = backendSummary?.on_track ?? rows.filter(p => p._health === "on_track").length;
+  const atRisk = backendSummary?.at_risk ?? rows.filter(p => p._health === "at_risk").length;
+  const overBudget = backendSummary?.over_budget ?? rows.filter(p => p._health === "over_budget").length;
+
+  // Worst project — prefer backend-computed when available
+  let worstProject = null;
+  if (backendSummary?.worst_project) {
+    worstProject = backendSummary.worst_project;
+    // Ensure it has the _ prefixed fields too
+    if (worstProject && worstProject.variance != null) {
+      worstProject._variance = Number(worstProject.variance || 0);
+    }
+  } else if (rows.length) {
+    worstProject = rows.reduce((max, p) => p._variance > max._variance ? p : max, rows[0]);
+  }
+
+  // YTD Profit
+  const ytdProfit = rows.reduce((sum, p) => sum + p._margin, 0);
 
   const set = (id, value) => {
     const el = document.getElementById(id);
@@ -155526,26 +155561,84 @@ function renderProjectDashboard(items = []) {
   set("projectKpiContract", fmtMoney(contract));
   set("projectKpiBudget", fmtMoney(budget));
   set("projectKpiTasks", String(tasks));
-  set(
-    "projectKpiProgress",
-    `${avgProgress.toFixed(0)}%`
-  );
+  set("projectKpiProgress", `${Math.round(avgProgress)}%`);
+  set("projectPortfolioCount", `${total} project${total === 1 ? "" : "s"}`);
 
-  set(
-    "projectPortfolioCount",
-    `${total} project${total === 1 ? "" : "s"}`
-  );
+  // STEP 2: Render Budget Health card (replaces Portfolio Status)
+  renderBudgetHealthCard(rows, onTrack, atRisk, overBudget, worstProject);
 
-  renderProjectStatusSummary(rows);
-  renderProjectProgressSummary(rows);
-  renderProjectValueSummary(
-    contract,
-    budget
-  );
+  // STEP 4: Render YTD Profit card (replaces Delivery Progress)
+  renderYtdProfitCard(ytdProfit, rows);
 }
 
-window.renderProjectDashboard =
-  renderProjectDashboard;
+window.renderProjectDashboard = renderProjectDashboard;
+
+// ── STEP 2: Budget Health card ──
+function renderBudgetHealthCard(items, onTrack, atRisk, overBudget, worstProject) {
+  const mount = document.getElementById("projectStatusSummary");
+  if (!mount) return;
+
+  const healthDot = (color) => `<span style="display:inline-block;width:8px;height:8px;border-radius:50%;background:${color};margin-right:6px"></span>`;
+
+  let watchHtml = "";
+  if (worstProject && worstProject._variance > 5) {
+    const code = esc(worstProject.project_code || worstProject.code || "—");
+    const name = esc(worstProject.project_name || worstProject.name || "—");
+    const variance = Math.round(worstProject._variance);
+    watchHtml = `
+      <div style="border-top:1px solid #e2e8f0;margin-top:10px;padding-top:10px">
+        <div style="font-size:11px;color:#64748b;margin-bottom:4px">⚠ Watch</div>
+        <div style="font-size:13px;font-weight:600;color:#0f172a">${code} ${name}</div>
+        <div style="font-size:11px;color:#be123c;margin-top:2px">${variance}% over on cost vs progress</div>
+      </div>
+    `;
+  }
+
+  mount.innerHTML = `
+    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px">Budget Health</div>
+    <div style="display:flex;flex-direction:column;gap:6px">
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span style="font-size:12px;color:#475569">${healthDot("#10b981")}On Track</span>
+        <span style="font-size:14px;font-weight:700;color:#10b981">${onTrack}</span>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span style="font-size:12px;color:#475569">${healthDot("#f59e0b")}At Risk</span>
+        <span style="font-size:14px;font-weight:700;color:#f59e0b">${atRisk}</span>
+      </div>
+      <div style="display:flex;align-items:center;justify-content:space-between">
+        <span style="font-size:12px;color:#475569">${healthDot("#e11d48")}Over Budget</span>
+        <span style="font-size:14px;font-weight:700;color:#e11d48">${overBudget}</span>
+      </div>
+    </div>
+    ${watchHtml}
+  `;
+}
+
+// ── STEP 4: YTD Profit card (replaces Delivery Progress) ──
+function renderYtdProfitCard(ytdProfit, items) {
+  const mount = document.getElementById("projectProgressSummary");
+  if (!mount) return;
+
+  const totalContract = items.reduce((s, p) => s + Number(p.contract_value || 0), 0);
+  const totalActual = items.reduce((s, p) => s + p._actual_cost, 0);
+  const profitColor = ytdProfit >= 0 ? "#047857" : "#be123c";
+
+  mount.innerHTML = `
+    <div style="font-size:10px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#94a3b8;margin-bottom:10px">YTD Profit on Projects</div>
+    <div style="font-size:22px;font-weight:800;color:${profitColor};font-variant-numeric:tabular-nums">${fmtMoney(ytdProfit)}</div>
+    <div style="font-size:11px;color:#94a3b8;margin-top:2px">Contract − Actual Cost so far</div>
+    <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px">
+      <div style="background:#f8fafc;border-radius:8px;padding:8px 10px">
+        <div style="font-size:10px;color:#64748b">Total Contract</div>
+        <div style="font-size:14px;font-weight:700;color:#00284f">${fmtMoney(totalContract)}</div>
+      </div>
+      <div style="background:#f8fafc;border-radius:8px;padding:8px 10px">
+        <div style="font-size:10px;color:#64748b">Actual Cost</div>
+        <div style="font-size:14px;font-weight:700;color:#b45309">${fmtMoney(totalActual)}</div>
+      </div>
+    </div>
+  `;
+}
 
 function renderProjectStatusSummary(items = []) {
   const mount =
@@ -155854,13 +155947,24 @@ async function loadProjects({ limit = 50, offset = 0 } = {}) {
   }
 
   try {
-    const data = await apiFetch(
-      ENDPOINTS.projects.list(cid, params.toString())
-    );
+    // ── Try the health endpoint first (server-side cost computation) ──
+    // Falls back to the regular list endpoint if health endpoint fails
+    let data;
+    try {
+      data = await apiFetch(
+        ENDPOINTS.projects.health(cid, params.toString())
+      );
+    } catch (healthErr) {
+      console.warn("[Projects] health endpoint failed, falling back to list:", healthErr);
+      data = await apiFetch(
+        ENDPOINTS.projects.list(cid, params.toString())
+      );
+    }
 
     const items = data?.items || [];
+    const summary = data?.summary || null;
 
-    renderProjectDashboard(items);
+    renderProjectDashboard(items, summary);
     renderProjectsTable(items);
 
   } catch (err) {
@@ -155873,11 +155977,7 @@ async function loadProjects({ limit = 50, offset = 0 } = {}) {
 window.loadProjects = loadProjects;
 
 function renderProjectsTable(items = []) {
-  const mount =
-    document.getElementById(
-      "projectsTable"
-    );
-
+  const mount = document.getElementById("projectsTable");
   if (!mount) return;
 
   if (!items.length) {
@@ -155889,179 +155989,100 @@ function renderProjectsTable(items = []) {
     return;
   }
 
-  const statusLabel = value =>
-    String(value || "")
-      .replaceAll("_", " ")
-      .replace(/\b\w/g, c =>
-        c.toUpperCase()
-      );
+  const statusLabel = value => {
+    let s = String(value || "").replaceAll("_", " ").replace(/\b\w/g, c => c.toUpperCase());
+    // Fix: "Approved" projects that are live should show as "Active"
+    if (s.toLowerCase() === "approved") s = "Active";
+    return s;
+  };
 
-  const rows = items.map(p => {
-    const progress = Number(
-      p.progress_percent || 0
-    );
+  // Sort by variance (worst first) — STEP 5 recommendation
+  const sorted = [...items].sort((a, b) => (b._variance || 0) - (a._variance || 0));
+
+  const healthBadge = (p) => {
+    if (p._health === "over_budget") {
+      return `<span style="font-size:9px;padding:1px 6px;border-radius:99px;background:#fee2e2;color:#b91c1c;font-weight:700;border:1px solid #fca5a5;margin-left:4px">▲ Over</span>`;
+    } else if (p._health === "at_risk") {
+      return `<span style="font-size:9px;padding:1px 6px;border-radius:99px;background:#fef3c7;color:#92400e;font-weight:700;border:1px solid #fde68a;margin-left:4px">▲ Watch</span>`;
+    }
+    return "";
+  };
+
+  const rows = sorted.map(p => {
+    const progress = p._progress_pct || 0;
+    const costPct = p._cost_pct || 0;
+    const margin = p._margin || 0;
+    const actualCost = p._actual_cost || 0;
+    const budget = p._budget || 0;
 
     return `
-      <tr
-        class="border-b last:border-b-0 hover:bg-slate-50 cursor-pointer"
-        data-project-id="${esc(String(p.id))}">
+      <tr class="border-b last:border-b-0 hover:bg-slate-50 cursor-pointer" data-project-id="${esc(String(p.id))}">
 
         <td class="px-3 py-3">
-          <div class="font-semibold">
-            ${esc(p.project_code || "")}
-          </div>
+          <div class="font-semibold">${esc(p.project_code || "")}</div>
         </td>
 
         <td class="px-3 py-3">
-          <div class="font-medium text-slate-800">
-            ${esc(p.project_name || "")}
-          </div>
-
-          <div class="text-[10px] text-slate-400 mt-0.5">
-            ${esc(
-              String(
-                p.project_type || ""
-              ).replaceAll("_", " ")
-            )}
-          </div>
+          <div class="font-medium text-slate-800">${esc(p.project_name || "")}</div>
+          <div class="text-[10px] text-slate-400 mt-0.5">${esc(String(p.project_type || "").replaceAll("_", " "))}</div>
         </td>
+
+        <td class="px-3 py-3">${esc(p.customer_name || "Internal")}</td>
 
         <td class="px-3 py-3">
-          ${esc(
-            p.customer_name ||
-            "Internal"
-          )}
+          <span class="inline-flex px-2 py-1 rounded border text-[10px]">${esc(statusLabel(p.status))}</span>
         </td>
 
-        <td class="px-3 py-3 capitalize">
-          ${esc(
-            String(
-              p.accounting_mode ||
-              "contract"
-            ).replaceAll("_", " ")
-          )}
-        </td>
-
-        <td class="px-3 py-3">
-          <span
-            class="inline-flex px-2 py-1 rounded border text-[10px]">
-            ${esc(
-              statusLabel(p.status)
-            )}
-          </span>
-        </td>
-
-        <td class="px-3 py-3 min-w-[140px]">
+        <td class="px-3 py-3 min-w-[120px]">
           <div class="flex items-center justify-between gap-2 mb-1">
-            <span>
-              ${progress.toFixed(0)}%
-            </span>
+            <span style="font-weight:600">${Math.round(progress)}%</span>
           </div>
-
-          <div
-            class="w-full h-1.5 bg-slate-100 rounded overflow-hidden">
-
-            <div
-              class="h-full bg-[var(--fs-navy)]"
-              style="width:${Math.max(
-                0,
-                Math.min(
-                  100,
-                  progress
-                )
-              )}%">
-            </div>
+          <div class="w-full h-1.5 bg-slate-100 rounded overflow-hidden">
+            <div class="h-full bg-[var(--fs-navy)]" style="width:${Math.max(0, Math.min(100, progress))}%"></div>
           </div>
         </td>
 
-        <td class="px-3 py-3 text-right whitespace-nowrap">
-          ${fmtMoney(
-            p.contract_value || 0
-          )}
+        <td class="px-3 py-3 min-w-[120px]" title="Actual ${fmtMoney(actualCost)} / Budget ${fmtMoney(budget)}">
+          <div class="flex items-center justify-between gap-2 mb-1">
+            <span style="font-weight:600;color:${p._health === "over_budget" ? "#be123c" : p._health === "at_risk" ? "#b45309" : "#0f172a"}">${Math.round(costPct)}%${healthBadge(p)}</span>
+          </div>
+          <div class="w-full h-1.5 bg-slate-100 rounded overflow-hidden">
+            <div class="h-full" style="width:${Math.max(0, Math.min(100, costPct))}%;background:${p._health === "over_budget" ? "#e11d48" : p._health === "at_risk" ? "#f59e0b" : "#10b981"}"></div>
+          </div>
         </td>
 
-        <td class="px-3 py-3 text-right whitespace-nowrap">
-          ${fmtMoney(
-            p.budget_lines_total ||
-            p.budget_value ||
-            0
-          )}
-        </td>
+        <td class="px-3 py-3 text-right whitespace-nowrap">${fmtMoney(p.contract_value || 0)}</td>
 
-        <td class="px-3 py-3 text-right">
-          ${esc(
-            String(
-              p.task_count || 0
-            )
-          )}
-        </td>
+        <td class="px-3 py-3 text-right whitespace-nowrap">${fmtMoney(budget)}</td>
+
+        <td class="px-3 py-3 text-right whitespace-nowrap" style="color:${margin >= 0 ? "#047857" : "#be123c"};font-weight:600">${fmtMoney(margin)}</td>
 
         <td class="px-3 py-3 text-right">
-          <span class="text-[11px] font-medium">
-            Open →
-          </span>
+          <span class="text-[11px] font-medium">Open →</span>
         </td>
-
       </tr>
     `;
   }).join("");
 
   mount.innerHTML = `
     <div class="border rounded-lg overflow-auto bg-white">
-
       <table class="w-full text-xs">
-
         <thead class="bg-slate-50 border-b">
           <tr class="text-slate-600">
-
-            <th class="text-left px-3 py-2">
-              Code
-            </th>
-
-            <th class="text-left px-3 py-2">
-              Project
-            </th>
-
-            <th class="text-left px-3 py-2">
-              Customer / Owner
-            </th>
-
-            <th class="text-left px-3 py-2">
-              Accounting
-            </th>
-
-            <th class="text-left px-3 py-2">
-              Status
-            </th>
-
-            <th class="text-left px-3 py-2">
-              Progress
-            </th>
-
-            <th class="text-right px-3 py-2">
-              Contract
-            </th>
-
-            <th class="text-right px-3 py-2">
-              Budget
-            </th>
-
-            <th class="text-right px-3 py-2">
-              Tasks
-            </th>
-
-            <th class="text-right px-3 py-2">
-            </th>
-
+            <th class="text-left px-3 py-2">Code</th>
+            <th class="text-left px-3 py-2">Project</th>
+            <th class="text-left px-3 py-2">Client</th>
+            <th class="text-left px-3 py-2">Status</th>
+            <th class="text-left px-3 py-2">Progress %</th>
+            <th class="text-left px-3 py-2">Cost %</th>
+            <th class="text-right px-3 py-2">Contract</th>
+            <th class="text-right px-3 py-2">Budget</th>
+            <th class="text-right px-3 py-2">Margin</th>
+            <th class="text-right px-3 py-2"></th>
           </tr>
         </thead>
-
-        <tbody>
-          ${rows}
-        </tbody>
-
+        <tbody>${rows}</tbody>
       </table>
-
     </div>
   `;
 

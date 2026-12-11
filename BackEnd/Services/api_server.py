@@ -12435,6 +12435,64 @@ def submit_invoice_for_approval(cid: int, invoice_id: int):
     db_service.set_invoice_status(company_id, invoice_id, "pending_approval")
     return jsonify({"ok": True, "invoice_id": invoice_id, "status": "pending_approval", "approval_request": req}), 202
 
+# ============================================================
+# PROJECTS WITH HEALTH — returns cost_pct, variance, health, margin
+# Computed server-side from material + expenses + labour costs
+# ============================================================
+@app.route("/api/companies/<int:company_id>/projects/health", methods=["GET"])
+@require_auth
+def get_projects_with_health(company_id: int):
+    current_user = getattr(g, "current_user", None)
+    if not current_user or current_user.get("company_id") != company_id:
+        return jsonify({"error": "Not authorised for this company"}), 403
+
+    status_filter = (request.args.get("status") or "").strip().lower() or ""
+    search = (request.args.get("q") or "").strip()
+    try:
+        limit = int(request.args.get("limit", 200))
+    except (TypeError, ValueError):
+        limit = 200
+    try:
+        offset = int(request.args.get("offset", 0))
+    except (TypeError, ValueError):
+        offset = 0
+
+    try:
+        items = db_service.get_projects_with_health(
+            company_id,
+            status_filter=status_filter,
+            search=search,
+            limit=limit,
+            offset=offset,
+        )
+
+        # Summary for the Budget Health card
+        on_track = sum(1 for p in items if p.get("health") == "on_track")
+        at_risk = sum(1 for p in items if p.get("health") == "at_risk")
+        over_budget = sum(1 for p in items if p.get("health") == "over_budget")
+
+        worst_project = None
+        if items:
+            worst_project = max(items, key=lambda p: float(p.get("variance") or 0))
+            if float(worst_project.get("variance") or 0) <= 5:
+                worst_project = None  # don't flag if nothing is concerning
+
+        return jsonify({
+            "items": items,
+            "summary": {
+                "total": len(items),
+                "on_track": on_track,
+                "at_risk": at_risk,
+                "over_budget": over_budget,
+                "worst_project": worst_project,
+            },
+        }), 200
+
+    except Exception as e:
+        current_app.logger.exception("get_projects_with_health failed")
+        return jsonify({"error": str(e)}), 500
+
+
 # -------------------------
 # List invoices
 # -------------------------

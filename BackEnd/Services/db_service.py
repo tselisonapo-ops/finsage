@@ -156730,6 +156730,242 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             tuple(params),
         )
 
+    # ============================================================
+    # PROJECTS WITH HEALTH — batch computation of cost_pct, variance, health
+    # ============================================================
+    def get_projects_with_health(
+        self,
+        company_id: int,
+        status_filter: str = "",
+        search: str = "",
+        limit: int = 200,
+        offset: int = 0,
+    ) -> list:
+        """
+        Fetch all projects for a company with computed actual_cost,
+        cost_pct, variance, health, and margin.
+
+        actual_cost = material_cost (inventory_tx_lines consumed)
+                    + expense_cost (project_expenses approved/posted)
+                    + labour_cost (project_time_entries approved, capitalizable)
+        """
+        schema = self.company_schema(company_id)
+
+        where = ["p.company_id = %s"]
+        params = [int(company_id)]
+
+        if status_filter:
+            where.append("LOWER(p.status) = LOWER(%s)")
+            params.append(status_filter)
+
+        if search:
+            where.append("""(
+                LOWER(p.project_code) LIKE LOWER(%s)
+                OR LOWER(p.project_name) LIKE LOWER(%s)
+                OR LOWER(COALESCE(c.name, '')) LIKE LOWER(%s)
+            )""")
+            search_pct = f"%{search}%"
+            params.extend([search_pct, search_pct, search_pct])
+
+        params.extend([limit, offset])
+
+        sql = f"""
+        SELECT
+            p.id,
+            p.project_code,
+            p.project_name,
+            p.project_type,
+            p.status,
+            p.accounting_mode,
+            p.customer_id,
+            c.name AS customer_name,
+            p.contract_value::numeric(18,2) AS contract_value,
+            p.budget_value::numeric(18,2) AS budget_value,
+
+            -- Budget lines total
+            COALESCE(bl.budget_total, 0)::numeric(18,2) AS budget_lines_total,
+
+            -- Actual cost components
+            COALESCE(mat.material_cost, 0)::numeric(18,2) AS material_cost,
+            COALESCE(exp.expense_cost, 0)::numeric(18,2) AS expense_cost,
+            COALESCE(lab.labour_cost, 0)::numeric(18,2) AS labour_cost,
+
+            -- Actual cost total
+            (COALESCE(mat.material_cost, 0)
+             + COALESCE(exp.expense_cost, 0)
+             + COALESCE(lab.labour_cost, 0))::numeric(18,2) AS actual_cost,
+
+            -- Cost % (actual / budget)
+            CASE
+                WHEN COALESCE(bl.budget_total, p.budget_value, 0) > 0
+                THEN ROUND(
+                    ((COALESCE(mat.material_cost, 0)
+                      + COALESCE(exp.expense_cost, 0)
+                      + COALESCE(lab.labour_cost, 0))
+                     / COALESCE(bl.budget_total, p.budget_value, 1)) * 100,
+                    2
+                )
+                ELSE 0
+            END AS cost_pct,
+
+            -- Progress %
+            COALESCE(p.progress_percent, 0)::numeric(9,2) AS progress_percent,
+
+            -- Variance (cost_pct - progress_pct)
+            CASE
+                WHEN COALESCE(bl.budget_total, p.budget_value, 0) > 0
+                THEN ROUND(
+                    ((COALESCE(mat.material_cost, 0)
+                      + COALESCE(exp.expense_cost, 0)
+                      + COALESCE(lab.labour_cost, 0))
+                     / COALESCE(bl.budget_total, p.budget_value, 1)) * 100
+                    - COALESCE(p.progress_percent, 0),
+                    2
+                )
+                ELSE 0
+            END AS variance,
+
+            -- Health status
+            CASE
+                WHEN COALESCE(bl.budget_total, p.budget_value, 0) > 0
+                AND (
+                    ((COALESCE(mat.material_cost, 0)
+                      + COALESCE(exp.expense_cost, 0)
+                      + COALESCE(lab.labour_cost, 0))
+                     / COALESCE(bl.budget_total, p.budget_value, 1)) * 100
+                    - COALESCE(p.progress_percent, 0)
+                ) > 10 THEN 'over_budget'
+                WHEN COALESCE(bl.budget_total, p.budget_value, 0) > 0
+                AND (
+                    ((COALESCE(mat.material_cost, 0)
+                      + COALESCE(exp.expense_cost, 0)
+                      + COALESCE(lab.labour_cost, 0))
+                     / COALESCE(bl.budget_total, p.budget_value, 1)) * 100
+                    - COALESCE(p.progress_percent, 0)
+                ) > 5 THEN 'at_risk'
+                ELSE 'on_track'
+            END AS health,
+
+            -- Margin (contract - actual_cost)
+            (p.contract_value
+             - COALESCE(mat.material_cost, 0)
+             - COALESCE(exp.expense_cost, 0)
+             - COALESCE(lab.labour_cost, 0))::numeric(18,2) AS margin,
+
+            -- Task count
+            COALESCE(t.task_count, 0) AS task_count,
+
+            p.created_at,
+            p.updated_at
+
+        FROM {schema}.projects p
+        LEFT JOIN {schema}.customers c ON c.id = p.customer_id
+
+        -- Budget lines total
+        LEFT JOIN (
+            SELECT project_id,
+                   SUM(COALESCE(amount, 0)) AS budget_total
+            FROM {schema}.project_budget_lines
+            WHERE company_id = %s
+            GROUP BY project_id
+        ) bl ON bl.project_id = p.id
+
+        -- Material cost (consumed inventory)
+        LEFT JOIN (
+            SELECT tl.project_id,
+                   SUM(COALESCE(tl.qty, 0) * COALESCE(tl.unit_cost, 0)) AS material_cost
+            FROM {schema}.inventory_tx_lines tl
+            WHERE tl.company_id = %s
+            AND COALESCE(tl.usage_type, '') = 'consumed'
+            GROUP BY tl.project_id
+        ) mat ON mat.project_id = p.id
+
+        -- Expense cost (approved + posted)
+        LEFT JOIN (
+            SELECT project_id,
+                   SUM(COALESCE(amount, 0)) AS expense_cost
+            FROM {schema}.project_expenses
+            WHERE company_id = %s
+            AND status IN ('approved', 'posted')
+            GROUP BY project_id
+        ) exp ON exp.project_id = p.id
+
+        -- Labour cost (approved, capitalizable)
+        LEFT JOIN (
+            SELECT project_id,
+                   SUM(COALESCE(labour_cost, 0)) AS labour_cost
+            FROM {schema}.project_time_entries
+            WHERE company_id = %s
+            AND status = 'approved'
+            AND capitalizable = TRUE
+            GROUP BY project_id
+        ) lab ON lab.project_id = p.id
+
+        -- Task count
+        LEFT JOIN (
+            SELECT project_id,
+                   COUNT(*) AS task_count
+            FROM {schema}.project_tasks
+            WHERE company_id = %s
+            GROUP BY project_id
+        ) t ON t.project_id = p.id
+
+        WHERE {' AND '.join(where)}
+        ORDER BY
+            CASE
+                WHEN COALESCE(bl.budget_total, p.budget_value, 0) > 0
+                THEN ((COALESCE(mat.material_cost, 0)
+                       + COALESCE(exp.expense_cost, 0)
+                       + COALESCE(lab.labour_cost, 0))
+                      / COALESCE(bl.budget_total, p.budget_value, 1)) * 100
+                      - COALESCE(p.progress_percent, 0)
+                ELSE 0
+            END DESC,
+            p.project_code ASC
+        LIMIT %s OFFSET %s;
+        """
+
+        # Insert the sub-query company_id params before LIMIT/OFFSET
+        # We need to insert 5 copies of company_id for the 5 sub-queries
+        # The params list currently has: [company_id, ...status/search..., limit, offset]
+        # We need to insert company_id × 5 before limit/offset
+
+        final_params = []
+        idx = 0
+        # First param is always company_id (for the main WHERE)
+        final_params.append(params[0])
+        idx = 1
+
+        # Add status/search params if present
+        if status_filter:
+            final_params.append(params[idx])
+            idx += 1
+        if search:
+            final_params.extend(params[idx:idx+3])
+            idx += 3
+
+        # Add 5 × company_id for sub-queries
+        final_params.extend([int(company_id)] * 5)
+
+        # Add limit + offset
+        final_params.append(limit)
+        final_params.append(offset)
+
+        rows = self.fetch_all(sql, tuple(final_params)) or []
+
+        # Convert Decimal/numeric to float for JSON serialization
+        result = []
+        for r in rows:
+            row = dict(r)
+            for k in ("contract_value", "budget_value", "budget_lines_total",
+                      "material_cost", "expense_cost", "labour_cost", "actual_cost",
+                      "cost_pct", "progress_percent", "variance", "margin"):
+                if row.get(k) is not None:
+                    row[k] = float(row[k])
+            result.append(row)
+
+        return result
+
     def get_project_cost_summary(
         self,
         company_id: int,
