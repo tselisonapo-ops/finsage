@@ -34492,76 +34492,167 @@ body{
           </div>
 
           <div id="payrollTabOverview" class="payroll-panel">
-            <h3>Overview</h3>
+            <style id="pay5-overview-css">
+              @keyframes pay5FadeUp { from { opacity:0; transform:translateY(10px); } to { opacity:1; transform:translateY(0); } }
+              @keyframes pay5CountUp { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:translateY(0); } }
+              @keyframes pay5Shimmer { 0% { background-position:-200% 0; } 100% { background-position:200% 0; } }
+              @keyframes pay5Pulse { 0%,100% { transform:scale(1); } 50% { transform:scale(1.03); } }
 
-            <div class="payroll-kpis">
-              <div>
-                <span>Employees</span>
-                <strong id="payrollEmpCount">0</strong>
+              .pay5-kpi-card { animation: pay5FadeUp .4s ease both; }
+              .pay5-kpi-card:nth-child(1) { animation-delay: 60ms; }
+              .pay5-kpi-card:nth-child(2) { animation-delay: 120ms; }
+              .pay5-kpi-card:nth-child(3) { animation-delay: 180ms; }
+              .pay5-kpi-card:nth-child(4) { animation-delay: 240ms; }
+              .pay5-kpi-card:nth-child(5) { animation-delay: 300ms; }
+              .pay5-kpi-card:nth-child(6) { animation-delay: 360ms; }
+              .pay5-kpi-val { animation: pay5CountUp .5s ease .2s both; }
+              .pay5-panel { animation: pay5FadeUp .45s ease both; animation-delay: 300ms; }
+              .pay5-shimmer { background: linear-gradient(90deg,#f1f5f9 25%,#e2e8f0 50%,#f1f5f9 75%); background-size:200% 100%; animation: pay5Shimmer 1.5s infinite; }
+              .pay5-pulse { animation: pay5Pulse 2s ease infinite; }
+
+              .pay5-pipeline-step { transition: all .2s ease; }
+              .pay5-pipeline-step:hover { transform: translateY(-2px); }
+              .pay5-action-item { transition: all .15s ease; }
+              .pay5-action-item:hover { transform: translateX(3px); }
+              .pay5-emp-card { transition: all .18s ease; }
+              .pay5-emp-card:hover { transform: translateY(-2px); box-shadow: 0 8px 20px rgba(0,40,79,.1); }
+              .pay5-shortcut { transition: all .15s ease; }
+              .pay5-shortcut:hover { transform: translateY(-2px); border-color: rgba(0,200,200,.5) !important; }
+
+              @media (prefers-reduced-motion: reduce) { .pay5-kpi-card,.pay5-kpi-val,.pay5-panel,.pay5-shimmer,.pay5-pulse { animation: none !important; } }
+            </style>
+
+            <!-- Modernized Overview -->
+
+            <!-- Compliance Banner -->
+            <div id="pay5ComplianceBanner" class="pay5-panel" style="margin-bottom:14px"></div>
+
+            <!-- Smart KPI Grid (6 cards with semantic colors) -->
+            <div class="pay5-kpi-grid" style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:12px;margin-bottom:16px">
+              <div class="pay5-kpi-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;border-top:3px solid #00284f;position:relative;overflow:hidden">
+                <div style="font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Employees</div>
+                <div id="pay5KpiEmpCount" class="pay5-kpi-val" style="font-size:24px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums;margin-top:4px">0</div>
+                <div id="pay5KpiEmpSub" style="font-size:10px;color:#94a3b8;margin-top:2px">active staff</div>
               </div>
-
-              <div>
-                <span>Open Runs</span>
-                <strong id="payrollOpenRunCount">0</strong>
+              <div class="pay5-kpi-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;border-top:3px solid #f59e0b">
+                <div style="font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Draft Runs</div>
+                <div id="pay5KpiDraftRuns" class="pay5-kpi-val" style="font-size:24px;font-weight:800;color:#b45309;font-variant-numeric:tabular-nums;margin-top:4px">0</div>
+                <div id="pay5KpiDraftSub" style="font-size:10px;color:#94a3b8;margin-top:2px">awaiting calculation</div>
               </div>
-
-              <div>
-                <span>Next Payday</span>
-                <strong id="payrollNextPayday">—</strong>
+              <div class="pay5-kpi-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;border-top:3px solid #4338ca">
+                <div style="font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Calculated</div>
+                <div id="pay5KpiCalcRuns" class="pay5-kpi-val" style="font-size:24px;font-weight:800;color:#4338ca;font-variant-numeric:tabular-nums;margin-top:4px">0</div>
+                <div id="pay5KpiCalcSub" style="font-size:10px;color:#94a3b8;margin-top:2px">awaiting approval</div>
               </div>
-
-              <div>
-                <span>Draft Runs</span>
-                <strong id="payrollDraftRunCount">0</strong>
+              <div class="pay5-kpi-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;border-top:3px solid #0284c7">
+                <div style="font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Approved</div>
+                <div id="pay5KpiApprovedRuns" class="pay5-kpi-val" style="font-size:24px;font-weight:800;color:#0284c7;font-variant-numeric:tabular-nums;margin-top:4px">0</div>
+                <div id="pay5KpiApprovedSub" style="font-size:10px;color:#94a3b8;margin-top:2px">ready to post</div>
+              </div>
+              <div class="pay5-kpi-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;border-top:3px solid #10b981">
+                <div style="font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Posted</div>
+                <div id="pay5KpiPostedRuns" class="pay5-kpi-val" style="font-size:24px;font-weight:800;color:#059669;font-variant-numeric:tabular-nums;margin-top:4px">0</div>
+                <div id="pay5KpiPostedSub" style="font-size:10px;color:#94a3b8;margin-top:2px">paid this period</div>
+              </div>
+              <div class="pay5-kpi-card" style="background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:12px 14px;border-top:3px solid #00c8c8">
+                <div style="font-size:9.5px;font-weight:700;letter-spacing:.08em;text-transform:uppercase;color:#64748b">Next Payday</div>
+                <div id="pay5KpiNextPayday" class="pay5-kpi-val" style="font-size:16px;font-weight:800;color:#00284f;margin-top:4px">—</div>
+                <div id="pay5KpiNextPaydaySub" style="font-size:10px;color:#94a3b8;margin-top:2px">—</div>
               </div>
             </div>
 
-            <div class="payroll-dashboard-actions" aria-label="Payroll shortcuts">
-              <button
-                type="button"
-                class="payroll-dashboard-action"
-                data-payroll-goto="employees"
-              >
-                <strong>Manage Employees</strong>
-                <span>Employee profiles, contracts and payment details</span>
-              </button>
+            <!-- Run Pipeline + Action Items (two-column) -->
+            <div style="display:grid;grid-template-columns:1fr 340px;gap:16px;margin-bottom:16px" class="pay5-pipeline-row">
 
-              <button
-                type="button"
-                class="payroll-dashboard-action"
-                data-payroll-goto="calendars"
-              >
-                <strong>View Calendars</strong>
-                <span>Generated payroll periods and payment dates</span>
-              </button>
-
-              <button
-                type="button"
-                class="payroll-dashboard-action"
-                data-payroll-goto="runs"
-              >
-                <strong>Payroll Runs</strong>
-                <span>Calculate, review and post payroll</span>
-              </button>
-
-              <button
-                type="button"
-                class="payroll-dashboard-action"
-                data-payroll-goto="settings"
-              >
-                <strong>Payroll Settings</strong>
-                <span>Schedules, pay items and GL mappings</span>
-              </button>
-            </div>
-
-            <div class="payroll-card">
-              <div class="payroll-card-head">
-                <h3>Recent Employees</h3>
-                <button class="payroll-link" data-payroll-goto="employees">View all</button>
+              <!-- Run Pipeline -->
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+                  <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Run Pipeline</h4>
+                  <button class="payroll-link" data-payroll-goto="runs" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">View all →</button>
+                </div>
+                <div id="pay5Pipeline" style="display:flex;align-items:center;gap:4px;justify-content:space-between">
+                  <div style="color:#94a3b8;font-size:12px;text-align:center;padding:20px">No payroll runs yet</div>
+                </div>
               </div>
 
-              <div id="payrollRecentEmployees"></div>
+              <!-- Action Items -->
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+                  <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Action Items</h4>
+                  <span id="pay5ActionCount" style="font-size:10px;padding:2px 8px;border-radius:99px;background:#fef3c7;color:#92400e;font-weight:700">0</span>
+                </div>
+                <div id="pay5ActionItems" style="display:flex;flex-direction:column;gap:6px">
+                  <div style="color:#94a3b8;font-size:12px;text-align:center;padding:20px">No actions needed</div>
+                </div>
+              </div>
             </div>
+
+            <!-- Live Shortcut Cards + Team Snapshot (two-column) -->
+            <div style="display:grid;grid-template-columns:300px 1fr;gap:16px" class="pay5-bottom-row">
+
+              <!-- Live Shortcut Cards -->
+              <div class="pay5-panel" style="display:flex;flex-direction:column;gap:8px">
+                <button type="button" class="payroll-dashboard-action pay5-shortcut" data-payroll-goto="employees" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;text-align:left">
+                  <div>
+                    <strong style="font-size:13px;color:#0f172a">Manage Employees</strong>
+                    <div style="font-size:10px;color:#94a3b8;margin-top:2px">Profiles, contracts, pay setup</div>
+                  </div>
+                  <span id="pay5ShortcutEmpCount" style="font-size:18px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums">0</span>
+                </button>
+                <button type="button" class="payroll-dashboard-action pay5-shortcut" data-payroll-goto="calendars" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;text-align:left">
+                  <div>
+                    <strong style="font-size:13px;color:#0f172a">Pay Calendars</strong>
+                    <div style="font-size:10px;color:#94a3b8;margin-top:2px">Periods and payment dates</div>
+                  </div>
+                  <span id="pay5ShortcutCalCount" style="font-size:18px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums">0</span>
+                </button>
+                <button type="button" class="payroll-dashboard-action pay5-shortcut" data-payroll-goto="runs" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;text-align:left">
+                  <div>
+                    <strong style="font-size:13px;color:#0f172a">Payroll Runs</strong>
+                    <div style="font-size:10px;color:#94a3b8;margin-top:2px">Calculate, review, post</div>
+                  </div>
+                  <span id="pay5ShortcutRunCount" style="font-size:18px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums">0</span>
+                </button>
+                <button type="button" class="payroll-dashboard-action pay5-shortcut" data-payroll-goto="statutory" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;text-align:left">
+                  <div>
+                    <strong style="font-size:13px;color:#0f172a">Statutory Returns</strong>
+                    <div style="font-size:10px;color:#94a3b8;margin-top:2px">Filing and compliance</div>
+                  </div>
+                  <span id="pay5ShortcutStatCount" style="font-size:18px;font-weight:800;color:#00284f;font-variant-numeric:tabular-nums">0</span>
+                </button>
+                <button type="button" class="payroll-dashboard-action pay5-shortcut" data-payroll-goto="settings" style="display:flex;align-items:center;justify-content:space-between;padding:12px 14px;border:1px solid #e2e8f0;border-radius:10px;background:#fff;cursor:pointer;text-align:left">
+                  <div>
+                    <strong style="font-size:13px;color:#0f172a">Settings</strong>
+                    <div style="font-size:10px;color:#94a3b8;margin-top:2px">Schedules, pay items, GL</div>
+                  </div>
+                  <span style="font-size:14px;color:#94a3b8">→</span>
+                </button>
+              </div>
+
+              <!-- Team Snapshot -->
+              <div class="pay5-panel" style="background:#fff;border:1px solid #e2e8f0;border-radius:14px;padding:16px">
+                <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px">
+                  <h4 style="font-size:14px;font-weight:700;color:#0f172a;margin:0">Team Snapshot</h4>
+                  <button class="payroll-link" data-payroll-goto="employees" style="font-size:11px;color:#0e7490;cursor:pointer;border:0;background:transparent;font-weight:600">View all →</button>
+                </div>
+                <div id="pay5TeamSnapshot" style="display:grid;grid-template-columns:repeat(auto-fill,minmax(220px,1fr));gap:10px">
+                  <div class="pay5-shimmer" style="height:80px;border-radius:10px"></div>
+                  <div class="pay5-shimmer" style="height:80px;border-radius:10px"></div>
+                  <div class="pay5-shimmer" style="height:80px;border-radius:10px"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Legacy elements (kept for backward compat, hidden) -->
+            <div style="display:none">
+              <div class="payroll-kpis">
+                <div><span>Employees</span><strong id="payrollEmpCount">0</strong></div>
+                <div><span>Open Runs</span><strong id="payrollOpenRunCount">0</strong></div>
+                <div><span>Next Payday</span><strong id="payrollNextPayday">—</strong></div>
+                <div><span>Draft Runs</span><strong id="payrollDraftRunCount">0</strong></div>
+              </div>
+            </div>
+            <div id="payrollRecentEmployees" style="display:none"></div>
           </div>
 
           <div id="payrollTabTaxAdmin" class="payroll-tab-panel hidden"></div>
@@ -41820,7 +41911,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261201a", { module: true });
 
-    loadScript("/dashboard.js?v=20261211a");
+    loadScript("/dashboard.js?v=20261202b");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================

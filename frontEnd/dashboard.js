@@ -84558,6 +84558,9 @@ async function saveEditModal() {
   function renderPayrollOverview() {
     const employees = payrollState.employees || [];
     const calendars = payrollState.calendars || [];
+    const runs = payrollState.runs || [];
+    const statutory = payrollState.statutory || {};
+    const statutoryReturns = statutory.returns || [];
 
     const openCalendars = calendars.filter(
       x => String(x.status || "").toLowerCase() === "open"
@@ -84568,14 +84571,287 @@ async function saveEditModal() {
       .filter(Boolean)
       .sort()[0];
 
+    // Legacy compat
     setTxt("payrollEmpCount", String(employees.length));
-    setTxt("payrollOpenRunCount", "0");
-    setTxt("payrollDraftRunCount", "0");
+    setTxt("payrollOpenRunCount", String(runs.filter(r => String(r.status||"").toLowerCase() === "calculated").length));
+    setTxt("payrollDraftRunCount", String(runs.filter(r => String(r.status||"").toLowerCase() === "draft").length));
     setTxt("payrollNextPayday", next || "—");
 
+    // ── Smart KPIs (real data + semantic colors) ──
+    const activeEmployees = employees.filter(e => String(e.status||e.employment_status||"").toLowerCase() === "active");
+    const draftRuns = runs.filter(r => String(r.status||"").toLowerCase() === "draft");
+    const calcRuns = runs.filter(r => String(r.status||"").toLowerCase() === "calculated");
+    const approvedRuns = runs.filter(r => String(r.status||"").toLowerCase() === "approved");
+    const postedRuns = runs.filter(r => String(r.status||"").toLowerCase() === "posted");
+
+    setTxt("pay5KpiEmpCount", String(employees.length));
+    setTxt("pay5KpiEmpSub", `${activeEmployees.length} active`);
+    setTxt("pay5KpiDraftRuns", String(draftRuns.length));
+    setTxt("pay5KpiDraftSub", draftRuns.length === 1 ? "awaiting calculation" : "awaiting calculation");
+    setTxt("pay5KpiCalcRuns", String(calcRuns.length));
+    setTxt("pay5KpiCalcSub", calcRuns.length === 1 ? "awaiting approval" : "awaiting approval");
+    setTxt("pay5KpiApprovedRuns", String(approvedRuns.length));
+    setTxt("pay5KpiApprovedSub", approvedRuns.length === 1 ? "ready to post" : "ready to post");
+    setTxt("pay5KpiPostedRuns", String(postedRuns.length));
+    setTxt("pay5KpiPostedSub", postedRuns.length === 1 ? "paid this period" : "paid this period");
+
+    // Next payday with countdown
+    if (next) {
+      const paydayDate = new Date(next + "T00:00:00");
+      const today = new Date();
+      today.setHours(0,0,0,0);
+      const daysUntil = Math.round((paydayDate - today) / 86400000);
+      const dateStr = paydayDate.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+      setTxt("pay5KpiNextPayday", dateStr);
+      if (daysUntil > 0) {
+        setTxt("pay5KpiNextPaydaySub", `${daysUntil} day${daysUntil === 1 ? "" : "s"} away`);
+      } else if (daysUntil === 0) {
+        setTxt("pay5KpiNextPaydaySub", "today!");
+      } else {
+        setTxt("pay5KpiNextPaydaySub", `${Math.abs(daysUntil)}d ago`);
+      }
+    } else {
+      setTxt("pay5KpiNextPayday", "—");
+      setTxt("pay5KpiNextPaydaySub", "no open calendar");
+    }
+
+    // ── Run Pipeline visual ──
+    renderPay5Pipeline(runs);
+
+    // ── Action Items ──
+    renderPay5ActionItems(employees, runs, statutoryReturns);
+
+    // ── Live shortcut counts ──
+    setTxt("pay5ShortcutEmpCount", String(employees.length));
+    setTxt("pay5ShortcutCalCount", String(calendars.length));
+    setTxt("pay5ShortcutRunCount", String(runs.length));
+    setTxt("pay5ShortcutStatCount", String(statutoryReturns.length));
+
+    // ── Compliance Banner ──
+    renderPay5ComplianceBanner(statutoryReturns, calendars);
+
+    // ── Team Snapshot ──
+    renderPay5TeamSnapshot(employees);
+
+    // Legacy recent employees
     if (typeof renderPayrollRecentEmployees === "function") {
       renderPayrollRecentEmployees();
     }
+  }
+
+  // ── Run Pipeline visual ──
+  function renderPay5Pipeline(runs) {
+    const host = document.getElementById("pay5Pipeline");
+    if (!host) return;
+
+    const stages = [
+      { key: "draft", label: "Draft", color: "#f59e0b", bg: "#fef3c7" },
+      { key: "calculated", label: "Calculated", color: "#4338ca", bg: "#e0e7ff" },
+      { key: "approved", label: "Approved", color: "#0284c7", bg: "#e0f2fe" },
+      { key: "posted", label: "Posted", color: "#059669", bg: "#d1fae5" },
+    ];
+
+    const counts = stages.map(s => ({
+      ...s,
+      count: runs.filter(r => String(r.status||"").toLowerCase() === s.key).length,
+    }));
+
+    const total = counts.reduce((s, c) => s + c.count, 0);
+    if (total === 0) {
+      host.innerHTML = `<div style="color:#94a3b8;font-size:12px;text-align:center;padding:20px;width:100%">No payroll runs yet — create one to get started</div>`;
+      return;
+    }
+
+    host.innerHTML = `
+      <div style="display:flex;align-items:center;gap:0;width:100%">
+        ${counts.map((s, i) => `
+          <div class="pay5-pipeline-step" style="flex:1;display:flex;flex-direction:column;align-items:center;cursor:pointer" data-payroll-goto="runs">
+            <div style="width:44px;height:44px;border-radius:50%;background:${s.bg};border:2px solid ${s.color};display:flex;align-items:center;justify-content:center;font-size:16px;font-weight:800;color:${s.color}">
+              ${s.count}
+            </div>
+            <div style="font-size:10px;font-weight:600;color:#475569;margin-top:6px">${s.label}</div>
+          </div>
+          ${i < counts.length - 1 ? `<div style="flex:0 0 40px;height:2px;background:${s.count > 0 ? s.color : "#e2e8f0"};margin-top:-14px;transition:background .3s"></div>` : ""}
+        `).join("")}
+      </div>
+    `;
+  }
+
+  // ── Action Items ──
+  function renderPay5ActionItems(employees, runs, statutoryReturns) {
+    const host = document.getElementById("pay5ActionItems");
+    const countEl = document.getElementById("pay5ActionCount");
+    if (!host) return;
+
+    const items = [];
+
+    // Runs awaiting approval
+    const awaitingApproval = runs.filter(r => String(r.status||"").toLowerCase() === "calculated");
+    if (awaitingApproval.length > 0) {
+      items.push({
+        icon: "⏳", color: "#4338ca", bg: "#e0e7ff",
+        text: `${awaitingApproval.length} run${awaitingApproval.length === 1 ? "" : "s"} awaiting approval`,
+        action: "runs",
+      });
+    }
+
+    // Draft runs needing calculation
+    const draftRuns = runs.filter(r => String(r.status||"").toLowerCase() === "draft");
+    if (draftRuns.length > 0) {
+      items.push({
+        icon: "📝", color: "#b45309", bg: "#fef3c7",
+        text: `${draftRuns.length} draft run${draftRuns.length === 1 ? "" : "s"} need calculation`,
+        action: "runs",
+      });
+    }
+
+    // Employees missing tax profiles
+    const missingTax = employees.filter(e => !e.tax_number && !e.tax_pin && !e.paye_number);
+    if (missingTax.length > 0 && missingTax.length <= 20) {
+      items.push({
+        icon: "⚠️", color: "#dc2626", bg: "#fee2e2",
+        text: `${missingTax.length} employee${missingTax.length === 1 ? "" : "s"} missing tax number`,
+        action: "employees",
+      });
+    }
+
+    // Pending statutory returns
+    const pendingReturns = statutoryReturns.filter(r => String(r.status||"").toLowerCase() === "pending" || String(r.status||"").toLowerCase() === "draft");
+    if (pendingReturns.length > 0) {
+      items.push({
+        icon: "📋", color: "#0284c7", bg: "#e0f2fe",
+        text: `${pendingReturns.length} statutory return${pendingReturns.length === 1 ? "" : "s"} pending`,
+        action: "statutory",
+      });
+    }
+
+    if (countEl) countEl.textContent = String(items.length);
+
+    if (items.length === 0) {
+      host.innerHTML = `<div style="color:#10b981;font-size:12px;text-align:center;padding:20px">✓ All clear — no actions needed</div>`;
+      if (countEl) {
+        countEl.style.background = "#d1fae5";
+        countEl.style.color = "#059669";
+      }
+      return;
+    }
+
+    if (countEl) {
+      countEl.style.background = items.length > 2 ? "#fee2e2" : "#fef3c7";
+      countEl.style.color = items.length > 2 ? "#dc2626" : "#92400e";
+    }
+
+    host.innerHTML = items.map(item => `
+      <div class="pay5-action-item" data-payroll-goto="${item.action}" style="display:flex;align-items:center;gap:10px;padding:8px 10px;border-radius:8px;background:${item.bg};border-left:3px solid ${item.color};cursor:pointer">
+        <span style="font-size:14px">${item.icon}</span>
+        <span style="font-size:11.5px;color:#334155;font-weight:500">${item.text}</span>
+      </div>
+    `).join("");
+  }
+
+  // ── Compliance Banner ──
+  function renderPay5ComplianceBanner(statutoryReturns, calendars) {
+    const host = document.getElementById("pay5ComplianceBanner");
+    if (!host) return;
+
+    const pending = statutoryReturns.filter(r => String(r.status||"").toLowerCase() !== "filed" && String(r.status||"").toLowerCase() !== "submitted");
+    const overdue = pending.filter(r => {
+      const due = r.due_date || r.filing_due_date;
+      if (!due) return false;
+      return new Date(due) < new Date();
+    });
+
+    if (overdue.length > 0) {
+      host.innerHTML = `
+        <div style="background:#fef2f2;border:1px solid #fecaca;border-left:4px solid #dc2626;border-radius:10px;padding:10px 14px;display:flex;align-items:center;gap:10px">
+          <span style="font-size:18px">🚨</span>
+          <div>
+            <div style="font-size:13px;font-weight:700;color:#b91c1c">${overdue.length} overdue statutory return${overdue.length === 1 ? "" : "s"}</div>
+            <div style="font-size:11px;color:#7f1d1d;margin-top:2px">Filing is past due — submit immediately to avoid penalties</div>
+          </div>
+          <button data-payroll-goto="statutory" style="margin-left:auto;padding:6px 12px;border-radius:8px;background:#dc2626;color:#fff;border:0;cursor:pointer;font-size:11px;font-weight:600">File now →</button>
+        </div>
+      `;
+    } else if (pending.length > 0) {
+      const next = pending.map(r => r.due_date || r.filing_due_date).filter(Boolean).sort()[0];
+      const dateStr = next ? new Date(next).toLocaleDateString("en-GB", { day: "2-digit", month: "short" }) : "soon";
+      host.innerHTML = `
+        <div style="background:#fffbeb;border:1px solid #fde68a;border-left:4px solid #f59e0b;border-radius:10px;padding:10px 14px;display:flex;align-items:center;gap:10px">
+          <span style="font-size:18px">📋</span>
+          <div>
+            <div style="font-size:13px;font-weight:700;color:#92400e">${pending.length} statutory return${pending.length === 1 ? "" : "s"} pending</div>
+            <div style="font-size:11px;color:#78350f;margin-top:2px">Next due: ${dateStr}</div>
+          </div>
+          <button data-payroll-goto="statutory" style="margin-left:auto;padding:6px 12px;border-radius:8px;background:#f59e0b;color:#fff;border:0;cursor:pointer;font-size:11px;font-weight:600">Review →</button>
+        </div>
+      `;
+    } else {
+      host.innerHTML = `
+        <div style="background:#ecfdf5;border:1px solid #a7f3d0;border-left:4px solid #10b981;border-radius:10px;padding:10px 14px;display:flex;align-items:center;gap:10px">
+          <span style="font-size:18px">✅</span>
+          <div>
+            <div style="font-size:13px;font-weight:700;color:#047857">Compliance up to date</div>
+            <div style="font-size:11px;color:#065f46;margin-top:2px">All statutory returns filed — no pending deadlines</div>
+          </div>
+        </div>
+      `;
+    }
+  }
+
+  // ── Team Snapshot (richer employee cards) ──
+  function renderPay5TeamSnapshot(employees) {
+    const host = document.getElementById("pay5TeamSnapshot");
+    if (!host) return;
+
+    const active = employees.filter(e => String(e.status||e.employment_status||"active").toLowerCase() === "active");
+    const recent = active.slice(0, 6);
+
+    if (recent.length === 0) {
+      host.innerHTML = `
+        <div style="grid-column:1/-1;text-align:center;padding:24px">
+          <div style="font-size:28px;margin-bottom:8px">👤</div>
+          <div style="font-size:13px;font-weight:600;color:#0f172a">No employees yet</div>
+          <div style="font-size:11px;color:#94a3b8;margin-top:4px">Add your first employee to get started with payroll</div>
+          <button data-payroll-goto="employees" style="margin-top:10px;padding:8px 16px;border-radius:8px;background:linear-gradient(120deg,#00bcbc,#00d2d2);color:#04222e;border:0;cursor:pointer;font-weight:600;font-size:12px">+ Add Employee</button>
+        </div>
+      `;
+      return;
+    }
+
+    const initials = (e) => {
+      const f = String(e.first_name || e.firstName || "").charAt(0);
+      const l = String(e.last_name || e.lastName || "").charAt(0);
+      return (f + l).toUpperCase() || "?";
+    };
+
+    const fullName = (e) => `${e.first_name || e.firstName || ""} ${e.last_name || e.lastName || ""}`.trim() || e.employee_name || "Unknown";
+
+    const statusColors = {
+      active: { color: "#047857", bg: "#ecfdf5", border: "#a7f3d0" },
+      inactive: { color: "#6b7280", bg: "#f3f4f6", border: "#d1d5db" },
+      terminated: { color: "#b91c1c", bg: "#fef2f2", border: "#fecaca" },
+      on_leave: { color: "#92400e", bg: "#fffbeb", border: "#fde68a" },
+    };
+
+    host.innerHTML = recent.map(e => {
+      const st = String(e.status || e.employment_status || "active").toLowerCase();
+      const sc = statusColors[st] || statusColors.active;
+      const dept = e.department || e.department_name || "—";
+      const pos = e.position || e.job_title || e.position_name || "";
+
+      return `
+        <div class="pay5-emp-card" data-payroll-goto="employees" style="background:#f8fafc;border:1px solid #e2e8f0;border-radius:10px;padding:10px 12px;cursor:pointer;display:flex;align-items:center;gap:10px">
+          <div style="width:36px;height:36px;border-radius:50%;flex:0 0 auto;background:linear-gradient(135deg,#00284f,#00526e);color:#fff;display:flex;align-items:center;justify-content:center;font-size:13px;font-weight:800">
+            ${initials(e)}
+          </div>
+          <div style="min-width:0;flex:1">
+            <div style="font-size:12.5px;font-weight:600;color:#0f172a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${fullName(e)}</div>
+            <div style="font-size:10px;color:#64748b;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${dept}${pos ? " · " + pos : ""}</div>
+          </div>
+          <span style="font-size:9px;font-weight:700;padding:2px 7px;border-radius:99px;background:${sc.bg};color:${sc.color};border:1px solid ${sc.border};text-transform:capitalize;white-space:nowrap">${st.replace("_", " ")}</span>
+        </div>
+      `;
+    }).join("");
   }
 
   function renderPayrollTaxAuthoritySelects() {
