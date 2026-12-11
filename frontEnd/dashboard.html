@@ -24924,7 +24924,13 @@ body{
                           Time Elapsed Progress
                         </div>
 
-                        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3">
+                        <!-- ✅ Layout fix: the two date pickers get their own
+                             full-width rows (the old lg:grid-cols-4 row gave
+                             each picker ~80px inside the 380px form card —
+                             too narrow for a native date input to render).
+                             Elapsed Days / Completion % are read-only OUTPUTS
+                             of those dates, so they now sit BELOW the pickers. -->
+                        <div class="grid grid-cols-1 gap-3">
 
                           <div>
                             <label class="block text-xs text-slate-500 mb-1">
@@ -24949,6 +24955,15 @@ body{
                               class="w-full border rounded px-3 py-2 text-sm"
                             >
                           </div>
+
+                          <div class="text-[11px] text-slate-500">
+                            Both dates are required — elapsed days, completion %
+                            and over-time revenue recognition are computed from
+                            them.
+                          </div>
+                        </div>
+
+                        <div class="grid grid-cols-2 gap-3 mt-3">
 
                           <div>
                             <label class="block text-xs text-slate-500 mb-1">
@@ -25469,8 +25484,12 @@ body{
                       </div>
                     </div>
 
-                    <!-- ═══ TIME ELAPSED FIELDS ═══ -->
-                    <div id="revProgressTimeElapsedWrap" class="hidden grid-cols-1 md:grid-cols-3 gap-3 border rounded-xl bg-slate-50 p-3">
+                    <!-- ═══ TIME ELAPSED FIELDS ═══
+                         ✅ md:grid-cols-2 (was md:grid-cols-3): the two date
+                         pickers now fill row 1 side by side with room to
+                         render; Time Basis and the auto-computed outputs sit
+                         below them. -->
+                    <div id="revProgressTimeElapsedWrap" class="hidden grid-cols-1 md:grid-cols-2 gap-3 border rounded-xl bg-slate-50 p-3">
                       <div>
                         <label class="block text-xs text-slate-500 mb-1">Performance Start Date</label>
                         <input id="revProgressPerformanceStartDate" type="date" class="w-full border rounded px-3 py-2 text-sm">
@@ -42020,7 +42039,7 @@ body{
 
     loadScript("/dist/assets/hostMount.js?v=20261201a", { module: true });
 
-    loadScript("/dashboard.js?v=20261202b");
+    loadScript("/dashboard.js?v=20261211d");
 
     loadScript("/receipt-journal.js?v=20261123a");
     /* ==================================================================

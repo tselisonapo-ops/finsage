@@ -111569,6 +111569,30 @@ async function renderContractPreview(c = {}) {
       throw new Error("Select or enter an obligation name.");
     }
 
+    // ✅ Time-elapsed guard: the backend rejects time-elapsed obligations
+    // without performance dates ("Time elapsed requires
+    // performance_start_date and performance_end_date."). Fail fast HERE
+    // with an actionable message instead of a raw 400 from the API.
+    if (
+      payload.recognition_timing === "over_time" &&
+      payload.progress_method === "time_elapsed"
+    ) {
+      const teStart = payload.performance_start_date;
+      const teEnd = payload.performance_end_date;
+
+      if (!teStart || !teEnd) {
+        throw new Error(
+          "Time elapsed requires Performance Start and Performance End dates — pick both dates in the Time Elapsed Progress panel before saving."
+        );
+      }
+
+      if (String(teStart) >= String(teEnd)) {
+        throw new Error(
+          "Performance End date must be after Performance Start date."
+        );
+      }
+    }
+
     const out = await apiFetch(ENDPOINTS.revenue.obligations(cid, contractId), {
       method: "POST",
       body: JSON.stringify(payload),
@@ -111600,6 +111624,30 @@ async function renderContractPreview(c = {}) {
 
     if (!payload.obligation_name?.trim()) {
       throw new Error("Select or enter an obligation name.");
+    }
+
+    // ✅ Time-elapsed guard: the backend rejects time-elapsed obligations
+    // without performance dates ("Time elapsed requires
+    // performance_start_date and performance_end_date."). Fail fast HERE
+    // with an actionable message instead of a raw 400 from the API.
+    if (
+      payload.recognition_timing === "over_time" &&
+      payload.progress_method === "time_elapsed"
+    ) {
+      const teStart = payload.performance_start_date;
+      const teEnd = payload.performance_end_date;
+
+      if (!teStart || !teEnd) {
+        throw new Error(
+          "Time elapsed requires Performance Start and Performance End dates — pick both dates in the Time Elapsed Progress panel before saving."
+        );
+      }
+
+      if (String(teStart) >= String(teEnd)) {
+        throw new Error(
+          "Performance End date must be after Performance Start date."
+        );
+      }
     }
 
     const out = await apiFetch(ENDPOINTS.revenue.obligation(cid, obligationId), {
