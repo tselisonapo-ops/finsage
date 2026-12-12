@@ -30875,7 +30875,7 @@ class DatabaseService:
         )
 
     
-    OPS_MIGRATION_VERSION = 20
+    OPS_MIGRATION_VERSION = 21
     def ensure_company_ops(
         self,
         company_id:int,
@@ -258849,7 +258849,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             where.append("""(
                 w.warehouse_code ILIKE %s
                 OR w.name ILIKE %s
-                OR COALESCE(w.address1, '') ILIKE %s
+                OR COALESCE(w.address_line1, '') ILIKE %s
                 OR COALESCE(w.city, '') ILIKE %s
             )""")
             params.extend([term, term, term, term])
@@ -258858,7 +258858,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             f"""
             SELECT
                 w.*,
-                w.warehouse_code AS code,
+                w.code AS code,
                 (SELECT COUNT(*)
                  FROM {schema}.ops_warehouse_locations loc
                  WHERE loc.company_id = w.company_id
