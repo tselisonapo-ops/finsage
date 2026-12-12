@@ -999,7 +999,7 @@ export const opsApi = {
   },
 
   inventorySummary: (companyId) =>
-    request(`${base(companyId)}/inventory/summary`),
+    request(`${base(companyId)}/inventory/dashboard`),
 
   // ============================================================
   // WAREHOUSE MANAGEMENT
@@ -1019,7 +1019,7 @@ export const opsApi = {
 
   updateWarehouse: (companyId, warehouseId, payload) =>
     request(`${base(companyId)}/warehouses/${encodeURIComponent(warehouseId)}`, {
-      method: 'PATCH',
+      method: 'PUT',
       body: payload,
     }),
 
@@ -1038,7 +1038,7 @@ export const opsApi = {
 
   updateZone: (companyId, zoneId, payload) =>
     request(`${base(companyId)}/zones/${encodeURIComponent(zoneId)}`, {
-      method: 'PATCH',
+      method: 'PUT',
       body: payload,
     }),
 
@@ -1070,7 +1070,7 @@ export const opsApi = {
 
   updateLocation: (companyId, locationId, payload) =>
     request(`${base(companyId)}/locations/${encodeURIComponent(locationId)}`, {
-      method: 'PATCH',
+      method: 'PUT',
       body: payload,
     }),
 
@@ -1120,7 +1120,7 @@ export const opsApi = {
         params.set(key, value);
     });
     const qs = params.toString();
-    return request(`${base(companyId)}/inventory/balances${qs ? `?${qs}` : ''}`);
+    return request(`${base(companyId)}/inventory/on-hand${qs ? `?${qs}` : ''}`);
   },
 
   inventoryValueReport: (companyId, { warehouseId, category } = {}) => {
@@ -1128,7 +1128,7 @@ export const opsApi = {
     if (warehouseId) params.set('warehouse_id', warehouseId);
     if (category) params.set('category', category);
     const qs = params.toString();
-    return request(`${base(companyId)}/inventory/value-report${qs ? `?${qs}` : ''}`);
+    return request(`${base(companyId)}/inventory/valuation${qs ? `?${qs}` : ''}`);
   },
 
   // ============================================================
@@ -1172,7 +1172,7 @@ export const opsApi = {
 
   postReceiptToInventory: (companyId, receiptId, payload = {}) =>
     request(
-      `${base(companyId)}/receipts/${encodeURIComponent(receiptId)}/post-to-inventory`,
+      `${base(companyId)}/receipts/${encodeURIComponent(receiptId)}/handoff-to-inventory`,
       { method: 'POST', body: payload }
     ),
 
@@ -1195,38 +1195,38 @@ export const opsApi = {
         params.set(key, value);
     });
     const qs = params.toString();
-    return request(`${base(companyId)}/stocktake/sessions${qs ? `?${qs}` : ''}`);
+    return request(`${base(companyId)}/stocktakes${qs ? `?${qs}` : ''}`);
   },
 
   createStocktakeSession: (companyId, payload) =>
-    request(`${base(companyId)}/stocktake/sessions`, {
+    request(`${base(companyId)}/stocktakes`, {
       method: 'POST',
       body: payload,
     }),
 
   stocktakeSession: (companyId, sessionId) =>
-    request(`${base(companyId)}/stocktake/sessions/${encodeURIComponent(sessionId)}`),
+    request(`${base(companyId)}/stocktakes/${encodeURIComponent(sessionId)}`),
 
   startStocktake: (companyId, sessionId) =>
-    request(`${base(companyId)}/stocktake/sessions/${encodeURIComponent(sessionId)}/start`, {
+    request(`${base(companyId)}/stocktakes/${encodeURIComponent(sessionId)}/start`, {
       method: 'POST',
       body: {},
     }),
 
   saveStockCount: (companyId, sessionId, lineId, countedQty) =>
-    request(`${base(companyId)}/stocktake/sessions/${encodeURIComponent(sessionId)}/counts`, {
-      method: 'POST',
-      body: { line_id: lineId, counted_qty: countedQty },
+    request(`${base(companyId)}/stocktakes/${encodeURIComponent(sessionId)}/lines/${encodeURIComponent(lineId)}`, {
+      method: 'PUT',
+      body: { counted_qty: countedQty },
     }),
 
   completeStocktake: (companyId, sessionId) =>
-    request(`${base(companyId)}/stocktake/sessions/${encodeURIComponent(sessionId)}/complete`, {
+    request(`${base(companyId)}/stocktakes/${encodeURIComponent(sessionId)}/complete`, {
       method: 'POST',
       body: {},
     }),
 
   postStocktakeAdjustments: (companyId, sessionId) =>
-    request(`${base(companyId)}/stocktake/sessions/${encodeURIComponent(sessionId)}/post`, {
+    request(`${base(companyId)}/stocktakes/${encodeURIComponent(sessionId)}/post`, {
       method: 'POST',
       body: {},
     }),
@@ -1264,7 +1264,7 @@ export const opsApi = {
 
   inventoryAlerts: (companyId, includeAcknowledged = false) =>
     request(
-      `${base(companyId)}/inventory/alerts${includeAcknowledged ? '?include_acknowledged=true' : ''}`
+      `${base(companyId)}/inventory/reorder-alerts${includeAcknowledged ? '?include_acknowledged=true' : ''}`
     ),
 
   generateAlerts: (companyId, warehouseId) => {

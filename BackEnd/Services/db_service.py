@@ -239987,6 +239987,174 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             """
         ) or []
 
+    def ensure_ops_permission_codes(self, company_id:int):
+        """
+        Idempotently seed permission codes that ops_routes.py guards with
+        require_ops_permission() but that earlier seed blocks never inserted
+        (inventory.*, procurement analytics/contracts/receipts/returns).
+        Without these codes every guarded route 403s — even for the company
+        owner, whose permission set is 'all rows in ops_permissions'.
+
+        Runs on every ops session load; each statement is idempotent.
+        """
+        company_id=int(company_id)
+        schema=self.company_schema(company_id)
+
+        self.execute_sql(
+            f"""
+            INSERT INTO {schema}.ops_permissions(code,name,module,description)
+            VALUES
+                ('inventory.view','View inventory','inventory','View warehouses, locations, zones, stock balances and movements'),
+                ('inventory.manage','Manage inventory','inventory','Create and edit warehouses, zones and locations'),
+                ('inventory.receive','Receive into inventory','inventory','Hand received goods off into inventory'),
+                ('inventory.stocktake','Perform stocktakes','inventory','Create, count and complete stocktake sessions'),
+
+                ('procurement.analytics.view','View procurement analytics','procurement','View procurement dashboards and analytics'),
+                ('procurement.analytics.edit','Edit procurement analytics','procurement','Manage procurement analytics configuration'),
+                ('procurement.compliance.view','View procurement compliance','procurement','View procurement compliance reports'),
+                ('procurement.reports.export','Export procurement reports','procurement','Export procurement reports'),
+
+                ('procurement.contracts.view','View contracts','procurement','View procurement contracts'),
+                ('procurement.contracts.create','Create contracts','procurement','Create procurement contracts'),
+                ('procurement.contracts.edit','Edit contracts','procurement','Edit draft procurement contracts'),
+                ('procurement.contracts.manage','Manage contracts','procurement','Activate, renew and terminate contracts'),
+                ('procurement.contracts.activate','Activate contracts','procurement','Activate approved procurement contracts'),
+
+                ('procurement.receipts.view','View receipt points','procurement','View receipting workspace'),
+                ('procurement.receipts.edit','Edit receipts','procurement','Create and edit goods receipts'),
+
+                ('procurement.returns.view','View returns','procurement','View purchase returns'),
+                ('procurement.returns.create','Create returns','procurement','Create purchase returns'),
+                ('procurement.returns.edit','Edit returns','procurement','Edit draft purchase returns'),
+                ('procurement.returns.approve','Approve returns','procurement','Approve purchase returns'),
+                ('procurement.returns.process','Process returns','procurement','Process approved purchase returns')
+            ON CONFLICT(code)
+            DO UPDATE SET
+                name=EXCLUDED.name,
+                module=EXCLUDED.module,
+                description=EXCLUDED.description;
+            """
+        )
+
+        # OWNER + ADMIN: everything.
+        self.execute_sql(
+            f"""
+            INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+            SELECT r.id,p.id
+            FROM {schema}.ops_roles r
+            CROSS JOIN {schema}.ops_permissions p
+            WHERE r.code IN ('OWNER','ADMIN')
+            AND p.code IN (
+                'inventory.view','inventory.manage','inventory.receive','inventory.stocktake',
+                'procurement.analytics.view','procurement.analytics.edit',
+                'procurement.compliance.view','procurement.reports.export',
+                'procurement.contracts.view','procurement.contracts.create',
+                'procurement.contracts.edit','procurement.contracts.manage',
+                'procurement.contracts.activate',
+                'procurement.receipts.view','procurement.receipts.edit',
+                'procurement.returns.view','procurement.returns.create',
+                'procurement.returns.edit','procurement.returns.approve',
+                'procurement.returns.process'
+            )
+            ON CONFLICT(role_id,permission_id) DO NOTHING;
+            """
+        )
+
+        # View-level codes for read-heavy roles.
+        self.execute_sql(
+            f"""
+            INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+            SELECT r.id,p.id
+            FROM {schema}.ops_roles r
+            CROSS JOIN {schema}.ops_permissions p
+            WHERE r.code IN ('EXECUTIVE','CFO','ACCOUNTANT','FINANCE_REVIEWER','VIEWER')
+            AND p.code IN (
+                'inventory.view',
+                'procurement.analytics.view','procurement.compliance.view',
+                'procurement.contracts.view','procurement.receipts.view',
+                'procurement.returns.view'
+            )
+            ON CONFLICT(role_id,permission_id) DO NOTHING;
+            """
+        )
+
+        # Procurement manager: full procurement lifecycle + inventory write.
+        self.execute_sql(
+            f"""
+            INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+            SELECT r.id,p.id
+            FROM {schema}.ops_roles r
+            CROSS JOIN {schema}.ops_permissions p
+            WHERE r.code = 'PROCUREMENT_MANAGER'
+            AND p.code IN (
+                'inventory.view','inventory.manage','inventory.receive',
+                'procurement.analytics.view','procurement.analytics.edit',
+                'procurement.compliance.view','procurement.reports.export',
+                'procurement.contracts.view','procurement.contracts.create',
+                'procurement.contracts.edit','procurement.contracts.manage',
+                'procurement.contracts.activate',
+                'procurement.receipts.view','procurement.receipts.edit',
+                'procurement.returns.view','procurement.returns.create',
+                'procurement.returns.edit','procurement.returns.approve',
+                'procurement.returns.process'
+            )
+            ON CONFLICT(role_id,permission_id) DO NOTHING;
+            """
+        )
+
+        # Operations manager: inventory lifecycle + goods flow.
+        self.execute_sql(
+            f"""
+            INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+            SELECT r.id,p.id
+            FROM {schema}.ops_roles r
+            CROSS JOIN {schema}.ops_permissions p
+            WHERE r.code = 'OPERATIONS_MANAGER'
+            AND p.code IN (
+                'inventory.view','inventory.manage','inventory.receive','inventory.stocktake',
+                'procurement.analytics.view','procurement.receipts.view','procurement.receipts.edit',
+                'procurement.returns.view','procurement.returns.create',
+                'procurement.returns.edit','procurement.returns.process'
+            )
+            ON CONFLICT(role_id,permission_id) DO NOTHING;
+            """
+        )
+
+        # Officers.
+        self.execute_sql(
+            f"""
+            INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+            SELECT r.id,p.id
+            FROM {schema}.ops_roles r
+            CROSS JOIN {schema}.ops_permissions p
+            WHERE (
+                (r.code = 'PROCUREMENT_OFFICER' AND p.code IN (
+                    'inventory.view','inventory.receive',
+                    'procurement.analytics.view',
+                    'procurement.contracts.view','procurement.contracts.create','procurement.contracts.edit',
+                    'procurement.receipts.view','procurement.receipts.edit',
+                    'procurement.returns.view','procurement.returns.create',
+                    'procurement.returns.edit','procurement.returns.process'
+                ))
+                OR
+                (r.code = 'RECEIVING_OFFICER' AND p.code IN (
+                    'inventory.view','inventory.receive','inventory.stocktake',
+                    'procurement.receipts.view',
+                    'procurement.returns.view','procurement.returns.create','procurement.returns.process'
+                ))
+                OR
+                (r.code = 'MANAGER' AND p.code IN (
+                    'inventory.view',
+                    'procurement.analytics.view','procurement.contracts.view',
+                    'procurement.receipts.view','procurement.returns.view'
+                ))
+                OR
+                (r.code = 'REQUESTER' AND p.code IN ('procurement.analytics.view'))
+            )
+            ON CONFLICT(role_id,permission_id) DO NOTHING;
+            """
+        )
+
     def get_ops_user_permissions(self, company_id:int, user_id:int):
         company_id=int(company_id)
         user_id=int(user_id)
@@ -240497,6 +240665,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         company_id=int(company_id)
         user_id=int(user_id)
         schema=self.company_schema(company_id)
+
+        # Self-heal missing permission codes (inventory.*, procurement
+        # analytics/contracts/receipts/returns). Never block a session if it fails.
+        try:
+            self.ensure_ops_permission_codes(company_id)
+        except Exception as perm_error:
+            print(f"[OPS][PERM-SEED-WARN] company={company_id}: {perm_error}")
 
         member=self.fetch_one(
             """
@@ -258683,6 +258858,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             f"""
             SELECT
                 w.*,
+                w.warehouse_code AS code,
                 (SELECT COUNT(*)
                  FROM {schema}.ops_warehouse_locations loc
                  WHERE loc.company_id = w.company_id
@@ -258729,6 +258905,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             f"""
             SELECT
                 w.*,
+                w.warehouse_code AS code,
                 (SELECT COUNT(*)
                  FROM {schema}.ops_warehouse_locations loc
                  WHERE loc.company_id = w.company_id
@@ -259010,17 +259187,30 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             f"""
             SELECT
                 loc.*,
+                loc.location_code AS code,
+                loc.location_type AS type,
+                COALESCE(z.name, loc.zone) AS zone_name,
+                loc.shelf AS shelf_level,
+                CASE WHEN loc.is_active THEN 'active' ELSE 'inactive' END AS status,
                 w.name AS warehouse_name,
                 w.warehouse_code AS warehouse_code,
                 (SELECT COUNT(*)
                  FROM {schema}.inventory_items ii
                  WHERE ii.company_id = loc.company_id
                  AND ii.default_location_id = loc.id
-                ) AS item_count
+                ) AS item_count,
+                (SELECT COUNT(*)
+                 FROM {schema}.inventory_items ii
+                 WHERE ii.company_id = loc.company_id
+                 AND ii.default_location_id = loc.id
+                ) AS items_stored
             FROM {schema}.ops_warehouse_locations loc
             LEFT JOIN {schema}.ops_warehouses w
                 ON w.id = loc.warehouse_id
                 AND w.company_id = loc.company_id
+            LEFT JOIN {schema}.ops_warehouse_zones z
+                ON z.warehouse_id = loc.warehouse_id
+                AND z.code = loc.zone
             WHERE {" AND ".join(where)}
             ORDER BY w.name ASC, loc.location_code ASC, loc.id ASC;
             """,
@@ -259045,12 +259235,20 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             f"""
             SELECT
                 loc.*,
+                loc.location_code AS code,
+                loc.location_type AS type,
+                COALESCE(z.name, loc.zone) AS zone_name,
+                loc.shelf AS shelf_level,
+                CASE WHEN loc.is_active THEN 'active' ELSE 'inactive' END AS status,
                 w.name AS warehouse_name,
                 w.warehouse_code
             FROM {schema}.ops_warehouse_locations loc
             LEFT JOIN {schema}.ops_warehouses w
                 ON w.id = loc.warehouse_id
                 AND w.company_id = loc.company_id
+            LEFT JOIN {schema}.ops_warehouse_zones z
+                ON z.warehouse_id = loc.warehouse_id
+                AND z.code = loc.zone
             WHERE loc.company_id = %s
             AND loc.id = %s;
             """,
@@ -259264,6 +259462,396 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 tuple(params),
             )
             return dict(cur.fetchone())
+
+    # ── Warehouse zones ─────────────────────────────────────────
+
+    def list_warehouse_zones(
+        self,
+        company_id: int,
+        *,
+        warehouse_id: int,
+        include_inactive: bool = False,
+    ) -> list[dict]:
+        """
+        List zones for a warehouse with active location counts.
+        """
+        company_id = int(company_id)
+        warehouse_id = int(warehouse_id)
+        schema = self.company_schema(company_id)
+
+        # Zones table is created alongside the ops schema; guard for setups
+        # where the inventory migration created ops_warehouses directly.
+        self.execute_ddl(
+            f"""
+            CREATE TABLE IF NOT EXISTS {schema}.ops_warehouse_zones (
+                id                  SERIAL PRIMARY KEY,
+                warehouse_id        INTEGER NOT NULL REFERENCES {schema}.ops_warehouses(id),
+                code                VARCHAR(50) NOT NULL,
+                name                VARCHAR(200) NOT NULL,
+                type                VARCHAR(40) NOT NULL,
+                description         TEXT,
+                temperature_min     DECIMAL(6,2),
+                temperature_max     DECIMAL(6,2),
+                humidity_min        DECIMAL(5,2),
+                humidity_max        DECIMAL(5,2),
+                is_active           BOOLEAN NOT NULL DEFAULT TRUE,
+                attributes          JSONB DEFAULT '{{}}',
+                created_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                updated_at          TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                UNIQUE(warehouse_id, code)
+            );
+            """
+        )
+
+        where = ["z.warehouse_id = %s"]
+        params = [warehouse_id]
+
+        if not include_inactive:
+            where.append("z.is_active = TRUE")
+
+        rows = self.fetch_all(
+            f"""
+            SELECT
+                z.*,
+                (SELECT COUNT(*)
+                 FROM {schema}.ops_warehouse_locations loc
+                 WHERE loc.warehouse_id = z.warehouse_id
+                 AND loc.zone = z.code
+                 AND loc.is_active = TRUE
+                ) AS location_count
+            FROM {schema}.ops_warehouse_zones z
+            WHERE {" AND ".join(where)}
+            ORDER BY z.code ASC, z.id ASC;
+            """,
+            tuple(params),
+        ) or []
+
+        return rows
+
+    def create_warehouse_zone(
+        self,
+        company_id: int,
+        *,
+        warehouse_id: int,
+        actor_user_id: int,
+        payload: dict,
+    ) -> dict:
+        """
+        Create a new zone within a warehouse.
+
+        Payload fields:
+            - code (str, required): Zone code e.g. 'REC', 'STOR', 'PICK'
+            - name (str, required): Zone display name
+            - type: 'storage', 'receiving', 'shipping', 'picking', 'quarantine', 'cold'
+            - description (str)
+            - temperature_min, temperature_max, humidity_min, humidity_max
+            - is_active (bool)
+        """
+        company_id = int(company_id)
+        warehouse_id = int(warehouse_id)
+        actor_user_id = int(actor_user_id)
+        schema = self.company_schema(company_id)
+
+        # Verify warehouse belongs to this company
+        wh = self.fetch_one(
+            f"""
+            SELECT id FROM {schema}.ops_warehouses
+            WHERE company_id = %s AND id = %s;
+            """,
+            (company_id, warehouse_id),
+        )
+        if not wh:
+            raise ValueError("Warehouse not found")
+
+        code = (payload.get("code") or "").strip()
+        name = (payload.get("name") or "").strip()
+
+        if not code:
+            raise ValueError("code is required")
+        if not name:
+            raise ValueError("name is required")
+
+        dup = self.fetch_one(
+            f"""
+            SELECT id FROM {schema}.ops_warehouse_zones
+            WHERE warehouse_id = %s
+            AND LOWER(code) = LOWER(%s)
+            LIMIT 1;
+            """,
+            (warehouse_id, code),
+        )
+        if dup:
+            raise ValueError(f"Zone code already exists in this warehouse: {code}")
+
+        def _num(key):
+            val = payload.get(key)
+            if val in (None, "", 0):
+                return None
+            try:
+                return float(val)
+            except (ValueError, TypeError):
+                return None
+
+        with self.transaction() as (_conn, cur):
+            cur.execute(
+                f"""
+                INSERT INTO {schema}.ops_warehouse_zones (
+                    warehouse_id,
+                    code,
+                    name,
+                    type,
+                    description,
+                    temperature_min,
+                    temperature_max,
+                    humidity_min,
+                    humidity_max,
+                    is_active
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING *;
+                """,
+                (
+                    warehouse_id,
+                    code.upper(),
+                    name,
+                    (payload.get("type") or "storage").strip().lower(),
+                    (payload.get("description") or "").strip() or None,
+                    _num("temperature_min"),
+                    _num("temperature_max"),
+                    _num("humidity_min"),
+                    _num("humidity_max"),
+                    payload.get("is_active", True) not in (False, "false", "False", 0, "0"),
+                ),
+            )
+            return dict(cur.fetchone())
+
+    def update_warehouse_zone(
+        self,
+        company_id: int,
+        zone_id: int,
+        *,
+        actor_user_id: int,
+        payload: dict,
+    ) -> dict:
+        """Update an existing zone."""
+        company_id = int(company_id)
+        zone_id = int(zone_id)
+        actor_user_id = int(actor_user_id)
+        schema = self.company_schema(company_id)
+
+        existing = self.fetch_one(
+            f"""
+            SELECT z.* FROM {schema}.ops_warehouse_zones z
+            JOIN {schema}.ops_warehouses w
+                ON w.id = z.warehouse_id
+            WHERE z.id = %s
+            AND w.company_id = %s
+            FOR UPDATE OF z;
+            """,
+            (zone_id, company_id),
+        )
+        if not existing:
+            raise ValueError("Zone not found")
+
+        allowed = {
+            "name": "name",
+            "type": "type",
+            "description": "description",
+            "temperature_min": "temperature_min",
+            "temperature_max": "temperature_max",
+            "humidity_min": "humidity_min",
+            "humidity_max": "humidity_max",
+            "is_active": "is_active",
+        }
+
+        sets = []
+        params = []
+
+        for key, col in allowed.items():
+            if key not in payload:
+                continue
+            val = payload[key]
+            if col in {"name", "type", "description"}:
+                val = (str(val).strip() if val is not None else None)
+                if col == "type" and val:
+                    val = val.lower()
+            elif col == "is_active":
+                if isinstance(val, str):
+                    val = val.strip().lower() in {"true", "1", "yes"}
+                val = bool(val)
+            else:
+                try:
+                    val = float(val) if val not in (None, "") else None
+                except (ValueError, TypeError):
+                    val = None
+
+            sets.append(f"{col} = %s")
+            params.append(val)
+
+        if not sets:
+            return existing
+
+        sets.append("updated_at = NOW()")
+        params.extend([zone_id])
+
+        with self.transaction() as (_conn, cur):
+            cur.execute(
+                f"""
+                UPDATE {schema}.ops_warehouse_zones
+                SET {", ".join(sets)}
+                WHERE id = %s
+                RETURNING *;
+                """,
+                tuple(params),
+            )
+            return dict(cur.fetchone())
+
+    # ── Bulk location creation ─────────────────────────────────
+
+    def bulk_create_warehouse_locations(
+        self,
+        company_id: int,
+        *,
+        warehouse_id: int,
+        actor_user_id: int,
+        template: dict | None = None,
+        pattern: dict | None = None,
+    ) -> dict:
+        """
+        Bulk-create locations from a rack pattern.
+
+        pattern:
+            - aisles (list[str]): e.g. ['A', 'B']
+            - levels (list[int]): e.g. [1, 2, 3]
+            - positions (list[int]): e.g. [1..10]
+        template:
+            - type: 'racking' (mapped to 'rack'), 'bin', 'floor', ...
+            - zone_id (int, optional): zone whose code is stamped on each location
+            - allow_mixing_sku: accepted for UI compatibility (not persisted on ops_warehouse_locations)
+
+        Codes are generated as '<AISLE>-<LEVEL:02d>-<POSITION:02d>'.
+        Existing codes in the warehouse are skipped, not failed.
+        """
+        company_id = int(company_id)
+        warehouse_id = int(warehouse_id)
+        actor_user_id = int(actor_user_id)
+        template = template or {}
+        pattern = pattern or {}
+        schema = self.company_schema(company_id)
+
+        # Verify warehouse belongs to this company
+        wh = self.fetch_one(
+            f"""
+            SELECT id FROM {schema}.ops_warehouses
+            WHERE company_id = %s AND id = %s;
+            """,
+            (company_id, warehouse_id),
+        )
+        if not wh:
+            raise ValueError("Warehouse not found")
+
+        aisles = [str(a).strip().upper() for a in (pattern.get("aisles") or []) if str(a).strip()]
+        levels = [int(l) for l in (pattern.get("levels") or []) if str(l).strip().lstrip("-").isdigit()]
+        positions = [int(p) for p in (pattern.get("positions") or []) if str(p).strip().lstrip("-").isdigit()]
+
+        if not aisles:
+            raise ValueError("pattern.aisles is required")
+        if not levels:
+            raise ValueError("pattern.levels is required")
+        if not positions:
+            raise ValueError("pattern.positions is required")
+
+        total = len(aisles) * len(levels) * len(positions)
+        if total > 2000:
+            raise ValueError(f"Pattern would create {total} locations; limit is 2000 per batch")
+
+        location_type = (template.get("type") or "rack").strip().lower()
+        if location_type == "racking":
+            location_type = "rack"
+
+        # Resolve zone code (ops_warehouse_locations.zone stores the zone CODE)
+        zone_code = None
+        zone_id = template.get("zone_id")
+        if zone_id:
+            zone_row = self.fetch_one(
+                f"""
+                SELECT code FROM {schema}.ops_warehouse_zones
+                WHERE warehouse_id = %s AND id = %s;
+                """,
+                (warehouse_id, int(zone_id)),
+            )
+            if not zone_row:
+                raise ValueError("Zone not found in this warehouse")
+            zone_code = zone_row["code"]
+
+        # Pre-fetch existing codes for skip logic
+        existing_codes = {
+            (r["location_code"] or "").upper()
+            for r in self.fetch_all(
+                f"""
+                SELECT location_code FROM {schema}.ops_warehouse_locations
+                WHERE warehouse_id = %s;
+                """,
+                (warehouse_id,),
+            ) or []
+        }
+
+        created_rows = []
+        skipped_codes = []
+
+        with self.transaction() as (_conn, cur):
+            for aisle in aisles:
+                for level in levels:
+                    for position in positions:
+                        code = f"{aisle}-{int(level):02d}-{int(position):02d}"
+
+                        if code.upper() in existing_codes:
+                            skipped_codes.append(code)
+                            continue
+
+                        cur.execute(
+                            f"""
+                            INSERT INTO {schema}.ops_warehouse_locations (
+                                company_id,
+                                warehouse_id,
+                                location_code,
+                                name,
+                                location_type,
+                                zone,
+                                aisle,
+                                shelf,
+                                bin_level,
+                                is_active,
+                                created_by_user_id,
+                                updated_by_user_id
+                            )
+                            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, TRUE, %s, %s)
+                            RETURNING *;
+                            """,
+                            (
+                                company_id,
+                                warehouse_id,
+                                code,
+                                code,
+                                location_type,
+                                zone_code,
+                                aisle,
+                                str(int(level)),
+                                str(int(position)),
+                                actor_user_id,
+                                actor_user_id,
+                            ),
+                        )
+                        created_rows.append(dict(cur.fetchone()))
+                        existing_codes.add(code.upper())
+
+        return {
+            "created": created_rows,
+            "total_created": len(created_rows),
+            "skipped": skipped_codes,
+            "total_skipped": len(skipped_codes),
+            "warehouse_id": warehouse_id,
+        }
 
     # ═══════════════════════════════════════════════════════════
     # PHASE 6.1-B: INVENTORY CORE METHODS (ON-HAND, VALUATION, REORDER)
@@ -260491,6 +261079,36 @@ Intangible assets are derecognised on disposal or when no future economic benefi
 
         session["line_summary"] = line_summary
 
+        # Full lines for the counting UI (sku / item name / location / unit resolved)
+        lines = self.fetch_all(
+            f"""
+            SELECT
+                sl.*,
+                ii.sku,
+                ii.name AS item_name,
+                ii.unit,
+                loc.location_code,
+                loc.name AS location_name
+            FROM {schema}.inventory_stocktake_lines sl
+            JOIN {schema}.inventory_items ii
+                ON ii.id = sl.item_id
+                AND ii.company_id = sl.company_id
+            LEFT JOIN {schema}.ops_warehouse_locations loc
+                ON loc.id = sl.location_id
+                AND loc.company_id = sl.company_id
+            WHERE sl.company_id = %s
+            AND sl.session_id = %s
+            ORDER BY sl.count_sequence, sl.id;
+            """,
+            (company_id, session_id),
+        ) or []
+        session["lines"] = lines
+
+        # Convenience aliases consumed by the ops UI
+        session["total_items"] = line_summary.get("total_lines", 0)
+        session["items_counted"] = line_summary.get("counted_count", 0)
+        session["items_with_variance"] = line_summary.get("variance_count", 0)
+
         return session
 
     def list_stocktake_sessions(
@@ -260669,23 +261287,6 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         """Internal: Update session progress after line changes."""
         schema = self.company_schema(company_id)
 
-        cur.execute(
-            f"""
-            UPDATE {schema}.inventory_stocktake_sessions s
-            SET
-                items_counted = (SELECT COUNT(*) FROM {schema}.inventory_stocktake_lines WHERE session_id=%s AND status IN ('counted', 'matched', 'variance', 'verified')),
-                items_with_variance = (SELECT COUNT(*) FROM {schema}.inventory_stocktake_lines WHERE session_id=%s AND ABS(variance_qty) > 0.001),
-                total_system_qty = (SELECT COALESCE(SUM(system_qty), 0) FROM {schema}.inventory_stocktake_lines WHERE session_id=%s),
-                total_counted_qty = (SELECT COALESCE(SUM(counted_qty), 0) FROM {schema}.inventory_stocktake_lines WHERE session_id=%s AND counted_qty > 0),
-                total_variance_qty = (SELECT COALESCE(SUM(variance_qty), 0) FROM {schema}.inventory_stocktake_lines WHERE session_id%2B1=1),  -- dummy, fix below
-                updated_at = NOW()
-            WHERE id=%s;
-            """,
-            # Fix: proper query for total_variance_qty
-            # Actually using separate queries for clarity
-        )
-
-        # Proper update
         cur.execute(
             f"""
             UPDATE {schema}.inventory_stocktake_sessions

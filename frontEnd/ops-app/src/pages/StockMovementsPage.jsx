@@ -5,10 +5,13 @@
 // running balance, filtering, and detail views
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { opsApi } from '../api/api';
+import { opsApi, getCompanyId } from '../api/api';
 import './StockMovementsPage.css';
 
-const StockMovementsPage = ({ companyId }) => {
+const StockMovementsPage = ({ companyId: companyIdProp }) => {
+  // App.jsx renders this route without a companyId prop; fall back to the
+  // session company stored in localStorage (same as WarehousePage does).
+  const companyId = companyIdProp || getCompanyId();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [movementsData, setMovementsData] = useState(null);

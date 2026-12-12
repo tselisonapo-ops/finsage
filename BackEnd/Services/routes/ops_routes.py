@@ -5166,6 +5166,99 @@ def update_location(company_id, location_id):
 
 
 # ============================================================
+# WAREHOUSE ZONES
+# ============================================================
+
+@ops_bp.get("/warehouses/<int:warehouse_id>/zones")
+@require_auth
+@require_ops_permission("inventory.view")
+def list_warehouse_zones_route(company_id, warehouse_id):
+    """List zones for a warehouse with active location counts."""
+    return jsonify(
+        db_service.list_warehouse_zones(
+            company_id,
+            warehouse_id=warehouse_id,
+            include_inactive=request.args.get('include_inactive', '').lower() in ('true', '1', 'yes'),
+        )
+    ), 200
+
+
+@ops_bp.post("/warehouses/<int:warehouse_id>/zones")
+@require_auth
+@require_ops_permission("inventory.manage")
+def create_warehouse_zone_route(company_id, warehouse_id):
+    """Create a new zone inside a warehouse."""
+    payload = request.get_json(silent=True) or {}
+
+    try:
+        result = db_service.create_warehouse_zone(
+            company_id,
+            warehouse_id=warehouse_id,
+            actor_user_id=_uid(),
+            payload=payload,
+        )
+        return jsonify(result), 201
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@ops_bp.put("/zones/<int:zone_id>")
+@require_auth
+@require_ops_permission("inventory.manage")
+def update_warehouse_zone_route(company_id, zone_id):
+    """Update an existing zone."""
+    payload = request.get_json(silent=True) or {}
+
+    try:
+        result = db_service.update_warehouse_zone(
+            company_id,
+            zone_id=zone_id,
+            actor_user_id=_uid(),
+            payload=payload,
+        )
+        return jsonify(result), 200
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+@ops_bp.post("/locations/bulk-create")
+@require_auth
+@require_ops_permission("inventory.manage")
+def bulk_create_locations(company_id):
+    """
+    Bulk-create locations from a rack pattern.
+
+    JSON body:
+        - warehouse_id (required, or pass ?warehouse_id=)
+        - template: { type, zone_id, allow_mixing_sku }
+        - pattern: { aisles: ['A'], levels: [1, 2], positions: [1..10] }
+    """
+    payload = request.get_json(silent=True) or {}
+    warehouse_id = payload.get('warehouse_id') or request.args.get('warehouse_id', type=int)
+
+    if not warehouse_id:
+        return jsonify({"error": "warehouse_id is required"}), 400
+
+    try:
+        result = db_service.bulk_create_warehouse_locations(
+            company_id,
+            warehouse_id=int(warehouse_id),
+            actor_user_id=_uid(),
+            template=payload.get('template') or {},
+            pattern=payload.get('pattern') or {},
+        )
+        return jsonify(result), 201
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ============================================================
 # INVENTORY ON-HAND & VALUATION
 # ============================================================
 

@@ -5,10 +5,13 @@
 // review variances, complete and post adjustments
 
 import React, { useState, useEffect, useCallback } from 'react';
-import { opsApi } from "../api/api";
+import { opsApi, getCompanyId } from "../api/api";
 import './StocktakePage.css';
 
-const StocktakePage = ({ companyId }) => {
+const StocktakePage = ({ companyId: companyIdProp }) => {
+  // App.jsx renders this route without a companyId prop; fall back to the
+  // session company stored in localStorage (same as WarehousePage does).
+  const companyId = companyIdProp || getCompanyId();
   // Views: list | active | create
   const [currentView, setCurrentView] = useState('list');
   
@@ -67,6 +70,9 @@ const StocktakePage = ({ companyId }) => {
 
       if (data) {
         setActiveSession(data);
+        // Populate counting lines from the session detail response
+        setSessionLines(Array.isArray(data.lines) ? data.lines : []);
+        setCurrentLineIndex(0);
       }
 
       const variances = await opsApi.stocktakeVariances(
@@ -74,7 +80,7 @@ const StocktakePage = ({ companyId }) => {
         sessionId
       );
 
-      setVariances(variances || []);
+      setVariances(Array.isArray(variances) ? variances : variances?.variances || []);
     } catch (err) {
       setError(err.message || "Failed to load session details");
     } finally {
@@ -91,21 +97,18 @@ const StocktakePage = ({ companyId }) => {
     e.preventDefault();
     setLoading(true);
     setError(null);
-    
+
     try {
-      const response = await request(`/api/companies/${companyId}/ops/stocktakes`, {
-        method: 'POST',
-        data: formData,
-      });
-      
-      if (response.data) {
-        setSuccessMessage(`Stocktake "${response.data.session_name}" created successfully!`);
+      const response = await opsApi.createStocktakeSession(companyId, formData);
+
+      if (response) {
+        setSuccessMessage(`Stocktake created successfully!`);
         setCurrentView('active');
-        fetchSessionDetail(response.data.id);
+        fetchSessionDetail(response.id);
         fetchSessions();
       }
     } catch (err) {
-      setError(err.response?.data?.error || err.message || 'Failed to create stocktake');
+      setError(err.message || 'Failed to create stocktake');
     } finally {
       setLoading(false);
     }
@@ -114,30 +117,26 @@ const StocktakePage = ({ companyId }) => {
   // Update line count
   const handleUpdateCount = async (lineId, countedQty) => {
     setError(null);
-    
+
     try {
-      await request(
-        `/api/companies/${companyId}/ops/stocktakes/${activeSession.id}/lines/${lineId}`,
-        {
-          method: 'PUT',
-          data: {
-            counted_qty: parseFloat(countedQty),
-            notes: countInput,
-          },
-        }
+      await opsApi.saveStockCount(
+        companyId,
+        activeSession.id,
+        lineId,
+        parseFloat(countedQty)
       );
-      
+
       // Refresh session data
       await fetchSessionDetail(activeSession.id);
-      
+
       // Move to next line or stay
       setCurrentLineIndex(prev => Math.min(prev + 1, sessionLines.length - 1));
       setCountInput('');
-      
+
       setSuccessMessage('Count saved!');
       setTimeout(() => setSuccessMessage(''), 3000);
     } catch (err) {
-      setError(err.response?.data?.error || err.message || 'Failed to update count');
+      setError(err.message || 'Failed to update count');
     }
   };
 
@@ -146,29 +145,20 @@ const StocktakePage = ({ companyId }) => {
     if (!confirm('Complete this stocktake? This will post any variances to inventory.')) {
       return;
     }
-    
+
     setLoading(true);
     setError(null);
-    
+
     try {
-      const response = await request(
-        `/api/companies/${companyId}/ops/stocktakes/${activeSession.id}/complete`,
-        {
-          method: 'POST',
-          data: {
-            post_adjustments: true,
-            adjustment_notes: `Auto-adjustment from stocktake: ${activeSession.session_name}`,
-          },
-        }
-      );
-      
-      if (response.data) {
+      const response = await opsApi.completeStocktake(companyId, activeSession.id);
+
+      if (response) {
         setSuccessMessage('Stocktake completed! Adjustments posted.');
         fetchSessionDetail(activeSession.id);
         fetchSessions();
       }
     } catch (err) {
-      setError(err.response?.data?.error || err.message || 'Failed to complete stocktake');
+      setError(err.message || 'Failed to complete stocktake');
     } finally {
       setLoading(false);
     }

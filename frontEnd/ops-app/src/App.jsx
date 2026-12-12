@@ -123,14 +123,14 @@ export default function App(){
         <Route path="/inventory" element={<Protected><WarehousePage/></Protected>}/>
 
         {/* Inventory Dashboard */}
-        <Route path="/inventory/dashboard" element={<Protected><InventoryDashboardPage/></Protected>}/>
+        <Route path="/inventory/dashboard" element={<Protected><InventoryDashboardPage companyId={getCompanyId()}/></Protected>}/>
 
         {/* Stock Movements (Transaction Journal) */}
-        <Route path="/inventory/movements" element={<Protected><StockMovementsPage/></Protected>}/>
-        <Route path="/inventory/movements/new" element={<Protected><StockMovementsPage/></Protected>}/>
+        <Route path="/inventory/movements" element={<Protected><StockMovementsPage companyId={getCompanyId()}/></Protected>}/>
+        <Route path="/inventory/movements/new" element={<Protected><StockMovementsPage companyId={getCompanyId()}/></Protected>}/>
 
         {/* Stocktake / Cycle Counting */}
-        <Route path="/inventory/stocktake" element={<Protected><StocktakePage/></Protected>}/>
+        <Route path="/inventory/stocktake" element={<Protected><StocktakePage companyId={getCompanyId()}/></Protected>}/>
 
         {/* Inventory Items (Master File) - Can be added later */}
         {/* <Route path="/inventory/items" element={<Protected><InventoryItemsPage/></Protected>}/> */}

@@ -33,7 +33,12 @@ def require_ops_permission(permission_code: str):
         @wraps(fn)
         def wrapper(company_id, *args, **kwargs):
             user = getattr(g, "current_user", {}) or {}
-            user_id = int(user.get("id") or user.get("user_id") or 0)
+            user_id = int(
+                user.get("id")
+                or user.get("user_id")
+                or getattr(g, "user_id", None)
+                or 0
+            )
 
             if not user_id:
                 return jsonify({"error": "Authentication required"}), 401

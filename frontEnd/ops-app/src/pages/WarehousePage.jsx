@@ -25,11 +25,12 @@ export default function WarehousePage() {
       setLoading(true);
       setError('');
       const response = await opsApi.warehouses(companyId);
-      setWarehouses(response.data || []);
-      
+      const warehouseList = Array.isArray(response) ? response : response?.data || [];
+      setWarehouses(warehouseList);
+
       // Auto-select first warehouse if none selected
-      if (!selectedWarehouse && response.data?.length > 0) {
-        selectWarehouse(response.data[0]);
+      if (!selectedWarehouse && warehouseList.length > 0) {
+        selectWarehouse(warehouseList[0]);
       }
     } catch (err) {
       setError(err.message || 'Failed to load warehouses');
@@ -52,8 +53,8 @@ export default function WarehousePage() {
         opsApi.locations(companyId, { warehouse_id: warehouse.id })
       ]);
       
-      setZones(zonesRes.data || []);
-      setLocations(locsRes.data || []);
+      setZones(Array.isArray(zonesRes) ? zonesRes : zonesRes?.data || []);
+      setLocations(Array.isArray(locsRes) ? locsRes : locsRes?.data || []);
     } catch (err) {
       console.error('Failed to load warehouse details:', err);
     }
@@ -62,10 +63,22 @@ export default function WarehousePage() {
   // Create warehouse
   const createWarehouse = async (data) => {
     try {
-      const response = await opsApi.createWarehouse(companyId, data);
-      setWarehouses([...warehouses, response.data]);
+      // Modal fields → backend create_warehouse payload
+      const payload = {
+        ...data,
+        warehouse_code: data.code,
+        warehouse_type: data.type,
+        address1: data.address_line1,
+      };
+      const response = await opsApi.createWarehouse(companyId, payload);
+      // Backend returns raw columns; map to the fields the sidebar renders
+      const created = {
+        ...response,
+        code: response.warehouse_code || response.code || data.code,
+      };
+      setWarehouses([...warehouses, created]);
       setShowWhModal(false);
-      return response.data;
+      return created;
     } catch (err) {
       throw err;
     }
@@ -76,7 +89,7 @@ export default function WarehousePage() {
     try {
       data.warehouse_id = selectedWarehouse.id;
       const response = await opsApi.createZone(companyId, selectedWarehouse.id, data);
-      setZones([...zones, response.data]);
+      setZones([...zones, response]);
       setShowZoneModal(false);
     } catch (err) {
       alert(err.message || 'Failed to create zone');
@@ -86,9 +99,29 @@ export default function WarehousePage() {
   // Create location
   const createLocation = async (data) => {
     try {
-      data.warehouse_id = selectedWarehouse.id;
-      const response = await opsApi.createLocation(companyId, data);
-      setLocations([...locations, response.data]);
+      // Modal fields → backend create_warehouse_location payload
+      const zoneMatch = zones.find(z => String(z.id) === String(data.zone_id));
+      const payload = {
+        ...data,
+        warehouse_id: selectedWarehouse.id,
+        location_code: data.code,
+        location_type: data.type,
+        zone: zoneMatch ? zoneMatch.code : null,
+        shelf: data.shelf_level,
+        bin_level: data.position,
+      };
+      const response = await opsApi.createLocation(companyId, payload);
+      // Backend returns raw columns; map to the fields the table renders
+      const created = {
+        ...response,
+        code: response.location_code || response.code || data.code,
+        type: response.location_type || response.type || data.type,
+        zone_name: zoneMatch ? zoneMatch.name : (response.zone || null),
+        shelf_level: response.shelf || data.shelf_level,
+        status: response.is_active === false ? 'inactive' : 'active',
+        items_stored: 0,
+      };
+      setLocations([...locations, created]);
       setShowLocModal(false);
     } catch (err) {
       alert(err.message || 'Failed to create location');
@@ -98,11 +131,16 @@ export default function WarehousePage() {
   // Bulk create locations
   const bulkCreateLocations = async (template, pattern) => {
     try {
-      const response = await opsApi.bulkCreateLocations(companyId, { template, pattern });
-      if (response.data.created?.length > 0) {
-        setLocations([...locations, ...response.data.created]);
+      const response = await opsApi.bulkCreateLocations(companyId, {
+        template,
+        pattern,
+        warehouse_id: selectedWarehouse.id,
+      });
+      const created = response.created || response.data?.created || [];
+      if (created.length > 0) {
+        setLocations([...locations, ...created]);
         setShowBulkModal(false);
-        alert(`Created ${response.data.total_created} locations successfully`);
+        alert(`Created ${response.total_created ?? created.length} locations successfully`);
       }
     } catch (err) {
       alert(err.message || 'Failed to create locations');
