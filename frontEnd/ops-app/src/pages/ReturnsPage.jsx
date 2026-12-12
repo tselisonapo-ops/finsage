@@ -95,7 +95,7 @@ export default function ReturnsPage() {
       completed: "bg-green-100 text-green-900",
       cancelled: "bg-gray-100 text-gray-600"
     };
-    return `inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${styles[status] || styles.draft}`;
+    return `inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium ${styles[status] || styles.draft}`;
   };
 
   const getReasonBadge = (reason) => {
@@ -215,7 +215,7 @@ export default function ReturnsPage() {
                           {ret.status === "draft" && (
                             <button
                               onClick={() => handleSubmitReturn(ret.id)}
-                              className="inline-flex items-center px-3 py-1 border border-transparent text-xs font-medium rounded text-white bg-blue-600 hover:bg-blue-700"
+                              className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-white bg-blue-600 hover:bg-blue-700"
                             >
                               Submit
                             </button>
@@ -223,7 +223,7 @@ export default function ReturnsPage() {
                           {(ret.status === "submitted" || ret.status === "under_review") && (
                             <button
                               onClick={() => handleApproveReturn(ret.id)}
-                              className="inline-flex items-center px-3 py-1 border border-transparent text-xs font-medium rounded text-white bg-green-600 hover:bg-green-700"
+                              className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-white bg-green-600 hover:bg-green-700"
                             >
                               Approve
                             </button>
@@ -231,14 +231,14 @@ export default function ReturnsPage() {
                           {ret.status === "approved" && (
                             <button
                               onClick={() => handleProcessReturn(ret.id)}
-                              className="inline-flex items-center px-3 py-1 border border-transparent text-xs font-medium rounded text-white bg-purple-600 hover:bg-purple-700"
+                              className="inline-flex items-center px-3 py-1 border border-transparent text-sm font-medium rounded text-white bg-purple-600 hover:bg-purple-700"
                             >
                               Process
                             </button>
                           )}
                           <button
                             onClick={() => navigate(`/procurement/receipts/${receiptId}/returns/${ret.id}`)}
-                            className="inline-flex items-center px-3 py-1 border border-gray-300 text-xs font-medium rounded text-gray-700 bg-white hover:bg-gray-50"
+                            className="inline-flex items-center px-3 py-1 border border-gray-300 text-sm font-medium rounded text-gray-700 bg-white hover:bg-gray-50"
                           >
                             View
                           </button>

@@ -1,12 +1,131 @@
 <!doctype html>
 <html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta http-equiv="refresh" content="0; url=signin.html" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>FinSage</title>
-  </head>
-  <body>
-    Redirecting to <a href="signin.html">signin</a>...
-  </body>
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FinSage — Enterprise Financial Management &amp; Accounting Platform</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      --primary: #004d40;
+      --primary-dark: #003c32;
+      --teal: #0d9488;
+      --mint: #00c8c8;
+      --bg: #f4f7f6;
+      --surface: #ffffff;
+      --text: #111827;
+      --muted: #4b5563;
+      --border: #d1d5db;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Inter', sans-serif; }
+    body { background: var(--bg); color: var(--text); line-height: 1.6; }
+    header { background: var(--surface); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 100; }
+    .nav-container { max-width: 1200px; margin: 0 auto; display: flex; align-items: center; justify-content: space-between; padding: 18px 24px; }
+    .logo { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.35rem; color: var(--primary); text-decoration: none; }
+    .logo-mark { width: 36px; height: 36px; background: linear-gradient(135deg, var(--primary), var(--teal)); color: #fff; display: grid; place-items: center; border-radius: 10px; font-size: 1.1rem; }
+    .nav-links { display: flex; gap: 24px; align-items: center; }
+    .nav-links a { color: var(--muted); text-decoration: none; font-weight: 500; font-size: 0.95rem; }
+    .nav-links a:hover { color: var(--primary); }
+    .btn { display: inline-flex; align-items: center; justify-content: center; padding: 10px 22px; border-radius: 9999px; font-weight: 600; font-size: 0.95rem; text-decoration: none; transition: 0.2s; cursor: pointer; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover { background: var(--primary-dark); }
+    .btn-outline { border: 1px solid var(--border); color: var(--text); background: #fff; }
+    .btn-outline:hover { border-color: var(--primary); color: var(--primary); }
+
+    .hero { max-width: 1200px; margin: 0 auto; padding: 90px 24px 60px; text-align: center; }
+    .hero h1 { font-size: clamp(2.5rem, 5vw, 4rem); font-weight: 900; color: var(--primary); line-height: 1.15; margin-bottom: 20px; letter-spacing: -0.02em; }
+    .hero p { font-size: clamp(1.1rem, 2vw, 1.3rem); color: var(--muted); max-width: 780px; margin: 0 auto 36px; }
+    .hero-buttons { display: flex; gap: 16px; justify-content: center; flex-wrap: wrap; margin-bottom: 50px; }
+
+    .features { max-width: 1200px; margin: 0 auto; padding: 60px 24px; }
+    .features h2 { text-align: center; font-size: 2.2rem; font-weight: 800; color: var(--primary); margin-bottom: 12px; }
+    .features p.sub { text-align: center; color: var(--muted); margin-bottom: 48px; font-size: 1.05rem; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 28px; }
+    .card { background: var(--surface); border: 1px solid var(--border); border-radius: 16px; padding: 32px; box-shadow: 0 4px 12px rgba(0,0,0,0.03); transition: transform 0.2s, box-shadow 0.2s; }
+    .card:hover { transform: translateY(-4px); box-shadow: 0 10px 24px rgba(0,77,64,0.08); border-color: var(--teal); }
+    .card-icon { width: 50px; height: 50px; background: rgba(13,148,136,0.1); color: var(--teal); border-radius: 12px; display: grid; place-items: center; font-size: 1.4rem; margin-bottom: 20px; font-weight: 700; }
+    .card h3 { font-size: 1.25rem; font-weight: 700; color: var(--text); margin-bottom: 10px; }
+    .card p { color: var(--muted); font-size: 0.95rem; line-height: 1.55; }
+
+    .cta-banner { background: linear-gradient(135deg, var(--primary), var(--teal)); color: #fff; padding: 70px 24px; text-align: center; margin-top: 60px; }
+    .cta-banner h2 { font-size: 2.5rem; font-weight: 800; margin-bottom: 16px; }
+    .cta-banner p { font-size: 1.15rem; opacity: 0.9; max-width: 600px; margin: 0 auto 32px; }
+    .cta-banner .btn { background: #fff; color: var(--primary); }
+    .cta-banner .btn:hover { background: #f0fdf4; }
+
+    footer { background: #022c22; color: #9ca3af; padding: 50px 24px; text-align: center; font-size: 0.9rem; }
+    footer a { color: #5eead4; text-decoration: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="nav-container">
+      <a href="#" class="logo"><span class="logo-mark">FS</span>FinSage</a>
+      <div class="nav-links">
+        <a href="#features">Features</a>
+        <a href="signin.html" class="btn btn-outline btn-sm">Sign In</a>
+        <a href="registration.html" class="btn btn-primary btn-sm">Get Started</a>
+      </div>
+    </div>
+  </header>
+
+  <section class="hero">
+    <h1>Enterprise Financial Management &amp; Accounting Platform</h1>
+    <p>FinSage combines multi-tenant accounting, automated IFRS 16 lease management, 3-way AP matching, procurement workflows, and an AI financial copilot into one unified platform.</p>
+    <div class="hero-buttons">
+      <a href="registration.html" class="btn btn-primary">Create Company Account</a>
+      <a href="signin.html" class="btn btn-outline">Sign In to Dashboard</a>
+      <a href="ops-app/index.html" class="btn btn-outline" style="border-color: var(--teal); color: var(--teal);">Launch Ops Portal</a>
+    </div>
+  </section>
+
+  <section class="features" id="features">
+    <h2>Built for Modern Finance &amp; Operations</h2>
+    <p class="sub">Comprehensive enterprise accounting designed for accuracy, compliance, and speed.</p>
+    <div class="grid">
+      <div class="card">
+        <div class="card-icon">📊</div>
+        <h3>Multi-Tenant General Ledger</h3>
+        <p>Robust Chart of Accounts, multi-currency support, automated journal postings, and real-time financial reporting.</p>
+      </div>
+      <div class="card">
+        <div class="card-icon">📝</div>
+        <h3>IFRS 16 Lease Accounting</h3>
+        <p>Manage lessee and lessor contracts, ROU asset schedules, lease liabilities, discount rates, and automated Day-1 journals.</p>
+      </div>
+      <div class="card">
+        <div class="card-icon">🛒</div>
+        <h3>Procurement &amp; AP Matching</h3>
+        <p>End-to-end requisition, quotation evaluation, purchase orders, goods receipts, and 3-way invoice matching with exception queues.</p>
+      </div>
+      <div class="card">
+        <div class="card-icon">📦</div>
+        <h3>Inventory &amp; Warehouse</h3>
+        <p>Track stock movements, valuation, stocktakes, cycle counts, and multi-warehouse fulfillment.</p>
+      </div>
+      <div class="card">
+        <div class="card-icon">🤖</div>
+        <h3>AI Financial Copilot</h3>
+        <p>Ask questions about your ledger, get automated financial insights, variance analysis, and predictive cash flow summaries.</p>
+      </div>
+      <div class="card">
+        <div class="card-icon">🔒</div>
+        <h3>Enterprise Security &amp; RBAC</h3>
+        <p>Role-based access controls, atomic approval workflows, audit trails, and multi-tenant data isolation.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="cta-banner">
+    <h2>Ready to Transform Your Financial Operations?</h2>
+    <p>Join businesses scaling effortlessly with automated accounting and compliance.</p>
+    <a href="registration.html" class="btn">Get Started Free</a>
+  </section>
+
+  <footer>
+    <p>&copy; 2026 FinSage Technologies Inc. All rights reserved. &bull; <a href="support.html">Support</a> &bull; <a href="signin.html">Sign In</a></p>
+  </footer>
+</body>
 </html>

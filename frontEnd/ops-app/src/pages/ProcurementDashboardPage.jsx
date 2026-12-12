@@ -274,10 +274,10 @@ export default function ProcurementDashboardPage() {
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">
                   <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vendor</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">PO Count</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Total Spend</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Avg Unit Price</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Vendor</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">PO Count</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Total Spend</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Avg Unit Price</th>
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
@@ -315,7 +315,7 @@ export default function ProcurementDashboardPage() {
                   <div key={idx} className="border rounded-lg p-4 hover:bg-gray-50">
                     <div className="text-sm text-gray-500">{cat.category_description || cat.category_code}</div>
                     <div className="text-xl font-semibold text-gray-900 mt-1">{formatCurrency(cat.total_spend)}</div>
-                    <div className="text-xs text-gray-500 mt-1">{formatNumber(cat.po_count)} POs • {formatNumber(cat.total_quantity)} units</div>
+                    <div className="text-sm text-gray-500 mt-1">{formatNumber(cat.po_count)} POs • {formatNumber(cat.total_quantity)} units</div>
                   </div>
                 ))}
               </div>
@@ -333,11 +333,11 @@ export default function ProcurementDashboardPage() {
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">
                   <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Month</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Requests</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">PR → PO (days)</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">PO → Award (days)</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Total Cycle (days)</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Month</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Requests</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">PR → PO (days)</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">PO → Award (days)</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Total Cycle (days)</th>
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
@@ -383,12 +383,12 @@ export default function ProcurementDashboardPage() {
               <table className="min-w-full divide-y divide-gray-200">
                 <thead className="bg-gray-50">
                   <tr>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Month</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Vendor</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Actual</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Quoted</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Savings</th>
-                    <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">% Saved</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Month</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Vendor</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Actual</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Quoted</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Savings</th>
+                    <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">% Saved</th>
                   </tr>
                 </thead>
                 <tbody className="bg-white divide-y divide-gray-200">
@@ -446,11 +446,11 @@ export default function ProcurementDashboardPage() {
                 <table className="min-w-full divide-y divide-gray-200">
                   <thead className="bg-gray-50">
                     <tr>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">PO Number</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Status</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Compliance</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Value</th>
-                      <th className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase">Issue</th>
+                      <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">PO Number</th>
+                      <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Status</th>
+                      <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Compliance</th>
+                      <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Value</th>
+                      <th className="px-6 py-3 text-left text-sm font-medium text-gray-500 uppercase">Issue</th>
                     </tr>
                   </thead>
                   <tbody className="bg-white divide-y divide-gray-200">
@@ -461,7 +461,7 @@ export default function ProcurementDashboardPage() {
                         </td>
                         <td className="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{row.status}</td>
                         <td className="px-6 py-4 whitespace-nowrap">
-                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+                          <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-sm font-medium ${
                             row.compliance_status === "compliant" ? "bg-green-100 text-green-800" :
                             row.compliance_status === "non_compliant" ? "bg-red-100 text-red-800" :
                             "bg-yellow-100 text-yellow-800"
@@ -484,7 +484,7 @@ export default function ProcurementDashboardPage() {
       </div>
 
       {/* Last Updated */}
-      <div className="mt-6 text-xs text-gray-500 text-right">
+      <div className="mt-6 text-sm text-gray-500 text-right">
         Last updated: {dashboardData?.generated_at ? new Date(dashboardData.generated_at).toLocaleString() : "-"}
       </div>
     </div>
