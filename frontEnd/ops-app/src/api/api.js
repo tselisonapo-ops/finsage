@@ -1,6 +1,6 @@
 /**
  * FinSage Nexus - Operations API Client
- * 
+ *
  * Organized API layer for FinFlow operations module.
  * All endpoints use the /api/companies/{companyId}/ops base path.
  */
@@ -35,16 +35,43 @@ export function getFinSageAppUrl() {
 }
 
 // ============================================================
+// LAST PATH HELPERS (for token expiration redirect)
+// ============================================================
+
+export function storeLastPath() {
+  const path = window.location.pathname + window.location.search;
+  // Don't store auth pages as last path
+  if (!/\/signin/.test(path) && !/\/setup/.test(path)) {
+    try {
+      localStorage.setItem("ops:last_path", path);
+    } catch (_) {}
+  }
+}
+
+export function getLastPath() {
+  try {
+    return localStorage.getItem("ops:last_path") || "/warehouse";
+  } catch (_) {
+    return "/warehouse";
+  }
+}
+
+// ============================================================
 // CORE HTTP CLIENT
 // ============================================================
 
-async function request(path, { method = "GET", body, auth = true } = {}) {
+async function request(path, { method = "GET", body, auth = true, skipPathStore = false } = {}) {
+  // Store last path before making request (for token expiration redirect)
+  if (!skipPathStore) {
+    storeLastPath();
+  }
+
   const headers = { "Content-Type": "application/json" };
   const token = getToken();
 
   if (auth && token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE}${path}`, {
+  let res = await fetch(`${API_BASE}${path}`, {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -52,6 +79,20 @@ async function request(path, { method = "GET", body, auth = true } = {}) {
 
   let data = {};
   try { data = await res.json(); } catch { }
+
+  // Handle 401 Unauthorized - token may be expired
+  if (res.status === 401) {
+    // Store intended destination before redirecting
+    const lastPath = getLastPath();
+    try {
+      localStorage.setItem("ops:intended_destination", lastPath);
+    } catch (_) {}
+
+    const base = (window.location.pathname === "/app" ||
+                window.location.pathname.indexOf("/app/") === 0) ? "/app" : "";
+    window.location.replace(`${base}/signin?next=${encodeURIComponent(lastPath)}`);
+    return Promise.reject(new Error("SESSION_EXPIRED"));
+  }
 
   if (!res.ok) {
     const err = new Error(data.error || data.message || `Request failed (${res.status})`);

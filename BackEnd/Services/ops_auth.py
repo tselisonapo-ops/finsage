@@ -1,5 +1,5 @@
 from functools import wraps
-from flask import g, jsonify, request
+from flask import g, jsonify, request, current_app
 from BackEnd.Services.db_service import db_service
 
 def require_ops_access(fn):
@@ -28,28 +28,42 @@ def require_ops_access(fn):
 
     return wrapper
 
-def require_ops_permission(permission_code:str):
+def require_ops_permission(permission_code: str):
     def decorator(fn):
         @wraps(fn)
-        def wrapper(company_id,*args,**kwargs):
-            user=getattr(g,"current_user",{}) or {}
-            user_id=int(user.get("id") or user.get("user_id") or 0)
+        def wrapper(company_id, *args, **kwargs):
+            user = getattr(g, "current_user", {}) or {}
+            user_id = int(user.get("id") or user.get("user_id") or 0)
 
             if not user_id:
-                return jsonify({"error":"Authentication required"}),401
+                return jsonify({"error": "Authentication required"}), 401
 
-            permissions=db_service.get_ops_user_permissions(
-                int(company_id),
+            # Fix: Get company_id from user context, not route param
+            user_company_id = user.get("company_id") or user.get("companyId")
+            if not user_company_id:
+                # Fallback: try to get from current_user or session
+                user_company_id = getattr(g, "current_user_company_id", company_id)
+
+            effective_company_id = int(user_company_id) if user_company_id else int(company_id)
+
+            permissions = db_service.get_ops_user_permissions(
+                effective_company_id,
                 user_id,
-            )
+            ) or []
+
+            # Debug logging
+            current_app.logger.debug(f"User {user_id} permissions for company {company_id}: {permissions}")
+            current_app.logger.debug(f"Checking permission: {permission_code}")
 
             if permission_code not in permissions:
                 return jsonify({
-                    "error":"You do not have permission to perform this action",
-                    "permission":permission_code,
-                }),403
+                    "error": "You do not have permission to perform this action",
+                    "permission": permission_code,
+                    "required": permission_code,
+                    "available": permissions,
+                }), 403
 
-            return fn(company_id,*args,**kwargs)
+            return fn(company_id, *args, **kwargs)
 
         return wrapper
     return decorator

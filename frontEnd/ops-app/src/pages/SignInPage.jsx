@@ -1,16 +1,27 @@
 
-import {useState} from "react";
+import {useState, useEffect} from "react";
 import {ArrowLeft,Eye,EyeOff,LockKeyhole,Sparkles} from "lucide-react";
-import {useNavigate} from "react-router-dom";
+import {useNavigate, useLocation} from "react-router-dom";
 import {authApi,opsApi,setSession} from "../api/api";
 
 export default function SignInPage(){
   const nav=useNavigate();
+  const location = useLocation();
   const [email,setEmail]=useState("");
   const [password,setPassword]=useState("");
   const [show,setShow]=useState(false);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+
+  // Check for next parameter in URL (from token expiration redirect)
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    const nextParam = params.get("next");
+    if (nextParam) {
+      // Store the intended destination for redirect after signin
+      localStorage.setItem("ops:intended_destination", nextParam);
+    }
+  }, [location.search]);
 
   async function submit(e){
     e.preventDefault();
@@ -33,6 +44,14 @@ export default function SignInPage(){
       setSession(token,companyId);
 
       const ctx=await opsApi.session(companyId);
+
+      // Check for intended destination from token expiration
+      const intendedDest = localStorage.getItem("ops:intended_destination");
+      if (intendedDest) {
+        localStorage.removeItem("ops:intended_destination");
+        nav(intendedDest, {replace:true});
+        return;
+      }
 
       nav(
         ctx.settings?.setup_completed?"/":"/setup",

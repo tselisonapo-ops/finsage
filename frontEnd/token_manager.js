@@ -402,6 +402,17 @@
     window.location.replace(base + "/signin.html?reason=signed_out");
   };
 
+  // ── Helper: store last path for redirect after re-auth ────────
+  function _storeLastPath() {
+    var path = window.location.pathname + window.location.search;
+    // Don't store auth pages as last path
+    if (!/signin\.html|check-email\.html|accept-invite\.html/i.test(path)) {
+      try {
+        localStorage.setItem("fs_last_path", path);
+      } catch (_) {}
+    }
+  }
+
   // ── Session-lost handler: redirect to signin ───────────────────
   // Any code can listen for "sessionlost" and show a modal, but
   // by default we just redirect.
@@ -412,7 +423,11 @@
     setTimeout(function () {
       var base = (window.location.pathname === "/app" ||
                   window.location.pathname.indexOf("/app/") === 0) ? "/app" : "";
-      window.location.replace(base + "/signin.html?reason=session_expired");
+      var lastPath = "";
+      try {
+        lastPath = localStorage.getItem("fs_last_path") || "/";
+      } catch (_) {}
+      window.location.replace(base + "/signin.html?next=" + encodeURIComponent(lastPath));
     }, 200);
   });
 
