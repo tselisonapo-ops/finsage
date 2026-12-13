@@ -334,6 +334,14 @@ _AUDIT_BLUEPRINTS = [
 _FINANCIAL_BLUEPRINTS = [
     "BackEnd.Services.practitioner.financial_reporting.report_routes:bp",
 ]
+# AI Audit Intelligence (extends the Practitioner Suite in-place; plan Phase 1).
+_INTELLIGENCE_BLUEPRINTS = [
+    "BackEnd.Services.practitioner.audit_intelligence.routes_core:bp",
+    "BackEnd.Services.practitioner.audit_intelligence.routes_findings:bp",
+    "BackEnd.Services.practitioner.audit_intelligence.routes_data:bp",
+    "BackEnd.Services.practitioner.audit_intelligence.routes_admin:bp",
+    "BackEnd.Services.practitioner.audit_intelligence.routes_samples:bp",
+]
 
 # Firms whose AAR schema has already been ensured this boot — avoids re-running
 # the idempotent DDL on every request.
@@ -758,7 +766,7 @@ def register_aar_blueprints(app, db_service) -> dict:
     Returns a small report dict: {registered: [...], skipped: [...], errors: [...]}.
     """
     registered, skipped, errors = [], [], []
-    for dotted in _AUDIT_BLUEPRINTS + _FINANCIAL_BLUEPRINTS:
+    for dotted in _AUDIT_BLUEPRINTS + _FINANCIAL_BLUEPRINTS + _INTELLIGENCE_BLUEPRINTS:
         try:
             bp = _import_blueprint(dotted)
             if bp.name in {b.name for b in app.blueprints.values()} if hasattr(app, "blueprints") else False:
@@ -769,6 +777,42 @@ def register_aar_blueprints(app, db_service) -> dict:
         except Exception as exc:  # noqa: BLE001 — never break app boot
             errors.append(f"{dotted}: {exc}")
             logger.warning("AAR blueprint registration failed for %s: %s", dotted, exc)
+
+    # ── Phase 12 integration fix (2026-12-13, hosting session): the AAR /
+    # financial / intelligence blueprints implement their own RBAC inside each
+    # route via _guard(), which reads g.current_user / request.jwt_payload —
+    # both of which are set ONLY by require_auth. They were registered bare,
+    # so every endpoint 403'd for everyone. Wrap each registered view with
+    # require_auth here (same pattern as the aar_health route below).
+    from importlib import import_module as _import_module
+    for dotted in _AUDIT_BLUEPRINTS + _FINANCIAL_BLUEPRINTS + _INTELLIGENCE_BLUEPRINTS:
+        try:
+            _mod_path, _, _attr = dotted.partition(":")
+            _bp = getattr(_import_module(_mod_path), _attr)
+            for _ep, _vf in list(app.view_functions.items()):
+                if _ep.startswith(_bp.name + ".") and not getattr(_vf, "_aar_auth_wrapped", False):
+                    app.view_functions[_ep] = require_auth(_vf)
+                    app.view_functions[_ep]._aar_auth_wrapped = True
+        except Exception as _exc:  # noqa: BLE001 — never break app boot
+            errors.append(f"auth wrap {dotted}: {_exc}")
+            logger.warning("AAR auth wrap failed for %s: %s", dotted, _exc)
+
+    # ── §12.6 rate limiting (2026-12-13): token-bucket per user over the AI-audit
+    # endpoints, additive and env-configurable (AUDIT_AI_RATE_LIMIT_PER_MIN /
+    # AUDIT_AI_RATE_LIMIT_BURST). Wrapped OUTSIDE require_auth so a valid session
+    # exists first; OPTIONS preflights bypass the limiter inside the decorator.
+    try:
+        from BackEnd.Services.practitioner.audit_intelligence.rate_limiter import ai_rate_limit
+        for dotted in _INTELLIGENCE_BLUEPRINTS:
+            _mod_path, _, _attr = dotted.partition(":")
+            _bp = getattr(_import_module(_mod_path), _attr)
+            for _ep, _vf in list(app.view_functions.items()):
+                if _ep.startswith(_bp.name + ".") and not getattr(_vf, "_ai_rate_limited", False):
+                    app.view_functions[_ep] = ai_rate_limit(_vf)
+                    app.view_functions[_ep]._aar_auth_wrapped = True  # preserve auth flag
+    except Exception as _exc:  # noqa: BLE001 — never break app boot
+        errors.append(f"AI rate-limit wrap: {_exc}")
+        logger.warning("AI rate-limit wrap skipped: %s", _exc)
 
     # AAR health + on-demand migration endpoint (firm-scoped).
     aar_health_bp = Blueprint("aar_health_bp", __name__)
@@ -814,29 +858,72 @@ def register_aar_blueprints(app, db_service) -> dict:
 
 
 def _ensure_firm_schema(db_service, company_id: int) -> bool:
-    """Idempotently create the AAR tables in the firm schema on first contact.
-    Safe to call on every health check; the DDL is all IF NOT EXISTS."""
+    """Idempotently create the AAR + AI Audit Intelligence tables in the firm
+    schema on first contact. Safe to call on every health check; the DDL is all
+    IF NOT EXISTS. Resolves aar_schema from both the historical migrations path
+    and the actual financial_reporting package location."""
     if company_id in _ENSURED_FIRMS:
         return True
     try:
-        from BackEnd.migrations.aar_schema import ensure_aar_schema
+        try:
+            from BackEnd.migrations.aar_schema import ensure_aar_schema
+        except Exception:
+            from BackEnd.Services.practitioner.financial_reporting.aar_schema import ensure_aar_schema
         rep = ensure_aar_schema(db_service, company_id)
-        if not rep.get("errors"):
-            _ENSURED_FIRMS.add(company_id)
-            return True
-        logger.warning("AAR schema ensure for company %s reported errors: %s",
-                       company_id, rep.get("errors"))
-        return False
+        ai_ok = True
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.schema import (
+                ensure_audit_intelligence_schema,
+            )
+            ai_rep = ensure_audit_intelligence_schema(db_service, company_id)
+            ai_ok = not ai_rep.get("errors")
+            if not ai_ok:
+                logger.warning("AI Audit Intelligence schema ensure for company %s "
+                               "reported errors: %s", company_id, ai_rep.get("errors"))
+        except Exception as ai_exc:  # noqa: BLE001
+            ai_ok = False
+            logger.warning("AI Audit Intelligence schema ensure failed for company %s: %s",
+                           company_id, ai_exc)
+        if rep.get("errors"):
+            logger.warning("AAR schema ensure for company %s reported errors: %s",
+                           company_id, rep.get("errors"))
+            return False
+        if not ai_ok:
+            return False
+        _ENSURED_FIRMS.add(company_id)
+        return True
     except Exception as exc:  # noqa: BLE001
         logger.warning("AAR schema ensure failed for company %s: %s", company_id, exc)
         return False
 
 
 def ensure_aar_schema_for_all_firms(db_service) -> list[dict]:
-    """Admin one-off: create the AAR tables in every firm schema. Call from a
+    """Admin one-off: create the AAR + AI tables in every firm schema. Call from a
     migration script or a CLI, not from request handling."""
-    from BackEnd.migrations.aar_schema import ensure_aar_schema_for_all_firms as _run
-    return _run(db_service)
+    results = []
+    try:
+        try:
+            from BackEnd.migrations.aar_schema import ensure_aar_schema_for_all_firms as _run
+            results = _run(db_service)
+        except Exception:
+            from BackEnd.Services.practitioner.financial_reporting.aar_schema import (
+                ensure_aar_schema_for_all_firms as _run,
+            )
+            results = _run(db_service)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ensure_aar_schema_for_all_firms failed: %s", exc)
+        return []
+    for row in results or []:
+        cid = row.get("company_id")
+        if cid:
+            try:
+                from BackEnd.Services.practitioner.audit_intelligence.schema import (
+                    ensure_audit_intelligence_schema,
+                )
+                ensure_audit_intelligence_schema(db_service, cid)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("AI schema ensure failed for company %s: %s", cid, exc)
+    return results
 
 app.register_blueprint(leases_bp)
 app.register_blueprint(receipts_bp)

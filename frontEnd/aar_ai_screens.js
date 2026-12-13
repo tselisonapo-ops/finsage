@@ -1,0 +1,1274 @@
+/* =============================================================================
+ * aar_ai_screens.js — render functions for the AI Audit Intelligence screens.
+ *
+ * Pattern-matched to aar_screens.js: one async render fn per screen, mounted
+ * into <section id="screen-aar-ai-*">, registered in window.AAR_BINDER via
+ * Object.assign at load time (this file loads AFTER aar_screens.js).
+ *
+ * Helpers NOT exported by aar_screens.js (aarHero, aarExtractRows, aarCid,
+ * aarEngagementId, aarMountEngagementBar) are re-implemented locally with the
+ * same semantics so no existing file needs modification.
+ * ============================================================================ */
+
+(function (root) {
+  "use strict";
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Shared helpers (local copies mirroring aar_screens.js semantics)
+   * ─────────────────────────────────────────────────────────────────────── */
+  function aiEsc(v) {
+    if (typeof root.aarEsc === "function") return root.aarEsc(v);
+    return String(v ?? "").replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
+  }
+
+  async function aiFetch(url, options = {}) {
+    if (typeof root.aarFetch === "function") return root.aarFetch(url, options);
+    const token = (typeof getAuthToken === "function" && getAuthToken()) || "";
+    const res = await fetch(url, {
+      ...options,
+      headers: {
+        "Content-Type": "application/json",
+        ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        ...(options.headers || {})
+      }
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (_) { json = null; }
+    if (!res.ok) {
+      const msg = (json && json.error) || text || `HTTP ${res.status}`;
+      throw new Error(typeof msg === "string" ? msg : `HTTP ${res.status}`);
+    }
+    return json;
+  }
+
+  // Multipart upload — apiFetch forces a JSON Content-Type which breaks
+  // multipart boundaries, so uploads go through raw fetch with auth only.
+  async function aiUpload(url, formData) {
+    const token = (typeof getAuthToken === "function" && getAuthToken()) || "";
+    const res = await fetch(url, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData
+    });
+    const text = await res.text();
+    let json = null;
+    try { json = text ? JSON.parse(text) : null; } catch (_) { json = null; }
+    if (!res.ok || (json && json.ok === false)) {
+      const msg = (json && json.error) || text || `HTTP ${res.status}`;
+      throw new Error(typeof msg === "string" ? msg : `HTTP ${res.status}`);
+    }
+    return json;
+  }
+
+  function aiExtractRows(json) {
+    if (Array.isArray(json?.items)) return json.items;
+    if (Array.isArray(json?.rows)) return json.rows;
+    if (Array.isArray(json?.data)) return json.data;
+    return [];
+  }
+
+  function aiCid(me) {
+    return (
+      window.__PR_ACTIVE_COMPANY_ID__ ||
+      window.__PR_CONTEXT__?.companyId ||
+      (me && (me.company_id || me.companyId)) ||
+      localStorage.getItem("company_id") || ""
+    );
+  }
+
+  function aiEngagementId() {
+    let eid =
+      (typeof window.getPractitionerActiveEngagementId === "function" &&
+        window.getPractitionerActiveEngagementId()) ||
+      window.__PR_CONTEXT__?.engagementId ||
+      window.__PR_ACTIVE_ENGAGEMENT_ID__ || null;
+    if (!eid && typeof window.restorePractitionerActiveEngagement === "function") {
+      const restored = window.restorePractitionerActiveEngagement();
+      eid = restored?.engagementId || null;
+    }
+    return eid || "";
+  }
+
+  function aiActiveEngagement() {
+    if (window.__PR_CONTEXT__?.engagement) return window.__PR_CONTEXT__.engagement;
+    try {
+      const raw = sessionStorage.getItem("fs_pr_active_engagement");
+      if (raw) return JSON.parse(raw)?.engagement || null;
+    } catch (_) {}
+    return null;
+  }
+
+  function aiHero(title, subtitle, actionsHtml) {
+    return `
+      <div class="card p-6">
+        <div class="flex items-start justify-between gap-4 flex-wrap">
+          <div>
+            <div class="panel-title" style="font-size: clamp(1.25rem, 2vw, 1.6rem);">${aiEsc(title)}</div>
+            <div class="panel-subtitle mt-1">${aiEsc(subtitle)}</div>
+          </div>
+          <div class="flex items-center gap-2 flex-wrap">${actionsHtml || ""}</div>
+        </div>
+      </div>`;
+  }
+
+  function aiTable(headers, rows, opts = {}) {
+    if (typeof root.aarBuildTable === "function") return root.aarBuildTable(headers, rows, opts);
+    const colSpan = opts.colSpan || headers.length || 1;
+    const body = rows.length ? rows.map((cells) =>
+      `<tr>${cells.map((c) => `<td>${c == null ? "" : c}</td>`).join("")}</tr>`).join("")
+      : `<tr><td colspan="${colSpan}"><div class="py-6 text-center text-sm text-slate-500">${aiEsc(opts.emptyMessage || "No records.")}</div></td></tr>`;
+    return `<div class="mt-4 overflow-x-auto"><table class="data-table">
+      <thead><tr>${headers.map((h) => `<th>${aiEsc(h)}</th>`).join("")}</tr></thead>
+      <tbody>${body}</tbody></table></div>`;
+  }
+
+  function aiOpenModal(title, bodyHtml, opts = {}) {
+    if (typeof root.aarOpenModal === "function") return root.aarOpenModal(title, bodyHtml, opts);
+    const wrap = document.createElement("div");
+    wrap.className = "pr-modal";
+    wrap.innerHTML = `
+      <div class="pr-modal__backdrop" data-close="1"></div>
+      <div class="pr-modal__dialog ${opts.size === "wide" ? "pr-modal__dialog--wide" : ""}">
+        <div class="pr-modal__head"><div><h3 class="pr-modal__title">${aiEsc(title)}</h3></div>
+        <button type="button" class="badge badge-slate" data-close="1">Close</button></div>
+        <div class="pr-modal__body">${bodyHtml || ""}</div>
+        ${opts.footHtml ? `<div class="pr-modal__foot">${opts.footHtml}</div>` : ""}
+      </div>`;
+    document.body.appendChild(wrap);
+    wrap.style.display = "flex";
+    const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    wrap.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", close));
+    document.addEventListener("keydown", onKey);
+    if (typeof opts.onMount === "function") opts.onMount(wrap.querySelector(".pr-modal__body"), close);
+    return wrap;
+  }
+
+  function aiMoney(v) {
+    const n = Number(v);
+    if (!isFinite(n)) return "--";
+    return n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  const AI_RATING_CLASSES = {
+    critical: "badge badge-danger", high: "badge badge-danger",
+    medium: "badge badge-warn", low: "badge badge-slate",
+    informational: "badge badge-slate"
+  };
+  const AI_STATUS_CLASSES = {
+    accepted: "badge badge-ok", rejected: "badge badge-slate",
+    needs_evidence: "badge badge-warn", escalated: "badge badge-danger",
+    converted: "badge badge-brand", unreviewed: "badge badge-warn"
+  };
+  function aiBadge(rating) {
+    return `<span class="${AI_RATING_CLASSES[String(rating || "").toLowerCase()] || "badge badge-slate"}">${aiEsc(String(rating || "--").replace(/_/g, " "))}</span>`;
+  }
+  function aiStatusBadge(status) {
+    return `<span class="${AI_STATUS_CLASSES[String(status || "").toLowerCase()] || "badge badge-slate"}">${aiEsc(String(status || "--").replace(/_/g, " "))}</span>`;
+  }
+
+  function aiKpi(label, value, sub) {
+    return `
+      <div class="card p-4">
+        <div class="text-xs font-semibold uppercase tracking-[0.08em] text-slate-500">${aiEsc(label)}</div>
+        <div class="metric-number mt-1">${value == null || value === "" ? "--" : value}</div>
+        ${sub ? `<div class="text-xs text-slate-500 mt-1">${sub}</div>` : ""}
+      </div>`;
+  }
+
+  function aiErrorPanel(message) {
+    return `<div class="card p-6"><div class="panel-title">Could not load data</div>
+      <div class="panel-subtitle mt-1">${aiEsc(message || "Unknown error")}</div></div>`;
+  }
+
+  async function aiMountEngagementBar(host, cid, onChange) {
+    const bar = document.createElement("div");
+    bar.className = "card p-4 flex items-center justify-between gap-4 flex-wrap";
+    bar.innerHTML = `
+      <div class="flex items-center gap-3 flex-wrap">
+        <span class="text-xs font-semibold uppercase tracking-[0.08em] text-slate-500">Audit Engagement</span>
+        <select id="aiActiveEngSelect" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm min-w-[260px]">
+          <option value="">Loading engagements...</option>
+        </select>
+      </div>
+      <div class="text-xs text-slate-500" id="aiActiveEngHint">AI Audit Intelligence operates per audit engagement.</div>`;
+    host.insertBefore(bar, host.children[1] || null);
+    const sel = bar.querySelector("#aiActiveEngSelect");
+    let currentEid = aiEngagementId();
+    let rows = [];
+    try {
+      const json = await aiFetch(root.AAR_ENDPOINTS.auditEngagements(cid, {}), { method: "GET" });
+      rows = aiExtractRows(json);
+    } catch (_) { rows = []; }
+    if (currentEid && !rows.some((r) => String(r.id) === String(currentEid))) {
+      const active = aiActiveEngagement();
+      rows = [active && String(active.id) === String(currentEid) ? active
+        : { id: Number(currentEid), engagement_name: `Engagement #${currentEid}` }, ...rows];
+    }
+    if (!rows.length) {
+      sel.innerHTML = `<option value="">No engagements found</option>`;
+      return "";
+    }
+    sel.innerHTML = `<option value="">Select an audit engagement...</option>` +
+      rows.map((r) => {
+        const label = `${r.engagement_name || r.title || r.name || "Engagement #" + r.id}`;
+        const selected = String(r.id) === String(currentEid) ? " selected" : "";
+        return `<option value="${aiEsc(r.id)}"${selected}>${aiEsc(label)}</option>`;
+      }).join("");
+    sel.addEventListener("change", () => {
+      const picked = rows.find((r) => String(r.id) === String(sel.value));
+      if (picked && typeof window.setPractitionerActiveEngagement === "function") {
+        window.setPractitionerActiveEngagement(picked);
+      }
+      onChange(sel.value);
+    });
+    return sel.value || currentEid || "";
+  }
+
+  function aiRequireEngagement() {
+    return `<div class="py-6 text-center text-sm text-slate-500">Select an audit engagement above to view AI Audit Intelligence.</div>`;
+  }
+
+  function aiActionMsg(el, text, ok) {
+    if (!el) return;
+    el.textContent = text || "";
+    el.className = `text-xs mt-2 ${ok ? "text-emerald-600" : "text-rose-600"}`;
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 1: Intelligence Overview
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiOverviewScreen(me) {
+    const host = document.getElementById("screen-aar-ai-overview");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("AI Audit Intelligence",
+      "Run analyses, review risk distribution and monitor the engagement's audit intelligence status.",
+      `<button id="aiRunAnalysis" class="badge badge-brand">Run Analysis</button>
+       <button id="aiNewSnapshot" class="badge badge-slate">New Snapshot</button>`) +
+      `<div id="aiOverviewBody" class="space-y-6"><div class="card p-6">Loading...</div></div>`;
+
+    let eid = await aiMountEngagementBar(host, cid, () => renderAiOverviewScreen(me));
+    const body = document.getElementById("aiOverviewBody");
+
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = `<div class="card p-6">Loading intelligence overview...</div>`;
+      try {
+        const json = await aiFetch(root.AI_ENDPOINTS.aiOverview(cid, { engagement_id: eid }), { method: "GET" });
+        const o = (json && json.overview) || {};
+        const byRating = o.findings_by_rating || {};
+        const lastRun = o.last_run || null;
+        const snap = o.latest_snapshot || null;
+        const summary = (lastRun && lastRun.summary) || {};
+        body.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4">
+            ${aiKpi("Tests performed", o.total_tests ?? 0)}
+            ${aiKpi("Critical findings", byRating.critical ?? 0)}
+            ${aiKpi("High-risk findings", byRating.high ?? 0)}
+            ${aiKpi("Medium / Low", (byRating.medium ?? 0) + " / " + (byRating.low ?? 0))}
+            ${aiKpi("Unresolved findings", o.unreviewed_findings ?? 0, `${o.reviewed_findings ?? 0} reviewed`)}
+            ${aiKpi("Analysis runs", o.total_runs ?? 0, lastRun ? `last: ${aiEsc(String(lastRun.status || ""))}` : "")}
+            ${aiKpi("Data mode", o.mode === "integrated" ? "Integrated client" : "External documents",
+                    snap ? `snapshot #${snap.snapshot_no}` : "no snapshot yet")}
+            ${aiKpi("Unassessed changes", o.unassessed_changes ?? 0, "accounting changes during audit")}
+          </div>
+          <div class="card p-6">
+            <div class="panel-title">Latest run</div>
+            <div class="panel-subtitle mt-1">${lastRun ? aiEsc(lastRun.summary?.narrative || "Run in progress or no narrative available.") : "No analysis has been run yet — use Run Analysis."}</div>
+            <div class="mt-3 flex gap-2 flex-wrap">
+              <button id="aiGoFindings" class="badge badge-brand">Open AI Findings</button>
+              <button id="aiGoHistory" class="badge badge-slate">Analysis History</button>
+              <button id="aiGoSnapshots" class="badge badge-slate">Data Snapshots</button>
+            </div>
+          </div>
+          <div class="card p-6">
+            <div class="panel-title">Recent runs</div>
+            <div id="aiRecentRuns">Loading...</div>
+          </div>`;
+
+        const runsJson = await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), { method: "GET" });
+        const runs = aiExtractRows(runsJson).slice(0, 8);
+        document.getElementById("aiRecentRuns").innerHTML = aiTable(
+          ["Run", "Status", "Mode", "Tests", "Engine", "Started", "Finished"],
+          runs.map((r) => [aiEsc("#" + r.id), aiStatusBadge(r.status), aiEsc(r.mode || ""),
+            aiEsc(r.test_count ?? 0), aiEsc(r.engine_version || ""), aiEsc(fmtTime(r.started_at)),
+            aiEsc(fmtTime(r.finished_at))]));
+
+        document.getElementById("aiGoFindings")?.addEventListener("click", () =>
+          window.location.hash = "screen=aar-ai-findings");
+        document.getElementById("aiGoHistory")?.addEventListener("click", () =>
+          window.location.hash = "screen=aar-ai-history");
+        document.getElementById("aiGoSnapshots")?.addEventListener("click", () =>
+          window.location.hash = "screen=aar-ai-snapshots");
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+
+    document.getElementById("aiRunAnalysis")?.addEventListener("click", async () => {
+      if (!eid) return;
+      const btn = document.getElementById("aiRunAnalysis");
+      btn.disabled = true; btn.textContent = "Running...";
+      try {
+        await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), {
+          method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+        });
+        await load();
+      } catch (err) {
+        aiOpenModal("Run failed", `<div class="text-sm text-rose-600">${aiEsc(err?.message)}</div>`);
+      } finally {
+        btn.disabled = false; btn.textContent = "Run Analysis";
+      }
+    });
+    document.getElementById("aiNewSnapshot")?.addEventListener("click", async () => {
+      if (!eid) return;
+      try {
+        const eng = aiActiveEngagement() || {};
+        await aiFetch(root.AI_ENDPOINTS.aiSnapshots(cid, { engagement_id: eid }), {
+          method: "POST",
+          body: JSON.stringify({ engagement_id: Number(eid), period_end: eng.fiscal_year_end || null })
+        });
+        await load();
+      } catch (err) {
+        aiOpenModal("Snapshot failed", `<div class="text-sm text-rose-600">${aiEsc(err?.message)}</div>`);
+      }
+    });
+
+    await load();
+  }
+
+  function fmtTime(v) {
+    if (!v) return "--";
+    try { return String(v).replace("T", " ").slice(0, 16); } catch (_) { return String(v); }
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 2: Data Sources
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiDataSourcesScreen(me) {
+    const host = document.getElementById("screen-aar-ai-data-sources");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("Audit Data Sources",
+      "Where the analytical data comes from and whether it reconciles before analysis.") +
+      `<div id="aiDataSourcesBody" class="card p-6">Loading...</div>`;
+    let eid = await aiMountEngagementBar(host, cid, () => renderAiDataSourcesScreen(me));
+    const body = document.getElementById("aiDataSourcesBody");
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading...";
+      try {
+        const json = await aiFetch(root.AI_ENDPOINTS.aiDataSources(cid, { engagement_id: eid }), { method: "GET" });
+        const ds = (json && json.data_sources) || {};
+        const v = ds.validation || {};
+        const checks = (v.checks || []).map((c) => [
+          aiEsc(c.check || ""), c.ok ? `<span class="badge badge-ok">OK</span>` : `<span class="badge badge-danger">Flag</span>`,
+          aiEsc(c.detail || "")]);
+        body.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+            ${aiKpi("Data mode", ds.mode === "integrated" ? "Integrated client" : "External documents",
+              ds.target_company_id ? `client company #${ds.target_company_id}` : "document-based")}
+            ${aiKpi("Reconciliation", v.all_ok ? "Passed" : "Discrepancies",
+              `${v.discrepancy_count ?? 0} flagged check(s)`)}
+            ${aiKpi("Latest snapshot", ds.latest_snapshot ? `#${ds.latest_snapshot.snapshot_no}` : "None",
+              ds.latest_snapshot ? aiEsc(fmtTime(ds.latest_snapshot.created_at)) : "create one to start")}
+          </div>
+          <div class="panel-title mt-4">Validation and reconciliation checks</div>
+          ${aiTable(["Check", "Result", "Detail"], checks, { emptyMessage: "No checks available." })}
+          ${ds.mode === "external" ? `
+            <div class="panel-title mt-4">Parsed documents available</div>
+            ${aiTable(["Document", "Category", "Parse status", "Period"],
+              (ds.documents || []).map((d) => [aiEsc(d.file_name || ""), aiEsc(String(d.category || "").replace(/_/g, " ")),
+                aiEsc(d.parse_status || ""), aiEsc(d.period_label || "")]))}
+            <div class="text-xs text-slate-500 mt-2">Upload trial balances and ledgers in the Document Centre, then assemble an external snapshot.</div>`
+          : `<div class="text-xs text-slate-500 mt-3">Integrated mode reads the client's records directly through controlled read-only services (journals: ${aiEsc(String((ds.journal_bounds || {}).n ?? 0))}, ledger rows: ${aiEsc(String((ds.ledger_bounds || {}).n ?? 0))}).</div>`}
+        `;
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+    await load();
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 3: Document Centre
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiDocumentsScreen(me) {
+    const host = document.getElementById("screen-aar-ai-document-centre");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("Document Centre",
+      "Upload and parse external financial documents (Mode B). Files are stored engagement-scoped and hashed.") +
+      `<div id="aiDocumentsBody" class="card p-6">Loading...</div>`;
+    let eid = await aiMountEngagementBar(host, cid, () => renderAiDocumentsScreen(me));
+    const body = document.getElementById("aiDocumentsBody");
+
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading...";
+      try {
+        const json = await aiFetch(root.AI_ENDPOINTS.aiDocuments(cid, { engagement_id: eid }), { method: "GET" });
+        const docs = aiExtractRows(json);
+        const categories = json.categories || [];
+        body.innerHTML = `
+          <div class="panel-title">Upload document</div>
+          <div class="mt-2 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
+            <div><label class="text-xs text-slate-500">File (CSV, XLSX, PDF, DOCX, images)</label>
+              <input id="aiDocFile" type="file" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><label class="text-xs text-slate-500">Category</label>
+              <select id="aiDocCategory" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                ${categories.map((c) => `<option value="${aiEsc(c)}">${aiEsc(String(c).replace(/_/g, " "))}</option>`).join("")}
+              </select></div>
+            <div><label class="text-xs text-slate-500">Period label</label>
+              <input id="aiDocPeriod" placeholder="e.g. FY2025" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><button id="aiDocUpload" class="badge badge-brand w-full">Upload & Parse</button>
+              <div id="aiDocUploadMsg" class="text-xs mt-1"></div></div>
+          </div>
+          <div class="panel-title mt-6">Documents</div>
+          <div id="aiDocsTable"></div>
+          <div class="panel-title mt-6">External snapshot</div>
+          <div class="panel-subtitle mt-1">Assemble a snapshot from parsed trial-balance / general-ledger documents so the analytical engine can run on external data.</div>
+          <div class="mt-2 flex gap-2 items-center flex-wrap">
+            <input id="aiSnapDocs" placeholder="Comma-separated document IDs (e.g. 1,2)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <input id="aiSnapPeriod" type="date" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+            <button id="aiSnapBuild" class="badge badge-brand">Assemble External Snapshot</button>
+            <div id="aiSnapMsg" class="text-xs"></div>
+          </div>`;
+
+        document.getElementById("aiDocsTable").innerHTML = aiTable(
+          ["ID", "File", "Category", "Status", "Parsed", "Period", "Actions"],
+          docs.map((d) => [
+            aiEsc("#" + d.id), aiEsc(d.file_name || ""),
+            aiEsc(String(d.category || "").replace(/_/g, " ")),
+            aiEsc(d.parse_status || ""),
+            aiEsc(Object.keys(d.parsed_summary || {}).length ? JSON.stringify(d.parsed_summary).slice(0, 90) : "--"),
+            aiEsc(d.period_label || ""),
+            `<button class="badge badge-slate" data-reparse="${aiEsc(d.id)}">Re-parse</button>`
+          ]), { emptyMessage: "No documents uploaded yet for this engagement." });
+
+        body.querySelectorAll("[data-reparse]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              await aiFetch(root.AI_ENDPOINTS.aiDocumentReparse(cid, btn.getAttribute("data-reparse")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
+        });
+
+        document.getElementById("aiDocUpload")?.addEventListener("click", async () => {
+          const fileInput = document.getElementById("aiDocFile");
+          const msg = document.getElementById("aiDocUploadMsg");
+          if (!fileInput || !fileInput.files || !fileInput.files[0]) {
+            aiActionMsg(msg, "Choose a file first.", false); return;
+          }
+          const fd = new FormData();
+          fd.append("file", fileInput.files[0]);
+          fd.append("engagement_id", String(eid));
+          fd.append("category", document.getElementById("aiDocCategory").value);
+          fd.append("period_label", document.getElementById("aiDocPeriod").value);
+          const btn = document.getElementById("aiDocUpload");
+          btn.disabled = true;
+          try {
+            await aiUpload(root.AI_ENDPOINTS.aiDocuments(cid, { engagement_id: eid }), fd);
+            aiActionMsg(msg, "Uploaded and parsed.", true);
+            await load();
+          } catch (err) {
+            aiActionMsg(msg, err.message, false);
+          } finally { btn.disabled = false; }
+        });
+
+        document.getElementById("aiSnapBuild")?.addEventListener("click", async () => {
+          const msg = document.getElementById("aiSnapMsg");
+          const raw = document.getElementById("aiSnapDocs").value || "";
+          const ids = raw.split(",").map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
+          if (!ids.length) { aiActionMsg(msg, "Enter document IDs.", false); return; }
+          try {
+            await aiFetch(root.AI_ENDPOINTS.aiExternalSnapshot(cid), {
+              method: "POST",
+              body: JSON.stringify({ engagement_id: Number(eid), document_ids: ids,
+                period_end: document.getElementById("aiSnapPeriod").value || null })
+            });
+            aiActionMsg(msg, "External snapshot created — run the analysis from the Overview.", true);
+          } catch (err) { aiActionMsg(msg, err.message, false); }
+        });
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+    await load();
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 4: Financial Analysis
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiFinancialAnalysisScreen(me) {
+    const host = document.getElementById("screen-aar-ai-financial-analysis");
+    if (!host) return;
+    const cid = aiCid(me);
+    const eng = aiActiveEngagement() || {};
+    host.innerHTML = aiHero("AI Financial Analysis",
+      "Deterministic ratios and comparative analysis — every figure traces to the accounting records.",
+      `<input id="aiFaPeriod" type="date" value="${aiEsc(String(eng.fiscal_year_end || "").slice(0, 10))}"
+        class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+       <input id="aiFaPrior" placeholder="Prior period ends (comma-separated dates)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-72">
+       <button id="aiFaLoad" class="badge badge-brand">Analyse</button>`) +
+      `<div id="aiFaBody" class="card p-6">Select a period and press Analyse.</div>`;
+    await aiMountEngagementBar(host, cid, () => renderAiFinancialAnalysisScreen(me));
+    const body = document.getElementById("aiFaBody");
+
+    async function load() {
+      const eid = aiEngagementId();
+      const period = document.getElementById("aiFaPeriod")?.value;
+      if (!eid || !period) { body.innerHTML = `<div class="py-4 text-sm text-slate-500">Select an engagement and period.</div>`; return; }
+      body.innerHTML = "Analysing...";
+      try {
+        const priorRaw = (document.getElementById("aiFaPrior")?.value || "").trim();
+        const prior = priorRaw ? priorRaw.split(",").map((s) => s.trim()).filter(Boolean).join(",") : "";
+        const json = await aiFetch(root.AI_ENDPOINTS.aiFinancialAnalysis(cid, {
+          engagement_id: eid, period_end: period, prior_period_ends: prior
+        }), { method: "GET" });
+        const ratios = json.ratios || {};
+        const d = ratios.derived || {};
+        const ratioCards = [
+          ["Revenue", d.revenue], ["Net profit", d.net_profit], ["Net margin", ratios.net_profit_margin?.value],
+          ["Gross margin", ratios.gross_profit_margin?.value], ["Current ratio", ratios.current_ratio?.value],
+          ["Quick ratio", ratios.quick_ratio?.value], ["DSO (days)", ratios.days_sales_outstanding?.value],
+          ["Inventory days", ratios.inventory_days?.value], ["Debt / equity", ratios.debt_to_equity?.value],
+          ["Interest cover", ratios.interest_coverage?.value], ["Working capital", ratios.working_capital?.value],
+          ["Return on equity", ratios.return_on_equity?.value]
+        ];
+        const horiz = (json.horizontal && json.horizontal.rows || []).filter((r) => r.notable).slice(0, 20);
+        body.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-4">
+            ${ratioCards.map(([label, v]) => aiKpi(label,
+              typeof v === "number" ? (Math.abs(v) >= 1000 ? aiMoney(v) : String(v)) : (v == null ? "--" : aiEsc(v)))).join("")}
+          </div>
+          <div class="panel-title mt-6">Notable account movements (current vs prior)</div>
+          ${aiTable(["Account", "Name", "Current", "Prior", "Movement", "%", "Class"],
+            horiz.map((r) => [aiEsc(r.account_code), aiEsc(r.account_name || ""),
+              aiMoney(r.current), aiMoney(r.prior), aiMoney(r.movement),
+              r.movement_pct == null ? "--" : `${r.movement_pct}%`, aiEsc(String(r.classification || "").replace(/_/g, " "))]),
+            { emptyMessage: "No prior-period comparison available — provide prior period ends." })}
+          <div class="panel-title mt-6">Data validation</div>
+          <div class="text-sm ${json.validation?.all_ok ? "text-emerald-600" : "text-amber-600"}">
+            ${json.validation?.all_ok ? "All reconciliation checks passed." :
+              `${json.validation?.discrepancy_count ?? "?"} check(s) flagged — review under Data Sources.`}
+          </div>`;
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+    document.getElementById("aiFaLoad")?.addEventListener("click", load);
+    await load();
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screens 5-9: category-specific findings + Screen 10: all findings
+   * ─────────────────────────────────────────────────────────────────────── */
+  const AI_CATEGORY_SCREENS = {
+    "aar-ai-revenue-risk": {
+      title: "Revenue Risk", subtitle: "Revenue recognition, cut-off and receivables indicators — risk indicators, not conclusions.",
+      categories: ["revenue_recognition", "cut_off", "receivables"]
+    },
+    "aar-ai-expense-risk": {
+      title: "Expense Risk", subtitle: "Expense understatement, depreciation, provisions, payroll and inventory indicators.",
+      categories: ["expense_understatement", "fixed_assets", "inventory", "payroll", "payables"]
+    },
+    "aar-ai-journal-testing": {
+      title: "Journal Entry Testing", subtitle: "Manual journals, year-end entries, reversals, duplicates and statistical outliers.",
+      categories: ["journal_entry", "statistics", "transactions", "user_behaviour", "documentation"]
+    },
+    "aar-ai-earnings-quality": {
+      title: "Earnings Quality", subtitle: "Cash conversion, accrual intensity, Beneish screening and multi-year trends.",
+      categories: ["earnings_quality", "trend_analysis"]
+    },
+    "aar-ai-advanced-risk": {
+      title: "Advanced Risk Analysis", subtitle: "Going concern, related parties, estimates, bank and cash, concentration.",
+      categories: ["going_concern", "related_parties", "bank_cash", "business_risk", "estimates"]
+    }
+  };
+
+  function renderAiCategoryScreen(screenId) {
+    const cfg = AI_CATEGORY_SCREENS[screenId];
+    return async function (me) {
+      const host = document.getElementById(`screen-${screenId}`);
+      if (!host) return;
+      const cid = aiCid(me);
+      host.innerHTML = aiHero(cfg.title, cfg.subtitle,
+        `<button class="badge badge-brand" id="aiCatRun">Run Analysis</button>`) +
+        `<div id="aiCatBody" class="card p-6">Loading...</div>`;
+      const eid = await aiMountEngagementBar(host, cid, () => renderAiCategoryScreen(screenId)(me));
+      const body = document.getElementById("aiCatBody");
+      async function load() {
+        if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+        body.innerHTML = "Loading findings...";
+        try {
+          const json = await aiFetch(root.AI_ENDPOINTS.aiFindings(cid, { engagement_id: eid, limit: 300 }), { method: "GET" });
+          const all = aiExtractRows(json);
+          const rows = all.filter((f) => cfg.categories.includes(String(f.risk_category || "")));
+          body.innerHTML = rows.length ? `
+            <div class="grid grid-cols-1 md:grid-cols-4 gap-4">
+              ${aiKpi("Findings", rows.length)}
+              ${aiKpi("Critical / High", rows.filter((f) => ["critical", "high"].includes(f.risk_rating)).length)}
+              ${aiKpi("Unreviewed", rows.filter((f) => (f.review_status || "unreviewed") === "unreviewed").length)}
+              ${aiKpi("Converted to risks", rows.filter((f) => f.audit_risk_id).length)}
+            </div>
+            ${aiTable(["Rating", "Finding", "Category", "Impact", "Review", "Actions"],
+              rows.map((f) => [
+                aiBadge(f.risk_rating),
+                `<a href="#" data-open-finding="${aiEsc(f.id)}" class="font-medium text-teal-700 hover:underline">${aiEsc(f.title || "")}</a>
+                 <div class="text-xs text-slate-500">${aiEsc(f.test_id || "")} · ${aiEsc(f.finding_ref || "")}</div>`,
+                aiEsc(String(f.risk_category || "").replace(/_/g, " ")),
+                f.financial_impact != null ? aiMoney(f.financial_impact) : "--",
+                aiStatusBadge(f.review_status),
+                `<button class="badge badge-slate" data-open-finding="${aiEsc(f.id)}">Investigate</button>`
+              ]))}`
+            : `<div class="py-6 text-center text-sm text-slate-500">
+                 No ${aiEsc(cfg.title.toLowerCase())} findings yet. Run the analysis to generate indicators.</div>`;
+          body.querySelectorAll("[data-open-finding]").forEach((a) => {
+            a.addEventListener("click", (e) => {
+              e.preventDefault();
+              const f = all.find((x) => String(x.id) === String(a.getAttribute("data-open-finding")));
+              if (f) openFindingModal(cid, eid, f, load);
+            });
+          });
+          document.getElementById("aiCatRun")?.addEventListener("click", () => runAnalysisFlow(cid, eid, load));
+        } catch (err) {
+          body.innerHTML = aiErrorPanel(err?.message);
+        }
+      }
+      await load();
+    };
+  }
+
+  async function runAnalysisFlow(cid, eid, after) {
+    const btn = document.getElementById("aiCatRun") || document.getElementById("aiRunAnalysis");
+    if (btn) { btn.disabled = true; btn.textContent = "Running..."; }
+    try {
+      await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), {
+        method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+      });
+      if (after) await after();
+    } catch (err) {
+      aiOpenModal("Run failed", `<div class="text-sm text-rose-600">${aiEsc(err?.message)}</div>`);
+    } finally {
+      if (btn) { btn.disabled = false; btn.textContent = "Run Analysis"; }
+    }
+  }
+
+  /* ── Screen 10: AI Findings (all) ────────────────────────────────────────── */
+  async function renderAiFindingsScreen(me) {
+    const host = document.getElementById("screen-aar-ai-findings");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("AI Findings",
+      "Every AI finding with its basis, suggested procedures and your review actions.",
+      `<select id="aiFindRating" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+         <option value="">All ratings</option>
+         <option value="critical">Critical</option><option value="high">High</option>
+         <option value="medium">Medium</option><option value="low">Low</option>
+       </select>
+       <select id="aiFindStatus" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+         <option value="">All review statuses</option>
+         <option value="unreviewed">Unreviewed</option><option value="accepted">Accepted</option>
+         <option value="rejected">Rejected</option><option value="needs_evidence">Needs evidence</option>
+         <option value="escalated">Escalated</option><option value="converted">Converted</option>
+       </select>
+       <button id="aiFindRefresh" class="badge badge-slate">Refresh</button>`) +
+      `<div id="aiFindingsBody" class="card p-6">Loading...</div>`;
+    const eid = await aiMountEngagementBar(host, cid, () => renderAiFindingsScreen(me));
+    const body = document.getElementById("aiFindingsBody");
+
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading...";
+      try {
+        const rating = document.getElementById("aiFindRating")?.value || "";
+        const status = document.getElementById("aiFindStatus")?.value || "";
+        const json = await aiFetch(root.AI_ENDPOINTS.aiFindings(cid, {
+          engagement_id: eid, risk_rating: rating, review_status: status, limit: 300
+        }), { method: "GET" });
+        const rows = aiExtractRows(json);
+        body.innerHTML = rows.length ? aiTable(
+          ["Rating", "Finding", "Category", "Impact", "Status", "Actions"],
+          rows.map((f) => [
+            aiBadge(f.risk_rating),
+            `<a href="#" data-open="${aiEsc(f.id)}" class="font-medium text-teal-700 hover:underline">${aiEsc(f.title || "")}</a>
+             <div class="text-xs text-slate-500">${aiEsc(f.test_id || "")} · ${aiEsc(f.finding_ref || "")}</div>`,
+            aiEsc(String(f.risk_category || "").replace(/_/g, " ")),
+            f.financial_impact != null ? aiMoney(f.financial_impact) : "--",
+            aiStatusBadge(f.review_status),
+            `<button class="badge badge-slate" data-open="${aiEsc(f.id)}">Investigate</button>`
+          ]), { emptyMessage: "No findings match the filters." })
+          : `<div class="py-6 text-center text-sm text-slate-500">No findings yet — run an analysis from the Overview screen.</div>`;
+        body.querySelectorAll("[data-open]").forEach((a) => {
+          a.addEventListener("click", (e) => {
+            e.preventDefault();
+            const f = rows.find((x) => String(x.id) === String(a.getAttribute("data-open")));
+            if (f) openFindingModal(cid, eid, f, load);
+          });
+        });
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+    ["aiFindRating", "aiFindStatus"].forEach((id) =>
+      document.getElementById(id)?.addEventListener("change", load));
+    document.getElementById("aiFindRefresh")?.addEventListener("click", load);
+    await load();
+  }
+
+  /* ── Finding investigation modal (plan §11.3 / §11.4) ───────────────────── */
+  function openFindingModal(cid, eid, f, onChanged) {
+    const assertions = (f.assertions || []).map((a) => `<span class="badge badge-slate">${aiEsc(String(a).replace(/_/g, " "))}</span>`).join(" ");
+    const isa = (f.isa_refs || []).map((r) =>
+      `<div class="text-xs text-slate-600"><b>${aiEsc(r.standard || "")}</b> ${aiEsc(r.reference || "")} — ${aiEsc(r.note || "")}</div>`).join("");
+    const procs = (f.suggested_procedures || []).map((p, i) => `<li>${aiEsc(p)}</li>`).join("");
+    const alts = (f.alternative_explanations || []).map((a) => `<li>${aiEsc(a)}</li>`).join("");
+    const figures = Object.entries(f.supporting_figures || {}).map(([k, v]) =>
+      `<div class="flex justify-between gap-4 border-b border-slate-100 py-1"><span class="text-slate-500">${aiEsc(k)}</span><span class="font-medium">${aiEsc(typeof v === "number" ? aiMoney(v) : String(v))}</span></div>`).join("");
+    const refs = (f.source_refs || []).map((r) =>
+      `<div class="text-xs">${aiEsc(r.source_table || "")} #${aiEsc(r.source_id || "")} ${aiEsc(r.document_ref || "")}</div>`).join("");
+    const accounts = (f.accounts_affected || []).map((a) => `<span class="badge badge-slate">${aiEsc(a)}</span>`).join(" ");
+
+    const bodyHtml = `
+      <div class="space-y-3 text-sm">
+        <div class="flex items-center gap-2 flex-wrap">${aiBadge(f.risk_rating)} ${aiStatusBadge(f.review_status)}
+          <span class="badge badge-slate">${aiEsc(String(f.risk_category || "").replace(/_/g, " "))}</span>
+          <span class="text-xs text-slate-400">ref ${aiEsc(f.finding_ref || "")}</span></div>
+        <div>${aiEsc(f.description || "")}</div>
+        ${f.explanation ? `<div class="rounded-xl bg-slate-50 border border-slate-200 p-3"><div class="text-xs font-semibold uppercase text-slate-500 mb-1">AI explanation (interpretation — not established fact)</div>${aiEsc(f.explanation)}</div>` : ""}
+        ${figures ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Supporting figures</div>${figures}</div>` : ""}
+        ${accounts ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Accounts affected</div>${accounts}</div>` : ""}
+        ${refs ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Source references</div>${refs}</div>` : ""}
+        ${assertions ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Assertions</div>${assertions}</div>` : ""}
+        ${isa ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">ISA references</div>${isa}</div>` : ""}
+        ${procs ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Suggested audit procedures</div><ol class="list-decimal ml-5 space-y-1">${procs}</ol></div>` : ""}
+        ${alts ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Alternative legitimate explanations</div><ul class="list-disc ml-5 space-y-1">${alts}</ul></div>` : ""}
+        ${f.missing_evidence ? `<div class="text-amber-700 text-xs">Missing evidence: ${aiEsc(f.missing_evidence)}</div>` : ""}
+        ${f.financial_impact != null ? `<div class="text-xs">Computed financial impact: <b>${aiMoney(f.financial_impact)}</b></div>` : ""}
+        ${f.ai_confidence != null ? `<div class="text-xs text-slate-500">AI confidence (not audit risk): ${aiEsc(f.ai_confidence)}</div>` : ""}
+        ${f.audit_risk_id ? `<div class="text-xs text-emerald-700">Converted to audit risk register entry #${aiEsc(f.audit_risk_id)}.</div>` : ""}
+        ${f.workpaper_id ? `<div class="text-xs text-emerald-700">Draft workpaper #${aiEsc(f.workpaper_id)} generated.</div>` : ""}
+        ${(f.procedure_ids || []).length ? `<div class="text-xs text-emerald-700">Procedures generated: #${(f.procedure_ids || []).join(", #")}</div>` : ""}
+        ${f.assigned_to ? `<div class="text-xs text-slate-600">Assigned to user #${aiEsc(f.assigned_to)}.</div>` : ""}
+        ${f.conclusion ? `<div class="rounded-xl bg-emerald-50 border border-emerald-200 p-3"><div class="text-xs font-semibold uppercase text-emerald-600 mb-1">Auditor conclusion</div>${aiEsc(f.conclusion)}</div>` : ""}
+        <div id="aiFindingMsg" class="text-xs"></div>
+      </div>`;
+
+    const footHtml = `
+      <div class="flex gap-2 flex-wrap">
+        <button class="badge badge-brand" data-act="accept">Accept</button>
+        <button class="badge badge-slate" data-act="reject">Reject</button>
+        <button class="badge badge-warn" data-act="needs_evidence">Needs evidence</button>
+        <button class="badge badge-slate" data-act="escalate">Escalate</button>
+        <button class="badge badge-slate" data-act="assign">Assign</button>
+        <button class="badge badge-brand" data-act="conclude">Conclude</button>
+        <button class="badge badge-slate" data-act="convert-risk">→ Risk register</button>
+        <button class="badge badge-slate" data-act="convert-procedures">→ Procedures</button>
+        <button class="badge badge-slate" data-act="workpaper">→ Workpaper</button>
+      </div>`;
+
+    aiOpenModal(`Finding: ${f.title || ""}`, bodyHtml, {
+      footHtml, size: "wide",
+      onMount(bodyEl) {
+        bodyEl.querySelectorAll("[data-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const act = btn.getAttribute("data-act");
+            btn.disabled = true;
+            const msg = bodyEl.querySelector("#aiFindingMsg");
+            try {
+              if (act === "convert-risk" || act === "convert-procedures" || act === "workpaper") {
+                const url = act === "convert-risk" ? root.AI_ENDPOINTS.aiConvertRisk(cid, f.id)
+                  : act === "convert-procedures" ? root.AI_ENDPOINTS.aiConvertProcedures(cid, f.id)
+                  : root.AI_ENDPOINTS.aiWorkpaper(cid, f.id);
+                await aiFetch(url, { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
+                aiActionMsg(msg, "Conversion complete.", true);
+              } else {
+                let notes = null;
+                if (act === "reject") {
+                  notes = window.prompt("Rejection reason (required):");
+                  if (!notes) { btn.disabled = false; return; }
+                } else if (act === "needs_evidence") {
+                  notes = window.prompt("Which evidence is required?");
+                } else if (act === "escalate") {
+                  notes = window.prompt("Escalation note:");
+                } else if (act === "assign") {
+                  const uid = window.prompt("Assign to user ID (numeric, from the engagement team):");
+                  if (!uid || !/^\d+$/.test(uid.trim())) { btn.disabled = false; return; }
+                  await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
+                    method: "POST",
+                    body: JSON.stringify({ engagement_id: Number(eid), action: "assign",
+                                           assigned_to: Number(uid.trim()), notes })
+                  });
+                  aiActionMsg(msg, "Finding assigned.", true);
+                  if (typeof onChanged === "function") setTimeout(onChanged, 400);
+                  return;
+                } else if (act === "conclude") {
+                  const conclusion = window.prompt("Investigation conclusion (required):");
+                  if (!conclusion || !conclusion.trim()) { btn.disabled = false; return; }
+                  await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
+                    method: "POST",
+                    body: JSON.stringify({ engagement_id: Number(eid), action: "conclude",
+                                           conclusion: conclusion.trim(), notes })
+                  });
+                  aiActionMsg(msg, "Conclusion recorded; finding accepted as reviewed.", true);
+                  if (typeof onChanged === "function") setTimeout(onChanged, 400);
+                  return;
+                } else {
+                  notes = window.prompt("Review note (optional):");
+                }
+                await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
+                  method: "POST",
+                  body: JSON.stringify({ engagement_id: Number(eid), action: act, notes })
+                });
+                aiActionMsg(msg, "Review recorded.", true);
+              }
+              if (typeof onChanged === "function") setTimeout(onChanged, 400);
+            } catch (err) {
+              aiActionMsg(msg, err.message, false);
+            } finally { btn.disabled = false; }
+          });
+        });
+      }
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 11: Suggested Audit Procedures
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiProceduresScreen(me) {
+    const host = document.getElementById("screen-aar-ai-procedures");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("Suggested Audit Procedures",
+      "AI-generated procedure suggestions from findings — review, modify and assign in the Procedures module.") +
+      `<div id="aiProcBody" class="card p-6">Loading...</div>`;
+    const eid = await aiMountEngagementBar(host, cid, () => renderAiProceduresScreen(me));
+    const body = document.getElementById("aiProcBody");
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading...";
+      try {
+        const json = await aiFetch(root.AI_ENDPOINTS.aiFindings(cid, { engagement_id: eid, limit: 300 }), { method: "GET" });
+        const rows = aiExtractRows(json);
+        const withProcs = rows.filter((f) => (f.procedure_ids || []).length);
+        const pending = rows.filter((f) => !(f.procedure_ids || []).length &&
+          ["accepted", "needs_evidence"].includes(String(f.review_status || "")));
+        body.innerHTML = `
+          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            ${aiKpi("Findings with procedures", withProcs.length)}
+            ${aiKpi("Ready to generate", pending.length, "accepted findings without procedures")}
+          </div>
+          <div class="panel-title mt-4">Generated procedures</div>
+          ${aiTable(["Finding", "Rating", "Procedure IDs", "Linked risk"],
+            withProcs.map((f) => [
+              aiEsc(f.title || ""), aiBadge(f.risk_rating),
+              `#${(f.procedure_ids || []).join(", #")}`,
+              f.audit_risk_id ? `#${aiEsc(f.audit_risk_id)}` : "--"
+            ]), { emptyMessage: "No procedures generated yet." })}
+          <div class="panel-title mt-6">Ready to generate</div>
+          ${aiTable(["Finding", "Rating", "Status", "Action"],
+            pending.map((f) => [
+              aiEsc(f.title || ""), aiBadge(f.risk_rating), aiStatusBadge(f.review_status),
+              `<button class="badge badge-brand" data-gen="${aiEsc(f.id)}">Generate procedures</button>`
+            ]), { emptyMessage: "No accepted findings awaiting procedure generation." })}
+        `;
+        body.querySelectorAll("[data-gen]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              await aiFetch(root.AI_ENDPOINTS.aiConvertProcedures(cid, btn.getAttribute("data-gen")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
+        });
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+    await load();
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 12: Data Snapshots + change monitoring
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiSnapshotsScreen(me) {
+    const host = document.getElementById("screen-aar-ai-snapshots");
+    if (!host) return;
+    const cid = aiCid(me);
+    const eng = aiActiveEngagement() || {};
+    host.innerHTML = aiHero("Audit Data Snapshots",
+      "Immutable versions of the analysed data population. Never overwritten — compare versions to detect accounting changes during the audit.",
+      `<input id="aiSnapPeriodEnd" type="date" value="${aiEsc(String(eng.fiscal_year_end || "").slice(0, 10))}"
+        class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+       <input id="aiSnapPriorEnds" placeholder="Prior period ends (dates, comma-separated)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-64">
+       <button id="aiSnapCreate" class="badge badge-brand">Create Snapshot</button>`) +
+      `<div id="aiSnapshotsBody" class="card p-6">Loading...</div>`;
+    const eid = await aiMountEngagementBar(host, cid, () => renderAiSnapshotsScreen(me));
+    const body = document.getElementById("aiSnapshotsBody");
+
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading...";
+      try {
+        const snapJson = await aiFetch(root.AI_ENDPOINTS.aiSnapshots(cid, { engagement_id: eid }), { method: "GET" });
+        const snaps = aiExtractRows(snapJson);
+        const evJson = await aiFetch(root.AI_ENDPOINTS.aiChangeEvents(cid, { engagement_id: eid }), { method: "GET" });
+        const events = aiExtractRows(evJson);
+        body.innerHTML = `
+          ${aiTable(["#", "Mode", "Period end", "Status", "Records", "Hash", "Created", "Actions"],
+            snaps.map((s) => [
+              aiEsc("#" + s.snapshot_no), aiEsc(s.mode || ""), aiEsc(String(s.period_end || "").slice(0, 10)),
+              aiEsc(s.status || ""), aiEsc(JSON.stringify(s.record_counts || {}).slice(0, 60)),
+              aiEsc(String(s.content_hash || "").slice(0, 12) + "…"), aiEsc(fmtTime(s.created_at)),
+              `<button class="badge badge-slate" data-compare="${aiEsc(s.id)}">Compare vs previous</button>`
+            ]), { emptyMessage: "No snapshots yet — create the first one above." })}
+          <div class="panel-title mt-6">Change events</div>
+          ${aiTable(["Type", "Summary", "Assessed", "Actions"],
+            events.map((ev) => [
+              aiEsc(String(ev.change_type || "").replace(/_/g, " ")),
+              aiEsc(ev.summary || ""),
+              ev.impact_assessed ? `<span class="badge badge-ok">Assessed</span>` : `<span class="badge badge-warn">Pending</span>`,
+              ev.impact_assessed ? "--" : `<button class="badge badge-brand" data-impact="${aiEsc(ev.id)}">Assess impact</button>`
+            ]), { emptyMessage: "No accounting changes detected between snapshots." })}
+        `;
+        body.querySelectorAll("[data-compare]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              const res = await aiFetch(root.AI_ENDPOINTS.aiSnapshotCompare(cid, btn.getAttribute("data-compare")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              aiOpenModal("Snapshot comparison",
+                `<div class="text-sm">${aiEsc(String(res.change_events_created || 0))} change event(s) recorded.</div>
+                 <pre class="mt-3 text-xs whitespace-pre-wrap">${aiEsc(JSON.stringify(res.events || [], null, 2).slice(0, 4000))}</pre>`);
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
+        });
+        body.querySelectorAll("[data-impact]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              const res = await aiFetch(root.AI_ENDPOINTS.aiChangeImpact(cid, btn.getAttribute("data-impact")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              const affected = (res.impact && res.impact.affected_findings) || [];
+              aiOpenModal("Change impact assessment",
+                `<div class="text-sm">${aiEsc(res.impact?.notes || "")}</div>
+                 ${affected.length ? aiTable(["Finding", "Rating", "Status"],
+                   affected.map((x) => [aiEsc(x.title || ""), aiBadge(x.risk_rating), aiStatusBadge(x.review_status)]))
+                   : `<div class="text-sm text-slate-500 mt-2">No existing findings cover the changed accounts.</div>`}`);
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
+        });
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+
+    document.getElementById("aiSnapCreate")?.addEventListener("click", async () => {
+      const period = document.getElementById("aiSnapPeriodEnd")?.value;
+      const priorRaw = (document.getElementById("aiSnapPriorEnds")?.value || "").trim();
+      const btn = document.getElementById("aiSnapCreate");
+      btn.disabled = true;
+      try {
+        await aiFetch(root.AI_ENDPOINTS.aiSnapshots(cid, { engagement_id: eid }), {
+          method: "POST",
+          body: JSON.stringify({
+            engagement_id: Number(eid),
+            period_end: period || null,
+            prior_period_ends: priorRaw ? priorRaw.split(",").map((s) => s.trim()).filter(Boolean) : []
+          })
+        });
+        await load();
+      } catch (err) { alert(err.message); }
+      finally { btn.disabled = false; }
+    });
+    await load();
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 13: Analysis History
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiHistoryScreen(me) {
+    const host = document.getElementById("screen-aar-ai-history");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("Analysis History",
+      "Complete traceability: each run's tests, engine version, AI provider and outcome.") +
+      `<div id="aiHistoryBody" class="card p-6">Loading...</div>`;
+    const eid = await aiMountEngagementBar(host, cid, () => renderAiHistoryScreen(me));
+    const body = document.getElementById("aiHistoryBody");
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading...";
+      try {
+        const json = await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), { method: "GET" });
+        const runs = aiExtractRows(json);
+        body.innerHTML = aiTable(
+          ["Run", "Status", "Mode", "Snapshot", "Tests", "Engine", "Provider", "Started", "Finished", "Actions"],
+          runs.map((r) => [
+            aiEsc("#" + r.id), aiStatusBadge(r.status), aiEsc(r.mode || ""),
+            r.snapshot_id ? aiEsc("#" + r.snapshot_id) : "--", aiEsc(r.test_count ?? 0),
+            aiEsc(r.engine_version || ""), aiEsc((r.summary || {}).provider || "rule_based_v1"),
+            aiEsc(fmtTime(r.started_at)), aiEsc(fmtTime(r.finished_at)),
+            `<button class="badge badge-slate" data-view="${aiEsc(r.id)}">View tests</button>`
+          ]), { emptyMessage: "No analysis runs yet." });
+        body.querySelectorAll("[data-view]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              const detail = await aiFetch(root.AI_ENDPOINTS.aiRun(cid, btn.getAttribute("data-view"), { engagement_id: eid }), { method: "GET" });
+              const results = detail.test_results || [];
+              aiOpenModal(`Run #${btn.getAttribute("data-view")} — test results`, `
+                <div class="text-sm">${aiEsc((detail.run?.summary || {}).narrative || "")}</div>
+                ${aiTable(["Test", "Name", "Module", "Status", "Severity", "Message"],
+                  results.map((t) => [
+                    aiEsc(t.test_id || ""), aiEsc(t.test_name || ""), aiEsc(t.module || ""),
+                    t.status === "flag" ? `<span class="badge badge-warn">flag</span>`
+                      : t.status === "error" ? `<span class="badge badge-danger">error</span>`
+                      : t.status === "pass" ? `<span class="badge badge-ok">pass</span>`
+                      : aiEsc(t.status || ""), aiBadge(t.severity), aiEsc(t.message || "")
+                  ]), { emptyMessage: "No test results recorded." })}`,
+                { size: "wide" });
+            } catch (err) { alert(err.message); }
+            finally { btn.disabled = false; }
+          });
+        });
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+    await load();
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 14: Audit Sampling (Phase 13 — MUS / random, ISA 530)
+   * ─────────────────────────────────────────────────────────────────────── */
+  async function renderAiSamplingScreen(me) {
+    const host = document.getElementById("screen-aar-ai-sampling");
+    if (!host) return;
+    const cid = aiCid(me);
+    host.innerHTML = aiHero("Audit Sampling",
+      "Deterministic, reproducible samples over audit populations (ISA 530). Selection works and seed are stored for re-performance.",
+      `<button id="aiSampleNew" class="badge badge-brand">New Sample</button>`) +
+      `<div id="aiSamplingBody" class="card p-6">Loading...</div>`;
+    const eid = await aiMountEngagementBar(host, cid, () => renderAiSamplingScreen(me));
+    const body = document.getElementById("aiSamplingBody");
+
+    async function load() {
+      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
+      body.innerHTML = "Loading samples...";
+      try {
+        const json = await aiFetch(root.AI_ENDPOINTS.aiSamples(cid, { engagement_id: eid }), { method: "GET" });
+        const rows = aiExtractRows(json);
+        body.innerHTML = `
+          <div class="panel-title">Create a sample</div>
+          <div class="mt-2 grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-3 items-end">
+            <div><label class="text-xs text-slate-500">Population</label>
+              <select id="aiPopType" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="journals">Journal entries</option>
+                <option value="invoices">Sales invoices</option>
+                <option value="vendor_payments">Supplier payments</option>
+                <option value="ledger">General ledger lines</option>
+                <option value="payroll_lines">Payroll run lines</option>
+              </select></div>
+            <div><label class="text-xs text-slate-500">Method</label>
+              <select id="aiSampleMethod" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+                <option value="mus">Monetary Unit Sampling</option>
+                <option value="random">Random (seeded)</option>
+              </select></div>
+            <div><label class="text-xs text-slate-500">Tolerable misstatement (MUS)</label>
+              <input id="aiSampleTM" type="number" placeholder="e.g. 250000" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><label class="text-xs text-slate-500">Expected misstatement</label>
+              <input id="aiSampleEM" type="number" placeholder="0" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><label class="text-xs text-slate-500">Confidence factor</label>
+              <input id="aiSampleCF" type="number" step="0.01" value="3.0" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><label class="text-xs text-slate-500">Sample size (random)</label>
+              <input id="aiSampleN" type="number" placeholder="25" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><label class="text-xs text-slate-500">Seed (audit trail)</label>
+              <input id="aiSampleSeed" type="number" value="1" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
+            <div><button id="aiSampleCreate" class="badge badge-brand w-full">Select Sample</button>
+              <div id="aiSampleMsg" class="text-xs mt-1"></div></div>
+          </div>
+          <div class="panel-title mt-6">Samples</div>
+          <div id="aiSamplesTable"></div>`;
+
+        document.getElementById("aiSamplesTable").innerHTML = aiTable(
+          ["#", "Population", "Method", "Pop. size", "Pop. value", "Sample", "Seed", "Interval", "Status", "Actions"],
+          rows.map((s) => [
+            aiEsc("#" + s.id),
+            aiEsc(String(s.population_type || "").replace(/_/g, " ")),
+            aiEsc(String(s.selection_method || "").toUpperCase()),
+            aiEsc(s.population_size ?? 0),
+            s.population_value != null ? aiMoney(s.population_value) : "--",
+            aiEsc(s.sample_size ?? 0),
+            aiEsc(s.seed ?? 1),
+            s.sampling_interval != null ? aiMoney(s.sampling_interval) : "--",
+            aiStatusBadge(s.status),
+            `<button class="badge badge-brand" data-open-sample="${aiEsc(s.id)}">Open</button>`
+          ]), { emptyMessage: "No samples yet — select a population above." });
+
+        body.querySelectorAll("[data-open-sample]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const s = rows.find((x) => String(x.id) === String(btn.getAttribute("data-open-sample")));
+            if (s) openSampleModal(cid, eid, s, load);
+          });
+        });
+
+        document.getElementById("aiSampleCreate")?.addEventListener("click", async () => {
+          const msg = document.getElementById("aiSampleMsg");
+          const method = document.getElementById("aiSampleMethod").value;
+          const payload = {
+            engagement_id: Number(eid),
+            population_type: document.getElementById("aiPopType").value,
+            selection_method: method,
+            seed: Number(document.getElementById("aiSampleSeed").value || 1)
+          };
+          if (method === "mus") {
+            payload.tolerable_misstatement = Number(document.getElementById("aiSampleTM").value || 0) || null;
+            payload.expected_misstatement = Number(document.getElementById("aiSampleEM").value || 0) || null;
+            payload.confidence_factor = Number(document.getElementById("aiSampleCF").value || 3.0);
+          } else {
+            payload.sample_size = Number(document.getElementById("aiSampleN").value || 0) || null;
+          }
+          const btn = document.getElementById("aiSampleCreate");
+          btn.disabled = true;
+          try {
+            const res = await aiFetch(root.AI_ENDPOINTS.aiSamples(cid, { engagement_id: eid }), {
+              method: "POST", body: JSON.stringify(payload)
+            });
+            aiActionMsg(msg, "Sample selected — seed and working stored for re-performance.", true);
+            await load();
+          } catch (err) { aiActionMsg(msg, err.message, false); }
+          finally { btn.disabled = false; }
+        });
+      } catch (err) {
+        body.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+
+    document.getElementById("aiSampleNew")?.addEventListener("click", () => {
+      const el = document.getElementById("aiPopType");
+      if (el) el.focus();
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    });
+
+    await load();
+  }
+
+  function openSampleModal(cid, eid, s, onChanged) {
+    const items = Array.isArray(s.items) ? s.items : [];
+    const isMus = String(s.selection_method) === "mus";
+    const evalJson = s.evaluation || null;
+    const bodyHtml = `
+      <div class="space-y-3 text-sm">
+        <div class="flex items-center gap-2 flex-wrap">
+          ${aiStatusBadge(s.status)}
+          <span class="badge badge-slate">${aiEsc(String(s.population_type || "").replace(/_/g, " "))}</span>
+          <span class="text-xs text-slate-500">population ${aiEsc(s.population_size ?? 0)} records ·
+            value ${aiMoney(s.population_value)} · seed ${aiEsc(s.seed ?? 1)}</span>
+        </div>
+        ${isMus && s.sampling_interval != null ? `<div class="text-xs text-slate-500">Sampling interval ${aiMoney(s.sampling_interval)} ·
+          tolerable misstatement ${aiMoney(s.tolerable_misstatement)} · confidence factor ${aiEsc(s.confidence_factor ?? 3.0)}</div>` : ""}
+        ${evalJson ? `
+          <div class="rounded-xl bg-slate-50 border border-slate-200 p-3">
+            <div class="text-xs font-semibold uppercase text-slate-500 mb-1">MUS evaluation</div>
+            <div class="text-sm">Errors: <b>${aiEsc(evalJson.errors_found ?? 0)}</b> ·
+              projected misstatement: <b>${aiMoney(evalJson.projected_misstatement)}</b> ·
+              upper bound: <b>${aiMoney(evalJson.upper_misstatement_bound)}</b></div>
+            <div class="mt-1 text-sm ${String(evalJson.conclusion || "").startsWith("projected") ? "text-emerald-700" : "text-rose-700"}">${aiEsc(evalJson.conclusion || "")}</div>
+          </div>` : ""}
+        ${aiTable(["Ref", "Date", "Amount", isMus ? "Coverage" : "-", "Source", "Audited amount (input)", ""],
+          items.map((it, idx) => [
+            aiEsc(it.ref || ""), aiEsc(String(it.date || "").slice(0, 10)),
+            aiMoney(it.amount), it.coverage != null ? aiMoney(it.coverage) : "--",
+            aiEsc(`${it.source_table || ""} #${it.source_id ?? ""}`),
+            `<input data-audit-ref="${aiEsc(it.ref || idx)}" type="number" step="0.01"
+              placeholder="${aiEsc(it.amount)}" class="rounded-lg border border-slate-300 px-2 py-1 text-sm w-32">`,
+            ""
+          ]), { emptyMessage: "No items in this sample.", colSpan: 7 })}
+        <div id="aiSampleModalMsg" class="text-xs"></div>
+      </div>`;
+    const footHtml = `
+      <div class="flex gap-2 flex-wrap">
+        ${isMus ? `<button class="badge badge-brand" data-sample-act="evaluate">Evaluate results</button>` : ""}
+        <button class="badge badge-slate" data-sample-act="accept">Accept population</button>
+        <button class="badge badge-warn" data-sample-act="extended">Extend testing</button>
+      </div>`;
+    aiOpenModal(`Sample #${s.id} — ${s.population_type}`, bodyHtml, {
+      footHtml, size: "wide",
+      onMount(bodyEl) {
+        bodyEl.querySelectorAll("[data-sample-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const act = btn.getAttribute("data-sample-act");
+            btn.disabled = true;
+            const msg = bodyEl.querySelector("#aiSampleModalMsg");
+            try {
+              if (act === "evaluate") {
+                const audited = [];
+                bodyEl.querySelectorAll("[data-audit-ref]").forEach((inp) => {
+                  if (inp.value !== "" && inp.value != null) {
+                    audited.push({ ref: inp.getAttribute("data-audit-ref"),
+                                   audited_amount: Number(inp.value) });
+                  }
+                });
+                if (!audited.length) { aiActionMsg(msg, "Enter audited amounts for the tested items first.", false); btn.disabled = false; return; }
+                const res = await aiFetch(root.AI_ENDPOINTS.aiSampleEvaluate(cid, s.id), {
+                  method: "POST",
+                  body: JSON.stringify({ engagement_id: Number(eid), audited })
+                });
+                aiActionMsg(msg, res.evaluation?.conclusion || "Evaluation complete.", true);
+              } else {
+                await aiFetch(root.AI_ENDPOINTS.aiSampleStatus(cid, s.id), {
+                  method: "POST",
+                  body: JSON.stringify({ engagement_id: Number(eid), status: act })
+                });
+                aiActionMsg(msg, "Status recorded.", true);
+              }
+              if (typeof onChanged === "function") setTimeout(onChanged, 400);
+            } catch (err) {
+              aiActionMsg(msg, err.message, false);
+            } finally { btn.disabled = false; }
+          });
+        });
+      }
+    });
+  }
+
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Register into window.AAR_BINDER (additive — dashboard picks these up)
+   * ─────────────────────────────────────────────────────────────────────── */
+  const AI_BINDER = {
+    "aar-ai-overview": renderAiOverviewScreen,
+    "aar-ai-data-sources": renderAiDataSourcesScreen,
+    "aar-ai-document-centre": renderAiDocumentsScreen,
+    "aar-ai-financial-analysis": renderAiFinancialAnalysisScreen,
+    "aar-ai-revenue-risk": renderAiCategoryScreen("aar-ai-revenue-risk"),
+    "aar-ai-expense-risk": renderAiCategoryScreen("aar-ai-expense-risk"),
+    "aar-ai-journal-testing": renderAiCategoryScreen("aar-ai-journal-testing"),
+    "aar-ai-earnings-quality": renderAiCategoryScreen("aar-ai-earnings-quality"),
+    "aar-ai-advanced-risk": renderAiCategoryScreen("aar-ai-advanced-risk"),
+    "aar-ai-findings": renderAiFindingsScreen,
+    "aar-ai-procedures": renderAiProceduresScreen,
+    "aar-ai-sampling": renderAiSamplingScreen,
+    "aar-ai-snapshots": renderAiSnapshotsScreen,
+    "aar-ai-history": renderAiHistoryScreen
+  };
+  root.AI_BINDER = AI_BINDER;
+  if (root.AAR_BINDER) Object.assign(root.AAR_BINDER, AI_BINDER);
+  else root.AAR_BINDER = AI_BINDER;
+
+  console.info("[AI Audit Intelligence]", Object.keys(AI_BINDER).length, "screens registered");
+})(typeof window !== "undefined" ? window : this);
