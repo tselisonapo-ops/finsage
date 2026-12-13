@@ -37222,6 +37222,180 @@ class DatabaseService:
             UNIQUE(warehouse_id, code) 
         ); 
 
+        CREATE TABLE IF NOT EXISTS {schema}.ops_warehouse_locations (
+            id                  SERIAL PRIMARY KEY,
+            company_id           INTEGER NOT NULL DEFAULT {company_id},
+            warehouse_id         INTEGER NOT NULL REFERENCES {schema}.ops_warehouses(id) ON DELETE CASCADE,
+
+            location_code        VARCHAR(100),
+            name                 VARCHAR(200),
+
+            location_type        VARCHAR(30) NOT NULL DEFAULT 'bin'
+                                CHECK (location_type IN (
+                                    'bin', 'aisle', 'rack', 'floor',
+                                    'dock', 'receiving', 'shipping'
+                                )),
+
+            zone                 VARCHAR(100),
+            aisle                VARCHAR(100),
+            rack                 VARCHAR(100),
+            shelf                VARCHAR(100),
+            bin_level            VARCHAR(100),
+
+            capacity_qty         NUMERIC(18,4),
+            capacity_volume      NUMERIC(18,4),
+            capacity_weight      NUMERIC(18,4),
+
+            is_receiving_dock    BOOLEAN NOT NULL DEFAULT FALSE,
+            is_shipping_dock     BOOLEAN NOT NULL DEFAULT FALSE,
+            requires_ppe         BOOLEAN NOT NULL DEFAULT FALSE,
+
+            temperature_min      NUMERIC(10,2),
+            temperature_max      NUMERIC(10,2),
+
+            is_active            BOOLEAN NOT NULL DEFAULT TRUE,
+            notes                TEXT,
+
+            created_by_user_id   INTEGER,
+            updated_by_user_id   INTEGER,
+
+            created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at           TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_ops_wh_locations_company
+        ON {schema}.ops_warehouse_locations(company_id);
+
+        CREATE INDEX IF NOT EXISTS idx_ops_wh_locations_warehouse
+        ON {schema}.ops_warehouse_locations(warehouse_id);
+
+        CREATE INDEX IF NOT EXISTS idx_ops_wh_locations_active
+        ON {schema}.ops_warehouse_locations(company_id, is_active);
+
+        CREATE INDEX IF NOT EXISTS idx_ops_wh_locations_code
+        ON {schema}.ops_warehouse_locations(location_code);
+
+        # ============================================================
+        # PHASE 6.1-D: INVENTORY STOCKTAKE / CYCLE COUNT
+        # ============================================================
+        CREATE TABLE IF NOT EXISTS {schema}.inventory_stocktake_sessions (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL DEFAULT {company_id},
+
+            session_name VARCHAR(200) NOT NULL,
+
+            stocktake_type VARCHAR(30) NOT NULL DEFAULT 'full'
+                CHECK (stocktake_type IN (
+                    'full', 'cycle_count', 'spot_check', 'blind'
+                )),
+
+            count_method VARCHAR(30) NOT NULL DEFAULT 'system-directed'
+                CHECK (count_method IN (
+                    'system-directed', 'user-selected', 'blank_sheet'
+                )),
+
+            status VARCHAR(30) NOT NULL DEFAULT 'draft'
+                CHECK (status IN (
+                    'draft', 'in_progress', 'completed', 'cancelled'
+                )),
+
+            warehouse_id BIGINT NULL
+                REFERENCES {schema}.ops_warehouses(id) ON DELETE SET NULL,
+
+            scheduled_date DATE NULL,
+            started_at TIMESTAMPTZ NULL,
+            completed_at TIMESTAMPTZ NULL,
+
+            variance_threshold_pct NUMERIC(8,3) NOT NULL DEFAULT 5.0,
+            allow_negative_adjustments BOOLEAN NOT NULL DEFAULT TRUE,
+            auto_post_variances BOOLEAN NOT NULL DEFAULT FALSE,
+
+            total_items INTEGER NOT NULL DEFAULT 0,
+            items_counted INTEGER NOT NULL DEFAULT 0,
+            items_with_variance INTEGER NOT NULL DEFAULT 0,
+
+            total_system_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+            total_counted_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+            total_variance_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+            total_adjustment_value NUMERIC(18,2) NOT NULL DEFAULT 0,
+
+            notes TEXT NULL,
+
+            created_by_user_id INTEGER NULL,
+            completed_by_user_id INTEGER NULL,
+            updated_by_user_id INTEGER NULL,
+
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.inventory_stocktake_lines (
+            id BIGSERIAL PRIMARY KEY,
+
+            company_id INT NOT NULL DEFAULT {company_id},
+
+            session_id BIGINT NOT NULL
+                REFERENCES {schema}.inventory_stocktake_sessions(id)
+                ON DELETE CASCADE,
+
+            item_id BIGINT NOT NULL
+                REFERENCES {schema}.inventory_items(id)
+                ON DELETE RESTRICT,
+
+            location_id BIGINT NULL
+                REFERENCES {schema}.ops_warehouse_locations(id)
+                ON DELETE SET NULL,
+
+            system_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+            counted_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+            variance_qty NUMERIC(18,4) NOT NULL DEFAULT 0,
+            variance_value NUMERIC(18,2) NOT NULL DEFAULT 0,
+
+            status VARCHAR(30) NOT NULL DEFAULT 'pending'
+                CHECK (status IN (
+                    'pending', 'counted', 'matched',
+                    'variance', 'verified', 'adjusted'
+                )),
+
+            count_sequence INTEGER NOT NULL DEFAULT 0,
+
+            batch_no TEXT NULL,
+            expiry_date DATE NULL,
+            notes TEXT NULL,
+
+            counted_at TIMESTAMPTZ NULL,
+            counted_by_user_id INTEGER NULL,
+
+            adjustment_tx_id BIGINT NULL,
+
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+            UNIQUE(session_id, item_id, location_id)
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_sessions_company
+        ON {schema}.inventory_stocktake_sessions(company_id);
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_sessions_status
+        ON {schema}.inventory_stocktake_sessions(company_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_sessions_created
+        ON {schema}.inventory_stocktake_sessions(company_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_lines_session
+        ON {schema}.inventory_stocktake_lines(company_id, session_id);
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_lines_item
+        ON {schema}.inventory_stocktake_lines(company_id, item_id);
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_lines_status
+        ON {schema}.inventory_stocktake_lines(company_id, session_id, status);
+
+        CREATE INDEX IF NOT EXISTS idx_stocktake_lines_adjustment
+        ON {schema}.inventory_stocktake_lines(adjustment_tx_id)
+        WHERE adjustment_tx_id IS NOT NULL;
+
         CREATE INDEX idx_ops_zones_warehouse ON {schema}.ops_warehouse_zones(warehouse_id); 
         CREATE INDEX idx_ops_zones_type ON {schema}.ops_warehouse_zones(type); 
 
@@ -259856,7 +260030,6 @@ Intangible assets are derecognised on disposal or when no future economic benefi
     # ═══════════════════════════════════════════════════════════
     # PHASE 6.1-B: INVENTORY CORE METHODS (ON-HAND, VALUATION, REORDER)
     # ═══════════════════════════════════════════════════════════
-
     def get_inventory_on_hand(
         self,
         company_id: int,
@@ -259868,59 +260041,62 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         include_zero_qty: bool = False,
     ) -> list[dict]:
         """
-        Get current on-hand quantities for inventory items.
-        
-        Computes on-hand from inventory_layers:
-          SUM(qty_in) - SUM(qty_out) = quantity_on_hand
-        
-        Supports filtering by:
-            - item_id: Single item
-            - location_id: Items at specific location
-            - warehouse_id: Items in specific warehouse
-            - as_of_date: Point-in-time balance
-            - include_zero_qty: Include items with zero balance
+        Get inventory on-hand quantities from inventory_layers.
+
+        Location and warehouse are obtained through:
+            inventory_items.default_location_id
+            -> ops_warehouse_locations.warehouse_id
         """
         company_id = int(company_id)
         schema = self.company_schema(company_id)
 
         where = ["ii.company_id = %s"]
-        params = [company_id]
+        where_params = [company_id]
 
-        if item_id:
+        if item_id is not None:
             where.append("ii.id = %s")
-            params.append(int(item_id))
+            where_params.append(int(item_id))
 
-        if location_id:
+        if location_id is not None:
             where.append("ii.default_location_id = %s")
-            params.append(int(location_id))
+            where_params.append(int(location_id))
 
-        if warehouse_id:
+        if warehouse_id is not None:
             where.append("""
                 ii.default_location_id IN (
-                    SELECT loc.id FROM {schema}.ops_warehouse_locations loc
-                    WHERE loc.company_id = %s
-                    AND loc.warehouse_id = %s
-                    AND loc.is_active = TRUE
+                    SELECT loc_filter.id
+                    FROM {schema}.ops_warehouse_locations loc_filter
+                    WHERE loc_filter.company_id = %s
+                    AND loc_filter.warehouse_id = %s
+                    AND loc_filter.is_active = TRUE
                 )
             """.replace("{schema}", schema))
-            params.append(company_id)
-            params.append(int(warehouse_id))
+            where_params.extend([company_id, int(warehouse_id)])
 
-        date_filter = ""
-        if as_of_date:
-            if hasattr(as_of_date, "isoformat"):
-                as_of_date = as_of_date.isoformat()[:10]
-            else:
-                as_of_date = str(as_of_date)[:10]
-            date_filter = f"AND il.tx_date <= %s"
-            params.append(as_of_date)
+        date_value = None
+        if as_of_date is not None:
+            date_value = (
+                as_of_date.isoformat()[:10]
+                if hasattr(as_of_date, "isoformat")
+                else str(as_of_date)[:10]
+            )
+
+        join_date_filter = ""
+        fifo_date_filter = ""
+        join_date_params = []
+        fifo_date_params = []
+
+        if date_value:
+            join_date_filter = "AND il.tx_date <= %s"
+            fifo_date_filter = "AND il2.tx_date <= %s"
+            join_date_params.append(date_value)
+            fifo_date_params.append(date_value)
 
         zero_filter = ""
         if not include_zero_qty:
-            zero_filter = "HAVING on_hand_qty > 0"
+            zero_filter = "HAVING COALESCE(SUM(il.qty_in), 0) - COALESCE(SUM(il.qty_out), 0) > 0"
 
-        rows = self.fetch_all(
-            f"""
+        sql = f"""
             SELECT
                 ii.id AS item_id,
                 ii.sku,
@@ -259933,60 +260109,102 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 ii.reorder_level,
                 ii.sales_price,
                 ii.purchase_cost,
-                il.location_id,
-                il.warehouse_id,
+
+                loc.id AS location_id,
+                loc.warehouse_id,
+
                 COALESCE(SUM(il.qty_in), 0) AS total_qty_in,
                 COALESCE(SUM(il.qty_out), 0) AS total_qty_out,
-                COALESCE(SUM(il.qty_in), 0) - COALESCE(SUM(il.qty_out), 0) AS on_hand_qty,
-                -- AVG valuation
-                CASE 
+
+                COALESCE(SUM(il.qty_in), 0)
+                    - COALESCE(SUM(il.qty_out), 0) AS on_hand_qty,
+
+                CASE
                     WHEN COALESCE(SUM(il.qty_in), 0) > 0 THEN
-                        COALESCE(SUM(il.qty_in * il.unit_cost), 0) / SUM(il.qty_in)
-                    ELSE 
-                        COALESCE(ii.purchase_cost, 0)
+                        COALESCE(SUM(il.qty_in * il.unit_cost), 0)
+                        / NULLIF(SUM(il.qty_in), 0)
+                    ELSE COALESCE(ii.purchase_cost, 0)
                 END AS avg_unit_cost,
-                -- Total value
-                CASE 
+
+                CASE
                     WHEN ii.valuation_method = 'fifo' THEN
-                        (SELECT COALESCE(SUM((il2.qty_in - il2.qty_out) * il2.unit_cost), 0)
-                         FROM {schema}.inventory_layers il2
-                         WHERE il2.company_id = ii.company_id
-                         AND il2.item_id = ii.id
-                         {date_filter}
-                         AND (il2.qty_in - il2.qty_out) > 0)
+                        (
+                            SELECT COALESCE(
+                                SUM((il2.qty_in - il2.qty_out) * il2.unit_cost),
+                                0
+                            )
+                            FROM {schema}.inventory_layers il2
+                            WHERE il2.company_id = ii.company_id
+                            AND il2.item_id = ii.id
+                            {fifo_date_filter}
+                            AND (il2.qty_in - il2.qty_out) > 0
+                        )
                     ELSE
-                        COALESCE(SUM(il.qty_in - il.qty_out) * 
-                            CASE WHEN COALESCE(SUM(il.qty_in), 0) > 0 THEN 
-                                COALESCE(SUM(il.qty_in * il.unit_cost), 0) / NULLIF(SUM(il.qty_in), 0)
-                            ELSE COALESCE(ii.purchase_cost, 0) END, 0)
+                        COALESCE(
+                            SUM(il.qty_in - il.qty_out) *
+                            CASE
+                                WHEN COALESCE(SUM(il.qty_in), 0) > 0 THEN
+                                    COALESCE(SUM(il.qty_in * il.unit_cost), 0)
+                                    / NULLIF(SUM(il.qty_in), 0)
+                                ELSE COALESCE(ii.purchase_cost, 0)
+                            END,
+                            0
+                        )
                 END AS total_value,
+
                 loc.location_code,
                 loc.name AS location_name,
                 w.name AS warehouse_name,
-                w.warehouse_code
+                w.code AS warehouse_code
+
             FROM {schema}.inventory_items ii
+
             LEFT JOIN {schema}.inventory_layers il
                 ON il.company_id = ii.company_id
-                AND il.item_id = ii.id
-                {date_filter}
+            AND il.item_id = ii.id
+            {join_date_filter}
+
             LEFT JOIN {schema}.ops_warehouse_locations loc
                 ON loc.id = ii.default_location_id
-                AND loc.company_id = ii.company_id
+            AND loc.company_id = ii.company_id
+
             LEFT JOIN {schema}.ops_warehouses w
                 ON w.id = loc.warehouse_id
-                AND w.company_id = ii.company_id
+            AND w.company_id = ii.company_id
+
             WHERE {" AND ".join(where)}
-            GROUP BY 
-                ii.id, ii.sku, ii.name, ii.unit, ii.category, ii.barcode,
-                ii.track_stock, ii.valuation_method, ii.reorder_level,
-                ii.sales_price, ii.purchase_cost,
-                il.location_id, il.warehouse_id,
-                loc.location_code, loc.name, w.name, w.warehouse_code
+
+            GROUP BY
+                ii.id,
+                ii.sku,
+                ii.name,
+                ii.unit,
+                ii.category,
+                ii.barcode,
+                ii.track_stock,
+                ii.valuation_method,
+                ii.reorder_level,
+                ii.sales_price,
+                ii.purchase_cost,
+                loc.id,
+                loc.warehouse_id,
+                loc.location_code,
+                loc.name,
+                w.name,
+                w.code
+
             {zero_filter}
+
             ORDER BY ii.sku ASC, ii.name ASC;
-            """,
-            tuple(params),
-        ) or []
+        """
+
+        params = tuple(
+            fifo_date_params
+            + join_date_params
+            + where_params
+        )
+
+        rows = self.fetch_all(sql, params) or []
 
         return rows
 
@@ -261062,7 +261280,9 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             SELECT
                 COUNT(*) AS total_lines,
                 COUNT(*) FILTER (WHERE status = 'pending') AS pending_count,
-                COUNT(*) FILTER (WHERE status = 'counted') AS counted_count,
+                COUNT(*) FILTER (
+                    WHERE status IN ('counted', 'matched', 'variance', 'verified', 'adjusted')
+                ) AS counted_count,
                 COUNT(*) FILTER (WHERE status = 'verified') AS verified_count,
                 COUNT(*) FILTER (WHERE status = 'variance') AS variance_count,
                 COUNT(*) FILTER (WHERE ABS(variance_qty) > 0.001) AS actual_variance_count,
