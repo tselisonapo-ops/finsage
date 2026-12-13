@@ -1,0 +1,218 @@
+"""FinSage AI Audit Intelligence — analysis run orchestration.
+
+Connects the pure analytics engine to persistence + the AI layer:
+    1. resolve the engagement target / external documents (mode)
+    2. load (or reuse) a data snapshot — bounds for Mode A, parsed data for B
+    3. fetch approved materiality from the EXISTING AAR audit_materiality table
+    4. execute the deterministic engine
+    5. apply transparent risk scoring + AI explanations (rule-based default)
+    6. persist run, test results and findings with full traceability
+
+Runs are synchronous by default; `async=True` executes in a background thread
+and the status can be polled via GET /runs/<id> (plan §3.5 — background jobs
+for large analyses).
+"""
+from __future__ import annotations
+
+import threading
+import traceback
+from typing import Optional
+
+from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
+    AccountingDataAccess, dataset_fingerprint,
+)
+from BackEnd.Services.practitioner.audit_intelligence.ai_explanations import get_provider
+from BackEnd.Services.practitioner.audit_intelligence.analytics.engine import (
+    run_analysis, build_materiality_context, ENGINE_VERSION,
+)
+from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_data
+from BackEnd.Services.practitioner.audit_intelligence.permissions import (
+    engagement_mode, _resolve_audit_target,
+)
+from BackEnd.Services.practitioner.audit_intelligence.risk_engine import apply_risk_scoring
+from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import create_snapshot
+
+try:
+    from BackEnd.Services.db_service import db_service
+except Exception:  # pragma: no cover
+    db_service = None  # type: ignore
+
+
+def _load_materiality(firm_cid: int, engagement_id: int) -> dict:
+    """Approved materiality from the existing AAR table (audit_materiality)."""
+    try:
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        rows = aar_data.list_audit_materiality(firm_cid, engagement_id) or []
+        approved = [r for r in rows if (r.get("status") or "").lower() == "approved"]
+        latest = (approved or rows)[0] if (approved or rows) else None
+        return build_materiality_context(latest)
+    except Exception:
+        return {}
+
+
+def _load_dataset_for_snapshot(firm_cid: int, engagement: dict, snapshot: dict,
+                               comparative_granularity: Optional[str] = None) -> tuple:
+    """Returns (dataset, extras). Integrated mode reads the client records bounded
+    by the snapshot ids; external mode reads the snapshot's stored parsed data."""
+    mode = snapshot.get("mode") or engagement_mode(engagement)
+    if mode == "external":
+        data = snapshot.get("data_json") or {}
+        dataset = {
+            "mode": "external",
+            "target_company_id": None,
+            "period_end": str(snapshot.get("period_end") or ""),
+            "prior_period_ends": snapshot.get("prior_period_ends") or [],
+            "coa_map": {},
+            "manual_mappings": {},
+            "trial_balance": data.get("trial_balance") or [],
+            "prior_trial_balances": {},
+            "journals": data.get("journals") or [],
+            "validation": (data.get("reconciliation") or {}),
+            "non_financial_indicators": data.get("non_financial_indicators") or [],
+            "materiality": {},
+        }
+        return dataset, {}
+    access = AccountingDataAccess(firm_cid, engagement)
+    meta = snapshot.get("source_meta") or {}
+    dataset = access.load_dataset(
+        _fy_start(snapshot.get("period_end")), snapshot.get("period_end"),
+        prior_period_ends=snapshot.get("prior_period_ends") or [],
+        max_journal_id=meta.get("max_journal_id"),
+        max_ledger_id=meta.get("max_ledger_id"),
+        comparative_granularity=comparative_granularity,
+    )
+    dataset["materiality"] = {}
+    extras = access.load_module_extras()
+    return dataset, extras
+
+
+def _fy_start(period_end):
+    try:
+        return f"{int(str(period_end)[:4])}-01-01"
+    except (TypeError, ValueError):
+        return str(period_end)
+
+
+def execute_run(firm_cid: int, engagement: dict, actor: int, *,
+                snapshot_id: Optional[int] = None, module_set=None,
+                create_snapshot_if_missing: bool = True,
+                async_mode: bool = False,
+                comparative_granularity: Optional[str] = None,
+                non_financial_indicators: Optional[list] = None) -> dict:
+    """Create + execute an analysis run. Returns the run row (summary attached)."""
+    engagement_id = engagement["id"]
+    mode = engagement_mode(engagement)
+
+    snapshot = ai_data.get_snapshot(firm_cid, snapshot_id, cur=None) if snapshot_id else None
+    if not snapshot:
+        snapshot = ai_data.get_latest_snapshot(firm_cid, engagement_id)
+    if not snapshot and create_snapshot_if_missing:
+        period_end = engagement.get("fiscal_year_end")
+        snapshot = create_snapshot(firm_cid, engagement, actor,
+                                   period_end=period_end,
+                                   prior_period_ends=[])
+    if not snapshot:
+        raise ValueError("No data snapshot available for this engagement — create one first.")
+
+    run_id = ai_data.create_run(firm_cid, engagement_id, {
+        "snapshot_id": snapshot.get("id"),
+        "mode": snapshot.get("mode") or mode,
+        "status": "queued",
+        "engine_version": ENGINE_VERSION,
+        "module_set": module_set or [],
+        "params": {
+            "comparative_granularity": comparative_granularity or None,
+            "non_financial_indicators": int(len(non_financial_indicators or [])),
+        },
+    }, actor)
+
+    if async_mode:
+        thread = threading.Thread(
+            target=_execute_run_worker,
+            args=(firm_cid, engagement, actor, run_id, snapshot, module_set,
+                  comparative_granularity, non_financial_indicators),
+            daemon=True,
+            name=f"ai-audit-run-{run_id}",
+        )
+        thread.start()
+        return ai_data.get_run(firm_cid, run_id) or {"id": run_id, "status": "queued"}
+    return _execute_run_worker(firm_cid, engagement, actor, run_id, snapshot, module_set,
+                               comparative_granularity, non_financial_indicators)
+
+
+def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
+                        run_id: int, snapshot: dict, module_set,
+                        comparative_granularity: Optional[str] = None,
+                        non_financial_indicators: Optional[list] = None) -> dict:
+    engagement_id = engagement["id"]
+    try:
+        ai_data.mark_run_started(firm_cid, run_id, actor)
+        dataset, extras = _load_dataset_for_snapshot(firm_cid, engagement, snapshot,
+                                                     comparative_granularity)
+        # auditor-supplied non-financial indicators (plan §9.8) merge with any
+        # document-derived signals already present in the dataset
+        supplied = list(non_financial_indicators or [])
+        if supplied:
+            existing = dataset.get("non_financial_indicators") or []
+            dataset["non_financial_indicators"] = existing + supplied
+        dataset["fingerprint"] = dataset_fingerprint(dataset)
+        materiality = _load_materiality(firm_cid, engagement_id)
+        dataset["materiality"] = materiality
+
+        outcome = run_analysis(dataset, extras=extras, module_set=module_set)
+
+        provider = get_provider()
+        results = outcome["results"]
+        findings = []
+        for f in outcome["findings"]:
+            f = apply_risk_scoring(f, materiality)
+            explanation = provider.explain_finding(f, {"summary": outcome["summary"]})
+            f["explanation"] = explanation.get("explanation")
+            if explanation.get("alternative_explanations") and not f.get("alternative_explanations"):
+                f["alternative_explanations"] = explanation["alternative_explanations"]
+            if not f.get("ai_confidence"):
+                f["ai_confidence"] = _confidence_for(f)
+            findings.append(f)
+
+        run_summary = dict(outcome["summary"])
+        run_summary["narrative"] = provider.summarise_run(outcome["summary"])
+        run_summary["engine_version"] = outcome["engine_version"]
+        run_summary["provider"] = provider.name
+        run_summary["ratios"] = outcome.get("ratios")
+        run_summary["horizontal_analysis"] = outcome.get("horizontal_analysis")
+        run_summary["vertical_analysis"] = outcome.get("vertical_analysis")
+        run_summary["dataset_fingerprint"] = dataset.get("fingerprint")
+
+        # persist: results + findings joined to the run (transactional)
+        if db_service is not None:
+            with db_service.transaction() as (conn, cur):
+                ai_data.create_test_results(firm_cid, engagement_id, run_id, results, cur=cur)
+                for f in findings:
+                    f.pop("finding", None)
+                    f["run_id"] = run_id  # findings are queried per-run (list_findings)
+                    ai_data.create_finding(firm_cid, engagement_id, f, actor, cur=cur)
+                ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary,
+                                          len(results), cur=cur)
+        else:  # pragma: no cover — test harness without db_service
+            ai_data.create_test_results(firm_cid, engagement_id, run_id, results)
+            for f in findings:
+                f.pop("finding", None)
+                f["run_id"] = run_id
+                ai_data.create_finding(firm_cid, engagement_id, f, actor)
+            ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary, len(results))
+        return ai_data.get_run(firm_cid, run_id) or {"id": run_id, "status": "completed"}
+    except Exception as exc:
+        try:
+            ai_data.mark_run_finished(firm_cid, run_id, actor, {}, 0, error=f"{exc}")
+        except Exception:
+            pass
+        raise
+
+
+def _confidence_for(finding: dict) -> float:
+    """Deterministic AI confidence proxy — NOT audit risk (kept separate)."""
+    base = {"critical": 80.0, "high": 72.0, "medium": 62.0,
+            "low": 50.0, "informational": 40.0}.get(finding.get("risk_rating") or "medium", 55.0)
+    if finding.get("source_refs"):
+        base += 5.0
+    return min(base, 95.0)
