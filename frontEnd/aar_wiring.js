@@ -322,27 +322,16 @@
   root.AI_TITLES = AI_TITLES;
   root.AI_SUBTITLES = AI_SUBTITLES;
 
-  /* -------------------------------------------------------------------------
-   * 7. Extend runPractitionerScreenTitle wrapper to include AI titles.
-   * ----------------------------------------------------------------------- */
+  // Also merge AI titles/subtitles into AAR_TITLES/AAR_SUBTITLES so the existing
+  // renderPractitionerScreenTitle check picks them up (it checks window.AAR_TITLES)
   try {
-    if (typeof renderPractitionerScreenTitle === "function") {
-      const origTitle = renderPractitionerScreenTitle;
-      window.renderPractitionerScreenTitle = function (screen, me) {
-        const out = origTitle(screen, me);
-        if (AI_TITLES[screen] || AI_SUBTITLES[screen]) {
-          try {
-            if (typeof bindText === "function") {
-              if (AI_TITLES[screen]) bindText("header.dashboard_title", AI_TITLES[screen]);
-              if (AI_SUBTITLES[screen]) bindText("header.dashboard_subtitle", AI_SUBTITLES[screen]);
-            }
-          } catch (_) {}
-        }
-        return out;
-      };
-      log("wrapped renderPractitionerScreenTitle (AI titles added)");
+    if (typeof root.AAR_TITLES !== "undefined" && root.AAR_TITLES) {
+      Object.assign(root.AAR_TITLES, AI_TITLES);
     }
-  } catch (e) { warn("AI title wrap failed:", e && e.message); }
+    if (typeof root.AAR_SUBTITLES !== "undefined" && root.AAR_SUBTITLES) {
+      Object.assign(root.AAR_SUBTITLES, AI_SUBTITLES);
+    }
+  } catch (_) {}
 
-  log("AAR frontend wired into practitionerdashboard");
+  log("AAR frontend wired; AI screens & endpoints ready, titles merged into AAR_TITLES");
 })(typeof window !== "undefined" ? window : this);
