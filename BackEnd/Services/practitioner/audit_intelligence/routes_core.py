@@ -306,10 +306,18 @@ def ai_financial_analysis(cid: int):
             prior_classified = classify_tb(dataset["prior_trial_balances"].get(str(prior_ends[0])) or [],
                                            dataset["coa_map"], dataset["manual_mappings"])
         ratios = compute_ratio_set(classified, prior_classified)
-        horiz = horizontal_analysis(dataset["trial_balance"],
-                                    dataset["prior_trial_balances"].get(str(prior_ends[0])) or [],
-                                    dataset["coa_map"], dataset["manual_mappings"],
-                                    prior_classified["derived"]["total_assets"] if prior_classified else 0.0)
+        prior_tb = (
+            dataset["prior_trial_balances"].get(str(prior_ends[0])) or []
+            if prior_ends else []
+        )
+
+        horiz = horizontal_analysis(
+            dataset["trial_balance"],
+            prior_tb,
+            dataset["coa_map"],
+            dataset["manual_mappings"],
+            prior_classified["derived"]["total_assets"] if prior_classified else 0.0
+        )
         return _json_ok({
             "ratios": ratios,
             "horizontal": horiz,
