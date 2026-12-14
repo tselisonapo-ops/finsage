@@ -37,9 +37,12 @@ from BackEnd.Services.practitioner.audit_intelligence.analytics.engine import (
     run_analysis, build_materiality_context, ENGINE_VERSION,
 )
 from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_data
-from BackEnd.Services.practitioner.audit_intelligence.permissions import (
-    engagement_mode, _resolve_engagement_target,
-)
+# FIX 2026-12-14: `_resolve_engagement_target` does not exist in permissions.py
+# (the function is `_resolve_audit_target`, and it is not used in this module
+# anyway — `engagement_mode` is the only symbol needed). The dead import raised
+# ImportError at boot, which register_aar_blueprints swallowed, leaving the
+# routes_core blueprint unregistered (ai-audit/* -> 404).
+from BackEnd.Services.practitioner.audit_intelligence.permissions import engagement_mode
 from BackEnd.Services.practitioner.audit_intelligence.risk_engine import apply_risk_scoring
 from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import create_snapshot
 
