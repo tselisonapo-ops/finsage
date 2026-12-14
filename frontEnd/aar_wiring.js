@@ -91,13 +91,19 @@
 
   try {
     if (typeof PR_NAV_MENU !== "undefined" && typeof AAR_NAV_MENU !== "undefined") {
-      // dedupe: only push the AAR parent group once
-      var already = PR_NAV_MENU.some(function (g) {
-        return g && g.isParent && g.name === "Audit, Assurance & Reporting";
+      // Insert BEFORE Manager Tools (or Partner Tools or Settings as fallback)
+      var insertIdx = PR_NAV_MENU.findIndex(function (g) {
+        return g && (g.name === "Manager Tools" || g.name === "Partner Tools" || g.name === "Settings");
       });
-      if (!already) {
-        AAR_NAV_MENU.forEach(function (group) { PR_NAV_MENU.push(group); });
-        merged.push("PR_NAV_MENU(+1 group)");
+      // If we found a valid index, insert before it; otherwise append to end
+      if (insertIdx <= 0) insertIdx = PR_NAV_MENU.length;
+
+      // Check for duplicates and insert the group
+      if (!PR_NAV_MENU.some(function (g) { return g && g.isParent && g.name === "Audit, Assurance & Reporting"; })) {
+        AAR_NAV_MENU.forEach(function (group, idx) {
+          PR_NAV_MENU.splice(insertIdx + idx, 0, group);
+        });
+        merged.push("PR_NAV_MENU(+1 group at position " + insertIdx + ")");
       }
     } else { warn("PR_NAV_MENU/AAR_NAV_MENU not present — nav group not appended"); }
   } catch (e) { warn("PR_NAV_MENU merge failed:", e && e.message); }
