@@ -68,8 +68,8 @@ FIELDS = {
         "description", "accounts_affected", "period_label", "financial_impact",
         "supporting_figures", "source_refs", "assertions", "isa_refs", "explanation",
         "alternative_explanations", "suggested_procedures", "missing_evidence",
-        "ai_confidence", "review_status", "reviewer_user_id", "reviewed_at",
-        "review_notes", "conclusion", "assigned_to", "audit_risk_id",
+        "ai_confidence", "ai_provider", "ai_model", "review_status", "reviewer_user_id",
+        "reviewed_at", "review_notes", "conclusion", "assigned_to", "audit_risk_id",
         "procedure_ids", "workpaper_id",
     ],
     "audit_ai_documents": [

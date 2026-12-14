@@ -53,6 +53,13 @@ export function App() {
 
       const data = event.data || {};
 
+      console.log("[POS CONTEXT RECEIVED]", {
+        origin: event.origin,
+        type: data.type,
+        hasToken: Boolean(data.token),
+        companyId: data.companyId,
+      });
+
       if (data.type !== "fs_pos_context") return;
       if (!data.token || !data.companyId) return;
 
@@ -60,6 +67,9 @@ export function App() {
       // posTokenManager.js. Do NOT write to localStorage or sessionStorage.
       if (typeof window.setFsToken === "function") {
         window.setFsToken(data.token);
+        console.log("[POS TOKEN STORED]", {
+          hasToken: Boolean(window.getFsToken?.()),
+        });
       } else {
         // Legacy fallback during migration
         sessionStorage.setItem("fs_user_token", data.token);

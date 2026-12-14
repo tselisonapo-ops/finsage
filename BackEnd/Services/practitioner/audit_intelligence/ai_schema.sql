@@ -107,7 +107,9 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_findings (
     alternative_explanations JSONB DEFAULT '[]'::jsonb,
     suggested_procedures JSONB DEFAULT '[]'::jsonb,
     missing_evidence TEXT NULL,
-    ai_confidence NUMERIC(5,2) NULL,                         -- AI confidence, NOT audit risk
+    ai_confidence NUMERIC(5,2) NULL,                         -- AI confidence proxy
+    ai_provider VARCHAR(40) NULL,                              -- nvidia | gemini | groq | rule_based
+    ai_model VARCHAR(80) NULL,                                 -- specific model name/identifier
     review_status VARCHAR(20) NOT NULL DEFAULT 'unreviewed', -- unreviewed|accepted|rejected|needs_evidence|escalated|converted
     reviewer_user_id INT NULL,
     reviewed_at TIMESTAMPTZ NULL,
@@ -258,3 +260,8 @@ ALTER TABLE {schema}.audit_ai_findings   ADD COLUMN IF NOT EXISTS audit_risk_id 
 -- Phase 5 completion (2026-12-13): full-format parsing stores extracted text.
 ALTER TABLE {schema}.audit_ai_documents  ADD COLUMN IF NOT EXISTS parsed_text TEXT NULL;
 ALTER TABLE {schema}.audit_ai_documents  ADD COLUMN IF NOT EXISTS parsed_format VARCHAR(20) NULL;
+-- AI Copilot integration: record provider/model used for each finding explanation
+ALTER TABLE {schema}.audit_ai_findings ADD COLUMN IF NOT EXISTS ai_provider VARCHAR(40) NULL;
+ALTER TABLE {schema}.audit_ai_findings ADD COLUMN IF NOT EXISTS ai_model VARCHAR(80) NULL;
+ALTER TABLE {schema}.audit_ai_analysis_runs ADD COLUMN IF NOT EXISTS ai_provider VARCHAR(40) NULL;
+ALTER TABLE {schema}.audit_ai_analysis_runs ADD COLUMN IF NOT EXISTS ai_model VARCHAR(80) NULL;

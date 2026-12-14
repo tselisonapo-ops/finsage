@@ -119,22 +119,15 @@ export default function App(){
          * PHASE 6: INVENTORY & WAREHOUSE MANAGEMENT ROUTES
          * ============================================================ */}
 
-        {/* Warehouse / Inventory Main Shell */}
+        {/* Warehouse / Inventory Main Shell - Inventory Dashboard */}
         <Route path="/inventory" element={<Protected><WarehousePage/></Protected>}/>
-
-        {/* Inventory Dashboard */}
-        <Route path="/inventory/dashboard" element={<Protected><InventoryDashboardPage companyId={getCompanyId()}/></Protected>}/>
-
+        
         {/* Stock Movements (Transaction Journal) */}
         <Route path="/inventory/movements" element={<Protected><StockMovementsPage companyId={getCompanyId()}/></Protected>}/>
         <Route path="/inventory/movements/new" element={<Protected><StockMovementsPage companyId={getCompanyId()}/></Protected>}/>
 
         {/* Stocktake / Cycle Counting */}
         <Route path="/inventory/stocktake" element={<Protected><StocktakePage companyId={getCompanyId()}/></Protected>}/>
-
-        {/* Inventory Items (Master File) - Can be added later */}
-        {/* <Route path="/inventory/items" element={<Protected><InventoryItemsPage/></Protected>}/> */}
-        {/* <Route path="/inventory/items/:itemId" element={<Protected><InventoryItemDetailPage/></Protected>}/> */}
 
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>

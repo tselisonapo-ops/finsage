@@ -21,13 +21,24 @@ from typing import Optional
 from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
     AccountingDataAccess, dataset_fingerprint,
 )
-from BackEnd.Services.practitioner.audit_intelligence.ai_explanations import get_provider
+# ── AI EXPLANATION: Use the Copilot Bridge for provider integration ──
+# This integrates with the existing AI providers (NVIDIA, Gemini, Groq)
+# configured in ai_copilot_service.py, with rule-based fallback.
+from BackEnd.Services.practitioner.audit_intelligence.ai_copilot_bridge import (
+    explain_audit_finding,
+    get_audit_run_summary,
+    get_audit_ai_status,
+    AuditCopilotBridge,
+)
+from BackEnd.Services.practitioner.audit_intelligence.ai_explanations import (
+    get_provider, RuleBasedProvider,  # kept for backward compatibility
+)
 from BackEnd.Services.practitioner.audit_intelligence.analytics.engine import (
     run_analysis, build_materiality_context, ENGINE_VERSION,
 )
 from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_data
 from BackEnd.Services.practitioner.audit_intelligence.permissions import (
-    engagement_mode, _resolve_audit_target,
+    engagement_mode, _resolve_engagement_target,
 )
 from BackEnd.Services.practitioner.audit_intelligence.risk_engine import apply_risk_scoring
 from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import create_snapshot
@@ -161,27 +172,38 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
 
         outcome = run_analysis(dataset, extras=extras, module_set=module_set)
 
-        provider = get_provider()
+        # ── AI EXPLANATION: Use Copilot Bridge ──
+        # This integrates with NVIDIA/Gemini/Groq providers configured in ai_copilot_service.py
+        # Falls back to rule-based if AI providers are unavailable
+        bridge = AuditCopilotBridge()
+        provider = get_provider()  # kept for backward compatibility reference
+
         results = outcome["results"]
         findings = []
         for f in outcome["findings"]:
             f = apply_risk_scoring(f, materiality)
-            explanation = provider.explain_finding(f, {"summary": outcome["summary"]})
+            # Use the copilot bridge for AI-powered explanations
+            explanation = explain_audit_finding(f, {"summary": outcome["summary"]})
             f["explanation"] = explanation.get("explanation")
             if explanation.get("alternative_explanations") and not f.get("alternative_explanations"):
                 f["alternative_explanations"] = explanation["alternative_explanations"]
             if not f.get("ai_confidence"):
                 f["ai_confidence"] = _confidence_for(f)
+            # Record provider/model info for audit trail
+            f["ai_provider"] = explanation.get("provider", "rule_based")
+            f["ai_model"] = explanation.get("model") if isinstance(explanation.get("model"), str) else None
             findings.append(f)
 
         run_summary = dict(outcome["summary"])
-        run_summary["narrative"] = provider.summarise_run(outcome["summary"])
+        run_summary["narrative"] = get_audit_run_summary(outcome["summary"])
         run_summary["engine_version"] = outcome["engine_version"]
-        run_summary["provider"] = provider.name
+        run_summary["provider"] = bridge._selected_provider or "rule_based"
+        run_summary["ai_model"] = bridge._selected_model
         run_summary["ratios"] = outcome.get("ratios")
         run_summary["horizontal_analysis"] = outcome.get("horizontal_analysis")
         run_summary["vertical_analysis"] = outcome.get("vertical_analysis")
         run_summary["dataset_fingerprint"] = dataset.get("fingerprint")
+        run_summary["ai_status"] = get_audit_ai_status()
 
         # persist: results + findings joined to the run (transactional)
         if db_service is not None:
