@@ -454,6 +454,7 @@ def get_pnl_full_v2(
     rev_lines, rev_total   = _line_amounts_from_rows(cur_g["revenue"])
     cogs_lines, cogs_total = _line_amounts_from_rows(cur_g["cogs"])
     exp_lines, exp_total   = _line_amounts_from_rows(cur_g["expense"])
+    fin_lines, fin_total   = _line_amounts_from_rows(cur_g.get("finance", []))
     oth_lines, oth_total   = _line_amounts_from_rows(cur_g["other"])
 
     def _total_for_group(key: str, group_name: str) -> float:
@@ -472,6 +473,7 @@ def get_pnl_full_v2(
     rev_totals_cmp: Dict[str, float] = {}
     cogs_totals_cmp: Dict[str, float] = {}
     exp_totals_cmp: Dict[str, float] = {}
+    fin_totals_cmp: Dict[str, float] = {}
     oth_totals_cmp: Dict[str, float] = {}
     tax_totals_cmp: Dict[str, float] = {}
 
@@ -482,6 +484,7 @@ def get_pnl_full_v2(
             rev_totals_cmp[key] = _total_for_group(key, "revenue")
             cogs_totals_cmp[key] = _total_for_group(key, "cogs")
             exp_totals_cmp[key] = _total_for_group(key, "expense")
+            fin_totals_cmp[key] = _total_for_group(key, "finance")
             oth_totals_cmp[key] = _total_for_group(key, "other")
             tax_totals_cmp[key] = _tax_total_for_key(key)
 
@@ -498,12 +501,13 @@ def get_pnl_full_v2(
             rev = rev_totals_cmp.get(k, 0.0)
             cogs = cogs_totals_cmp.get(k, 0.0)
             exp = exp_totals_cmp.get(k, 0.0)
+            fin = fin_totals_cmp.get(k, 0.0)
             oth = oth_totals_cmp.get(k, 0.0)
             tax = tax_totals_cmp.get(k, 0.0)
 
-            gross = rev + (cogs if show_cogs else 0.0)
+            gross = rev + cogs  # Always use COGS
             op_profit = gross + exp
-            pbt = op_profit + oth
+            pbt = op_profit + oth - fin  # Subtract finance costs
             net = pbt + tax
 
             out[k] = {
@@ -512,6 +516,7 @@ def get_pnl_full_v2(
                 "gross_profit": gross,
                 "operating_expenses": exp,
                 "operating_profit": op_profit,
+                "finance_costs": fin,
                 "other": oth,
                 "profit_before_tax": pbt,
                 "tax": tax,
@@ -521,9 +526,9 @@ def get_pnl_full_v2(
         return out
 
     cmp_totals = _calc_comparison_totals()
-    gross_cur = rev_total + (cogs_total if show_cogs else 0.0)
+    gross_cur = rev_total + cogs_total  # Always include COGS for construction businesses
     op_profit_cur = gross_cur + exp_total
-    pbt_cur = op_profit_cur + oth_total
+    pbt_cur = op_profit_cur + oth_total - fin_total  # Subtract finance costs
     net_cur = pbt_cur + tax_cur
     net_pri = cmp_totals.get("pri", {}).get("net", 0.0)
 
@@ -600,19 +605,16 @@ def get_pnl_full_v2(
             rev_totals_cmp,
         )
 
-    # 4. Finance Costs (separate from operating expenses)
-    fin_lines, fin_total = _line_amounts_from_rows(cur_g.get("finance", []))
-    fin_totals_cmp = _comparison_amounts_for("finance") if has_prior else {}
-    if fin_total != 0 or fin_lines:
-        _section(
-            "finance_costs",
-            "Finance costs",
-            fin_lines,
-            fin_total,
-            fin_totals_cmp,
-        )
-    
-    # 5. Operating Profit (after finance costs)
+    # 4. Operating Expenses
+    _section(
+        "operating_expenses",
+        org_labels["total_expenses"],
+        exp_lines,
+        exp_total,
+        exp_totals_cmp,
+    )
+
+    # 5. Operating Profit (before finance costs)
     _section(
         "operating_profit",
         org_labels["operating_income"],
@@ -621,7 +623,25 @@ def get_pnl_full_v2(
         _comparison_amounts_for("operating_profit"),
     )
 
-    # 5. Other & Profit Before Tax
+    # 6. Finance Costs
+    if fin_total != 0 or fin_lines:
+        _section(
+            "finance_costs",
+            "Finance costs",
+            fin_lines,
+            fin_total,
+            fin_totals_cmp,
+        )
+
+    # 7. Other Income/Expenses & Profit Before Tax
+    _section(
+        org_labels["operating_income"],
+        [],
+        op_profit_cur,
+        _comparison_amounts_for("operating_profit"),
+    )
+
+    # 8. Other Income/Expenses & Profit Before Tax
     _section(
         "other",
         "Other income/(expense)",
@@ -637,7 +657,7 @@ def get_pnl_full_v2(
         _comparison_amounts_for("profit_before_tax"),
     )
 
-    # 6. Tax
+    # 8. Tax
     net_values = _vals_multi(net_cur, _comparison_amounts_for("net"))
     if abs(tax_cur) > 1e-9 or any(abs(v or 0.0) > 1e-9 for v in tax_totals_cmp.values()):
         tax_lines, _ = _line_amounts_from_rows(cur_tax_rows)
