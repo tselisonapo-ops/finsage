@@ -507,7 +507,7 @@ def get_pnl_full_v2(
 
             gross = rev + cogs  # Always use COGS
             op_profit = gross + exp
-            pbt = op_profit + oth - fin  # Subtract finance costs
+            pbt = op_profit + oth + fin  # Finance costs are already negative from _pnl_contrib
             net = pbt + tax
 
             out[k] = {
@@ -528,7 +528,7 @@ def get_pnl_full_v2(
     cmp_totals = _calc_comparison_totals()
     gross_cur = rev_total + cogs_total  # Always include COGS for construction businesses
     op_profit_cur = gross_cur + exp_total
-    pbt_cur = op_profit_cur + oth_total - fin_total  # Subtract finance costs
+    pbt_cur = op_profit_cur + oth_total + fin_total  # Finance costs are already negative from _pnl_contrib
     net_cur = pbt_cur + tax_cur
     net_pri = cmp_totals.get("pri", {}).get("net", 0.0)
 
