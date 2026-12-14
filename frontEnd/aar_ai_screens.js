@@ -512,9 +512,22 @@
     if (!host) return;
     const cid = aiCid(me);
     const eng = aiActiveEngagement() || {};
+    // Helper to safely format fiscal_year_end as YYYY-MM-DD for date inputs
+    function formatDateForInput(dateVal) {
+      if (!dateVal) return "";
+      // Handle ISO date strings (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)
+      const iso = String(dateVal);
+      if (/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso.slice(0, 10);
+      // Handle other date formats - parse and convert to ISO
+      const parsed = new Date(iso);
+      if (!isNaN(parsed.getTime())) {
+        return parsed.toISOString().slice(0, 10);
+      }
+      return "";
+    }
     host.innerHTML = aiHero("AI Financial Analysis",
       "Deterministic ratios and comparative analysis — every figure traces to the accounting records.",
-      `<input id="aiFaPeriod" type="date" value="${aiEsc(String(eng.fiscal_year_end || "").slice(0, 10))}"
+      `<input id="aiFaPeriod" type="date" value="${aiEsc(formatDateForInput(eng.fiscal_year_end))}"
         class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
        <input id="aiFaPrior" placeholder="Prior period ends (comma-separated dates)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-72">
        <button id="aiFaLoad" class="badge badge-brand">Analyse</button>`) +
@@ -906,9 +919,22 @@
     if (!host) return;
     const cid = aiCid(me);
     const eng = aiActiveEngagement() || {};
+    // Helper to safely format fiscal_year_end as YYYY-MM-DD for date inputs
+    function formatDateForInput(dateVal) {
+      if (!dateVal) return "";
+      // Handle ISO date strings (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)
+      const iso = String(dateVal);
+      if (/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso.slice(0, 10);
+      // Handle other date formats - parse and convert to ISO
+      const parsed = new Date(iso);
+      if (!isNaN(parsed.getTime())) {
+        return parsed.toISOString().slice(0, 10);
+      }
+      return "";
+    }
     host.innerHTML = aiHero("Audit Data Snapshots",
       "Immutable versions of the analysed data population. Never overwritten — compare versions to detect accounting changes during the audit.",
-      `<input id="aiSnapPeriodEnd" type="date" value="${aiEsc(String(eng.fiscal_year_end || "").slice(0, 10))}"
+      `<input id="aiSnapPeriodEnd" type="date" value="${aiEsc(formatDateForInput(eng.fiscal_year_end))}"
         class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
        <input id="aiSnapPriorEnds" placeholder="Prior period ends (dates, comma-separated)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-64">
        <button id="aiSnapCreate" class="badge badge-brand">Create Snapshot</button>`) +

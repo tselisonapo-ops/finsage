@@ -25,9 +25,9 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_data_snapshots (
     period_end DATE NULL,
     prior_period_ends JSONB DEFAULT '[]'::jsonb,
     status VARCHAR(20) NOT NULL DEFAULT 'ready',             -- building | ready | superseded
-    record_counts JSONB DEFAULT '{}'::jsonb,
+    record_counts JSONB DEFAULT '{{}}'::jsonb,
     content_hash VARCHAR(64) NULL,
-    source_meta JSONB DEFAULT '{}'::jsonb,
+    source_meta JSONB DEFAULT '{{}}'::jsonb,
     data_json JSONB NULL,                                    -- Mode B parsed datasets
     notes TEXT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -49,9 +49,9 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_analysis_runs (
     status VARCHAR(20) NOT NULL DEFAULT 'queued',            -- queued | running | completed | failed
     engine_version VARCHAR(16) NOT NULL DEFAULT '1.0.0',
     module_set JSONB DEFAULT '[]'::jsonb,
-    params JSONB DEFAULT '{}'::jsonb,
+    params JSONB DEFAULT '{{}}'::jsonb,
     test_count INT NOT NULL DEFAULT 0,
-    summary JSONB DEFAULT '{}'::jsonb,
+    summary JSONB DEFAULT '{{}}'::jsonb,
     error TEXT NULL,
     started_at TIMESTAMPTZ NULL,
     finished_at TIMESTAMPTZ NULL,
@@ -75,10 +75,10 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_test_results (
     module VARCHAR(40) NOT NULL,                             -- revenue|expense|je|earnings|...
     status VARCHAR(12) NOT NULL DEFAULT 'flag',              -- pass | flag | error | skipped
     severity VARCHAR(16) NOT NULL DEFAULT 'informational',   -- critical|high|medium|low|informational
-    metrics JSONB DEFAULT '{}'::jsonb,
+    metrics JSONB DEFAULT '{{}}'::jsonb,
     sample_size INT NULL,
     message TEXT NULL,
-    details JSONB DEFAULT '{}'::jsonb,
+    details JSONB DEFAULT '{{}}'::jsonb,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 CREATE INDEX IF NOT EXISTS {schema}_ai_tests_run_idx
@@ -99,7 +99,7 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_findings (
     accounts_affected JSONB DEFAULT '[]'::jsonb,
     period_label VARCHAR(40) NULL,
     financial_impact NUMERIC(18,2) NULL,
-    supporting_figures JSONB DEFAULT '{}'::jsonb,
+    supporting_figures JSONB DEFAULT '{{}}'::jsonb,
     source_refs JSONB DEFAULT '[]'::jsonb,
     assertions JSONB DEFAULT '[]'::jsonb,
     isa_refs JSONB DEFAULT '[]'::jsonb,
@@ -139,7 +139,7 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_evidence_links (
     evidence_type VARCHAR(40) NULL,
     source_kind VARCHAR(20) NOT NULL DEFAULT 'transaction',  -- transaction | document | workpaper | external
     document_id INT NULL,                                    -- -> audit_ai_documents.id
-    source_ref JSONB DEFAULT '{}'::jsonb,
+    source_ref JSONB DEFAULT '{{}}'::jsonb,
     notes TEXT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     created_by INT NULL,
@@ -156,7 +156,7 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_change_events (
     change_type VARCHAR(30) NOT NULL,                        -- new_journal|balance_change|reversal|deleted|mapping_change
     account_codes JSONB DEFAULT '[]'::jsonb,
     summary TEXT NULL,
-    metrics JSONB DEFAULT '{}'::jsonb,
+    metrics JSONB DEFAULT '{{}}'::jsonb,
     impact_assessed BOOLEAN NOT NULL DEFAULT FALSE,
     impact_notes TEXT NULL,
     affected_findings JSONB DEFAULT '[]'::jsonb,
@@ -208,7 +208,7 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_documents (
     sha256 VARCHAR(64) NULL,
     period_label VARCHAR(40) NULL,
     parse_status VARCHAR(20) NOT NULL DEFAULT 'pending',     -- pending|parsed|failed|needs_review
-    parsed_summary JSONB DEFAULT '{}'::jsonb,
+    parsed_summary JSONB DEFAULT '{{}}'::jsonb,
     data_json JSONB NULL,
     notes TEXT NULL,
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -238,7 +238,7 @@ CREATE TABLE IF NOT EXISTS {schema}.audit_ai_samples (
     sample_size INT NOT NULL DEFAULT 0,
     sampling_interval NUMERIC(18,2) NULL,
     seed BIGINT NOT NULL DEFAULT 1,
-    selection_meta JSONB DEFAULT '{}'::jsonb,
+    selection_meta JSONB DEFAULT '{{}}'::jsonb,
     items JSONB DEFAULT '[]'::jsonb,
     evaluation JSONB NULL,
     status VARCHAR(20) NOT NULL DEFAULT 'selected',  -- selected|evaluated|accepted|extended
