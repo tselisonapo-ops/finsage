@@ -15,11 +15,16 @@ import {
 import "../pos-cashier.css";
 
 // ✅ Security hardening: read tokens from in-memory posTokenManager
-const fsToken = (typeof window.getFsToken === "function") ? window.getFsToken() : (sessionStorage.getItem("fs_user_token") || "");
-const fsUser = JSON.parse(sessionStorage.getItem("fs_user") || "{}");
-const isFsUser = !!fsToken;
 
 export function CashierPage() {
+  const fsToken =
+    typeof window.getFsToken === "function"
+      ? window.getFsToken()
+      : sessionStorage.getItem("fs_user_token") || "";
+
+  const fsUser = JSON.parse(sessionStorage.getItem("fs_user") || "{}");
+  const isFsUser = !!fsToken;
+
   const company = getCompanyContext();
 
   const hasActiveCompany =
