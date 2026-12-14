@@ -18,8 +18,9 @@
  * Load order (all `defer`, so they run in document order before DOMContentLoaded):
  *   practitionerdashboard.js → aar_navigation.js → aar_report_viewer.js
  *                            → aar_screens.js → aar_wiring.js
+ *                            → aar_ai_screens.js
  * The wraps are therefore in place before initPractitioner() runs on
- * DOMContentLoaded, so the first nav render and first screen bind see AAR.
+ * DOMContentLoaded, so the first nav render and first screen bind see AAR and AI.
  *
  * Idempotent: safe to include more than once (guarded by window.__AAR_WIRED__).
  * Defensive: every step is guarded so a missing AAR piece never breaks boot.
@@ -184,6 +185,164 @@
    * ----------------------------------------------------------------------- */
   root.AAR_TITLES = AAR_TITLES;
   root.AAR_SUBTITLES = AAR_SUBTITLES;
+
+  /* -------------------------------------------------------------------------
+   * 5. Define AI_ENDPOINTS for AI Audit Intelligence screens.
+   * Mirrors the AAR-style endpoint builders using /ai-audit routes.
+   * ----------------------------------------------------------------------- */
+  const AI_BASE = (typeof API_BASE !== "undefined") ? API_BASE : "";
+
+  function aiQs(params) {
+    const sp = new URLSearchParams();
+    Object.entries(params || {}).forEach(([k, v]) => {
+      if (v === undefined || v === null || v === "") return;
+      sp.set(k, String(v));
+    });
+    const qs = sp.toString();
+    return qs ? `?${qs}` : "";
+  }
+
+  const AI_ENDPOINTS = {
+    // Overview and runs
+    aiOverview: (cid, { engagement_id = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/overview${aiQs({ engagement_id })}`,
+
+    aiRuns: (cid, { engagement_id = "", limit = 100, offset = 0 } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/runs${aiQs({ engagement_id, limit, offset })}`,
+
+    aiRun: (cid, runId, { engagement_id = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/runs/${encodeURIComponent(runId)}${aiQs({ engagement_id })}`,
+
+    // Data sources and documents
+    aiDataSources: (cid, { engagement_id = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/data-sources${aiQs({ engagement_id })}`,
+
+    aiDocuments: (cid, { engagement_id = "", category = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/documents${aiQs({ engagement_id, category })}`,
+
+    aiDocumentReparse: (cid, docId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/documents/${encodeURIComponent(docId)}/reparse`,
+
+    // External snapshot
+    aiExternalSnapshot: (cid) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/external-snapshot`,
+
+    // Financial analysis
+    aiFinancialAnalysis: (cid, { engagement_id = "", period_end = "", prior_period_ends = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/financial-analysis${aiQs({ engagement_id, period_end, prior_period_ends })}`,
+
+    // Findings and investigation
+    aiFindings: (cid, { engagement_id = "", risk_rating = "", risk_category = "", review_status = "", limit = 300, offset = 0 } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/findings${aiQs({ engagement_id, risk_rating, risk_category, review_status, limit, offset })}`,
+
+    aiFindingReview: (cid, findingId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/findings/${encodeURIComponent(findingId)}/review`,
+
+    // AAR conversion (risk, procedures, workpaper)
+    aiConvertRisk: (cid, findingId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/findings/${encodeURIComponent(findingId)}/convert-risk`,
+
+    aiConvertProcedures: (cid, findingId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/findings/${encodeURIComponent(findingId)}/convert-procedures`,
+
+    aiWorkpaper: (cid, findingId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/findings/${encodeURIComponent(findingId)}/workpaper`,
+
+    // Snapshots and change monitoring
+    aiSnapshots: (cid, { engagement_id = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/snapshots${aiQs({ engagement_id })}`,
+
+    aiSnapshotCompare: (cid, snapId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/snapshots/${encodeURIComponent(snapId)}/compare`,
+
+    aiChangeEvents: (cid, { engagement_id = "", unassessed = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/change-events${aiQs({ engagement_id, unassessed })}`,
+
+    aiChangeImpact: (cid, eventId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/change-events/${encodeURIComponent(eventId)}/impact`,
+
+    // Audit sampling
+    aiSamples: (cid, { engagement_id = "" } = {}) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/samples${aiQs({ engagement_id })}`,
+
+    aiSampleEvaluate: (cid, sampleId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/samples/${encodeURIComponent(sampleId)}/evaluate`,
+
+    aiSampleStatus: (cid, sampleId) =>
+      `${AI_BASE}/api/companies/${encodeURIComponent(cid)}/ai-audit/samples/${encodeURIComponent(sampleId)}/status`,
+  };
+
+  // Expose AI_ENDPOINTS
+  root.AI_ENDPOINTS = AI_ENDPOINTS;
+
+  // Also merge into ENDPOINTS for consistency with AAR pattern
+  try {
+    if (typeof root.ENDPOINTS !== "undefined" && root.ENDPOINTS) {
+      Object.assign(root.ENDPOINTS, AI_ENDPOINTS);
+    }
+  } catch (_) {}
+
+  /* -------------------------------------------------------------------------
+   * 6. Define AI titles and subtitles for the header.
+   * ----------------------------------------------------------------------- */
+  const AI_TITLES = {
+    "aar-ai-overview": "AI Audit Intelligence",
+    "aar-ai-data-sources": "Audit Data Sources",
+    "aar-ai-document-centre": "Document Centre",
+    "aar-ai-financial-analysis": "AI Financial Analysis",
+    "aar-ai-revenue-risk": "Revenue Risk",
+    "aar-ai-expense-risk": "Expense Risk",
+    "aar-ai-journal-testing": "Journal Entry Testing",
+    "aar-ai-earnings-quality": "Earnings Quality",
+    "aar-ai-advanced-risk": "Advanced Risk Analysis",
+    "aar-ai-findings": "AI Findings",
+    "aar-ai-procedures": "Suggested Audit Procedures",
+    "aar-ai-sampling": "Audit Sampling",
+    "aar-ai-snapshots": "Audit Data Snapshots",
+    "aar-ai-history": "Analysis History"
+  };
+
+  const AI_SUBTITLES = {
+    "aar-ai-overview": "Run analyses, review risk distribution and monitor the engagement's audit intelligence status.",
+    "aar-ai-data-sources": "Where the analytical data comes from and whether it reconciles before analysis.",
+    "aar-ai-document-centre": "Upload and parse external financial documents (Mode B). Files are stored engagement-scoped and hashed.",
+    "aar-ai-financial-analysis": "Deterministic ratios and comparative analysis — every figure traces to the accounting records.",
+    "aar-ai-revenue-risk": "Revenue recognition, cut-off and receivables indicators — risk indicators, not conclusions.",
+    "aar-ai-expense-risk": "Expense understatement, depreciation, provisions, payroll and inventory indicators.",
+    "aar-ai-journal-testing": "Manual journals, year-end entries, reversals, duplicates and statistical outliers.",
+    "aar-ai-earnings-quality": "Cash conversion, accrual intensity, Beneish screening and multi-year trends.",
+    "aar-ai-advanced-risk": "Going concern, related parties, estimates, bank and cash, concentration.",
+    "aar-ai-findings": "Every AI finding with its basis, suggested procedures and your review actions.",
+    "aar-ai-procedures": "AI-generated procedure suggestions from findings — review, modify and assign in the Procedures module.",
+    "aar-ai-sampling": "Deterministic, reproducible samples over audit populations (ISA 530). Selection works and seed are stored for re-performance.",
+    "aar-ai-snapshots": "Immutable versions of the analysed data population. Never overwritten — compare versions to detect accounting changes during the audit.",
+    "aar-ai-history": "Complete traceability: each run's tests, engine version, AI provider and outcome."
+  };
+
+  root.AI_TITLES = AI_TITLES;
+  root.AI_SUBTITLES = AI_SUBTITLES;
+
+  /* -------------------------------------------------------------------------
+   * 7. Extend runPractitionerScreenTitle wrapper to include AI titles.
+   * ----------------------------------------------------------------------- */
+  try {
+    if (typeof renderPractitionerScreenTitle === "function") {
+      const origTitle = renderPractitionerScreenTitle;
+      window.renderPractitionerScreenTitle = function (screen, me) {
+        const out = origTitle(screen, me);
+        if (AI_TITLES[screen] || AI_SUBTITLES[screen]) {
+          try {
+            if (typeof bindText === "function") {
+              if (AI_TITLES[screen]) bindText("header.dashboard_title", AI_TITLES[screen]);
+              if (AI_SUBTITLES[screen]) bindText("header.dashboard_subtitle", AI_SUBTITLES[screen]);
+            }
+          } catch (_) {}
+        }
+        return out;
+      };
+      log("wrapped renderPractitionerScreenTitle (AI titles added)");
+    }
+  } catch (e) { warn("AI title wrap failed:", e && e.message); }
 
   log("AAR frontend wired into practitionerdashboard");
 })(typeof window !== "undefined" ? window : this);
