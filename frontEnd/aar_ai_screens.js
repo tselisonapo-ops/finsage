@@ -512,19 +512,65 @@
     if (!host) return;
     const cid = aiCid(me);
     const eng = aiActiveEngagement() || {};
-    // Helper to safely format fiscal_year_end as YYYY-MM-DD for date inputs
+
     function formatDateForInput(dateVal) {
       if (!dateVal) return "";
-      // Handle ISO date strings (YYYY-MM-DD or YYYY-MM-DDTHH:MM:SS)
       const iso = String(dateVal);
       if (/^\d{4}-\d{2}-\d{2}/.test(iso)) return iso.slice(0, 10);
-      // Handle other date formats - parse and convert to ISO
       const parsed = new Date(iso);
-      if (!isNaN(parsed.getTime())) {
-        return parsed.toISOString().slice(0, 10);
-      }
-      return "";
+      return !isNaN(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : "";
     }
+
+    function faNumber(value, decimals = 2) {
+      const n = Number(value);
+      if (!Number.isFinite(n)) return "--";
+      return n.toLocaleString("en-US", {
+        minimumFractionDigits: decimals,
+        maximumFractionDigits: decimals
+      });
+    }
+
+    function faRatioValue(key, value) {
+      if (value == null || value === "") return "--";
+      const n = Number(value);
+      if (!Number.isFinite(n)) return aiEsc(String(value));
+      const percentKeys = new Set([
+        "net_profit_margin", "gross_profit_margin", "operating_profit_margin",
+        "opex_ratio", "depreciation_to_ppe", "inventory_to_current_assets",
+        "return_on_assets", "return_on_equity"
+      ]);
+      const dayKeys = new Set(["days_sales_outstanding", "inventory_days", "payables_days"]);
+      if (percentKeys.has(key)) return `${faNumber(n * 100)}%`;
+      if (dayKeys.has(key)) return `${faNumber(n)} days`;
+      if (key === "working_capital") return faNumber(n);
+      return `${faNumber(n, 4)}x`;
+    }
+
+    const ratioLabels = {
+      asset_turnover: "Asset turnover",
+      cash_ratio: "Cash ratio",
+      current_ratio: "Current ratio",
+      days_sales_outstanding: "Days sales outstanding",
+      debt_to_equity: "Debt to equity",
+      depreciation_to_ppe: "Depreciation to net PPE",
+      gearing: "Gearing",
+      gross_profit_margin: "Gross profit margin",
+      interest_coverage: "Interest coverage",
+      inventory_days: "Inventory days",
+      inventory_to_current_assets: "Inventory to current assets",
+      inventory_turnover: "Inventory turnover",
+      net_profit_margin: "Net profit margin",
+      operating_profit_margin: "Operating profit margin",
+      opex_ratio: "Operating expenses ratio",
+      payables_days: "Payables days",
+      quick_ratio: "Quick ratio",
+      receivables_to_revenue: "Receivables to revenue",
+      receivables_turnover: "Receivables turnover",
+      return_on_assets: "Return on assets",
+      return_on_equity: "Return on equity",
+      working_capital: "Working capital"
+    };
+
     host.innerHTML = aiHero("AI Financial Analysis",
       "Deterministic ratios and comparative analysis — every figure traces to the accounting records.",
       `<input id="aiFaPeriod" type="date" value="${aiEsc(formatDateForInput(eng.fiscal_year_end))}"
@@ -532,51 +578,161 @@
        <input id="aiFaPrior" placeholder="Prior period ends (comma-separated dates)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-72">
        <button id="aiFaLoad" class="badge badge-brand">Analyse</button>`) +
       `<div id="aiFaBody" class="card p-6">Select a period and press Analyse.</div>`;
+
     await aiMountEngagementBar(host, cid, () => renderAiFinancialAnalysisScreen(me));
     const body = document.getElementById("aiFaBody");
 
     async function load() {
       const eid = aiEngagementId();
       const period = document.getElementById("aiFaPeriod")?.value;
-      if (!eid || !period) { body.innerHTML = `<div class="py-4 text-sm text-slate-500">Select an engagement and period.</div>`; return; }
+      if (!eid || !period) {
+        body.innerHTML = `<div class="py-4 text-sm text-slate-500">Select an engagement and period.</div>`;
+        return;
+      }
       body.innerHTML = "Analysing...";
+      const loadButton = document.getElementById("aiFaLoad");
+      if (loadButton) loadButton.disabled = true;
+
       try {
         const priorRaw = (document.getElementById("aiFaPrior")?.value || "").trim();
         const prior = priorRaw ? priorRaw.split(",").map((s) => s.trim()).filter(Boolean).join(",") : "";
         const json = await aiFetch(root.AI_ENDPOINTS.aiFinancialAnalysis(cid, {
           engagement_id: eid, period_end: period, prior_period_ends: prior
         }), { method: "GET" });
+
         const ratios = json.ratios || {};
-        const d = ratios.derived || {};
-        const ratioCards = [
-          ["Revenue", d.revenue], ["Net profit", d.net_profit], ["Net margin", ratios.net_profit_margin?.value],
-          ["Gross margin", ratios.gross_profit_margin?.value], ["Current ratio", ratios.current_ratio?.value],
-          ["Quick ratio", ratios.quick_ratio?.value], ["DSO (days)", ratios.days_sales_outstanding?.value],
-          ["Inventory days", ratios.inventory_days?.value], ["Debt / equity", ratios.debt_to_equity?.value],
-          ["Interest cover", ratios.interest_coverage?.value], ["Working capital", ratios.working_capital?.value],
-          ["Return on equity", ratios.return_on_equity?.value]
+        const derived = ratios.derived || {};
+        const validation = json.validation || {};
+        const checks = Array.isArray(validation.checks) ? validation.checks : [];
+        const ratioEntries = Object.entries(ratios).filter(([key, item]) =>
+          key !== "derived" && item && typeof item === "object" && Object.prototype.hasOwnProperty.call(item, "value"));
+
+        const overviewCards = [
+          ["Revenue", derived.revenue],
+          ["Net profit", derived.net_profit],
+          ["Net margin", faRatioValue("net_profit_margin", ratios.net_profit_margin?.value)],
+          ["Gross margin", faRatioValue("gross_profit_margin", ratios.gross_profit_margin?.value)],
+          ["Current ratio", faRatioValue("current_ratio", ratios.current_ratio?.value)],
+          ["Quick ratio", faRatioValue("quick_ratio", ratios.quick_ratio?.value)],
+          ["DSO", faRatioValue("days_sales_outstanding", ratios.days_sales_outstanding?.value)],
+          ["Inventory days", faRatioValue("inventory_days", ratios.inventory_days?.value)],
+          ["Debt / equity", faRatioValue("debt_to_equity", ratios.debt_to_equity?.value)],
+          ["Interest cover", faRatioValue("interest_coverage", ratios.interest_coverage?.value)],
+          ["Working capital", derived.working_capital ?? ratios.working_capital?.value],
+          ["Return on equity", faRatioValue("return_on_equity", ratios.return_on_equity?.value)]
         ];
-        const horiz = (json.horizontal && json.horizontal.rows || []).filter((r) => r.notable).slice(0, 20);
+
+        const ratioRows = ratioEntries.map(([key, item]) => [
+          aiEsc(ratioLabels[key] || key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
+          aiEsc(faRatioValue(key, item.value)),
+          aiEsc(item.formula || "--")
+        ]);
+
+        const verticalRows = (Array.isArray(json.vertical) ? json.vertical : []).map((row) => [
+          aiEsc(String(row.classification || "").replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
+          aiMoney(row.amount),
+          row.pct_of_revenue == null ? "--" : `${faNumber(row.pct_of_revenue)}%`
+        ]);
+
+        const horizontal = json.horizontal || {};
+        const horizontalRows = Array.isArray(horizontal.rows) ? horizontal.rows : [];
+        const movementRows = horizontalRows.map((row) => [
+          aiEsc(row.account_code || ""),
+          aiEsc(row.account_name || ""),
+          aiMoney(row.current),
+          aiMoney(row.prior),
+          aiMoney(row.movement),
+          row.movement_pct == null ? "--" : `${faNumber(row.movement_pct)}%`,
+          aiEsc(String(row.classification || "").replace(/_/g, " ")),
+          row.notable ? `<span class="badge badge-warn">Notable</span>` : ""
+        ]);
+
+        const failedChecks = checks.filter((check) => !check.ok);
+        const checkRows = checks.map((check) => [
+          aiEsc(String(check.check || "").replace(/_/g, " ")),
+          check.ok ? `<span class="badge badge-ok">Passed</span>` : `<span class="badge badge-danger">Flagged</span>`,
+          aiEsc(check.detail || ""),
+          check.difference == null ? "--" : aiMoney(check.difference)
+        ]);
+
+        const mismatchRows = checks.flatMap((check) =>
+          (Array.isArray(check.mismatches) ? check.mismatches : []).map((mismatch) => [
+            aiEsc(mismatch.account || ""),
+            aiMoney(mismatch.ledger_derived),
+            aiMoney(mismatch.tb),
+            aiMoney(mismatch.difference),
+            aiEsc(check.period || "")
+          ])
+        );
+        const negativeBalanceChecks = checks.filter((check) =>
+          check.check === "trial_balance_negative_balances" && Array.isArray(check.accounts));
+        const negativeAccounts = [...new Set(negativeBalanceChecks.flatMap((check) => check.accounts))];
+
+        const derivedRows = Object.entries(derived).map(([key, value]) => [
+          aiEsc(key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
+          aiMoney(value)
+        ]);
+
         body.innerHTML = `
-          <div class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-4">
-            ${ratioCards.map(([label, v]) => aiKpi(label,
-              typeof v === "number" ? (Math.abs(v) >= 1000 ? aiMoney(v) : String(v)) : (v == null ? "--" : aiEsc(v)))).join("")}
+          <div class="flex items-center justify-between gap-3 flex-wrap mb-3">
+            <div>
+              <div class="panel-title">Financial overview</div>
+              <div class="panel-subtitle mt-1">Reporting period ended ${aiEsc(json.period_end || period)}</div>
+            </div>
+            <span class="badge ${validation.all_ok ? "badge-ok" : "badge-warn"}">${validation.all_ok ? "Validation passed" : `${validation.discrepancy_count ?? failedChecks.length} validation issue(s)`}</span>
           </div>
-          <div class="panel-title mt-6">Notable account movements (current vs prior)</div>
-          ${aiTable(["Account", "Name", "Current", "Prior", "Movement", "%", "Class"],
-            horiz.map((r) => [aiEsc(r.account_code), aiEsc(r.account_name || ""),
-              aiMoney(r.current), aiMoney(r.prior), aiMoney(r.movement),
-              r.movement_pct == null ? "--" : `${r.movement_pct}%`, aiEsc(String(r.classification || "").replace(/_/g, " "))]),
-            { emptyMessage: "No prior-period comparison available — provide prior period ends." })}
-          <div class="panel-title mt-6">Data validation</div>
-          <div class="text-sm ${json.validation?.all_ok ? "text-emerald-600" : "text-amber-600"}">
-            ${json.validation?.all_ok ? "All reconciliation checks passed." :
-              `${json.validation?.discrepancy_count ?? "?"} check(s) flagged — review under Data Sources.`}
-          </div>`;
+          <div class="grid grid-cols-1 md:grid-cols-3 xl:grid-cols-4 gap-4">
+            ${overviewCards.map(([label, value]) => {
+              const formatted = typeof value === "string" ? value : (value == null ? "--" : aiMoney(value));
+              return aiKpi(label, formatted);
+            }).join("")}
+          </div>
+
+          <div class="panel-title mt-7">Financial ratio analysis</div>
+          <div class="panel-subtitle mt-1">All ratios returned by the analytical engine, with their calculation formulas.</div>
+          ${aiTable(["Ratio", "Result", "Formula"], ratioRows, { emptyMessage: "No ratio results were returned." })}
+
+          <div class="panel-title mt-7">Vertical analysis — common-size view</div>
+          <div class="panel-subtitle mt-1">Amounts and percentages of revenue, using the classifications returned by the analysis engine.</div>
+          ${aiTable(["Classification", "Amount", "% of revenue"], verticalRows, { emptyMessage: "No vertical analysis rows were returned." })}
+
+          <div class="panel-title mt-7">Horizontal analysis — account movements</div>
+          <div class="panel-subtitle mt-1">Current-period balances compared with the supplied prior period(s).</div>
+          ${aiTable(["Account", "Name", "Current", "Prior", "Movement", "%", "Class", "Indicator"], movementRows,
+            { emptyMessage: prior ? "No comparative account movements were returned for these periods." : "No prior-period comparison available — enter one or more prior period-end dates above and analyse again." })}
+          <div class="text-xs text-slate-500 mt-2">Total movement: ${aiMoney(horizontal.movement_total ?? 0)}</div>
+
+          <div class="panel-title mt-7">Data validation and reconciliation</div>
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4 mt-3">
+            ${aiKpi("Checks performed", checks.length)}
+            ${aiKpi("Passed", checks.filter((check) => check.ok).length)}
+            ${aiKpi("Flagged", failedChecks.length)}
+          </div>
+          ${aiTable(["Validation check", "Result", "Details", "Difference"], checkRows,
+            { emptyMessage: "No validation checks were returned." })}
+
+          ${mismatchRows.length ? `
+            <div class="panel-title mt-6">Trial balance reconciliation differences</div>
+            ${aiTable(["Account", "Ledger-derived", "Trial balance", "Difference", "Period"], mismatchRows)}
+          ` : ""}
+
+          ${negativeAccounts.length ? `
+            <div class="panel-title mt-6">Accounts with negative closing balances</div>
+            <div class="flex flex-wrap gap-2 mt-2">${negativeAccounts.map((account) => `<span class="badge badge-warn">${aiEsc(account)}</span>`).join("")}</div>
+          ` : ""}
+
+          <details class="mt-6">
+            <summary class="cursor-pointer text-sm font-semibold text-slate-700">View all derived financial balances</summary>
+            <div class="mt-2">${aiTable(["Derived balance", "Amount"], derivedRows, { emptyMessage: "No derived balances were returned." })}</div>
+          </details>
+        `;
       } catch (err) {
         body.innerHTML = aiErrorPanel(err?.message);
+      } finally {
+        if (loadButton) loadButton.disabled = false;
       }
     }
+
     document.getElementById("aiFaLoad")?.addEventListener("click", load);
     await load();
   }
