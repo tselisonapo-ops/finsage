@@ -2,6 +2,7 @@ import {
   Bell,
   Building2,
   CheckSquare,
+  WalletCards,
   ChevronDown,
   CircleDollarSign,
   ClipboardCheck,
