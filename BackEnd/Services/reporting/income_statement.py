@@ -722,5 +722,3 @@ def get_pnl_full_v2(
             "prior_amount": float(net_pri) if has_prior else None,
         },
     }
-
-    return stmt
