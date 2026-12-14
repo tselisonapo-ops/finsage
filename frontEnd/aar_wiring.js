@@ -35,6 +35,105 @@
   function warn() { try { console.warn.apply(console, ["[AAR wiring]"].concat([].slice.call(arguments))); } catch (_) {} }
 
   /* -------------------------------------------------------------------------
+   * AI_NAV and AI_NAV_MENU — navigation for AI Audit Intelligence screens.
+   * These are separate from AAR nav since AI screens are a distinct module.
+   * ----------------------------------------------------------------------- */
+  const AI_NAV = {
+    aiOverview: "aar-ai-overview",
+    aiDataSources: "aar-ai-data-sources",
+    aiDocuments: "aar-ai-document-centre",
+    aiFinancialAnalysis: "aar-ai-financial-analysis",
+    aiFindings: "aar-ai-findings",
+    aiProcedures: "aar-ai-procedures",
+    aiSampling: "aar-ai-sampling",
+    aiSnapshots: "aar-ai-snapshots",
+    aiHistory: "aar-ai-history"
+  };
+
+  const AI_NAV_MENU = [
+    {
+      name: "AI Audit Intelligence",
+      isParent: true,
+      children: [
+        {
+          name: "Overview",
+          screen: "aar-ai-overview",
+          desc: "Run analyses, review risk distribution and monitor the engagement's audit intelligence status.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-overview")
+        },
+        {
+          name: "Data Sources",
+          screen: "aar-ai-data-sources",
+          desc: "Where the analytical data comes from and whether it reconciles before analysis.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-data-sources")
+        },
+        {
+          name: "Document Centre",
+          screen: "aar-ai-document-centre",
+          desc: "Upload and parse external financial documents (Mode B).",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-document-centre")
+        },
+        {
+          name: "Financial Analysis",
+          screen: "aar-ai-financial-analysis",
+          desc: "Deterministic ratios and comparative analysis — every figure traces to records.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-financial-analysis")
+        },
+        {
+          name: "Findings",
+          screen: "aar-ai-findings",
+          desc: "Every AI finding with its basis, suggested procedures and your review actions.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-findings")
+        },
+        {
+          name: "Procedures",
+          screen: "aar-ai-procedures",
+          desc: "AI-generated procedure suggestions from findings — review, modify and assign.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-procedures")
+        },
+        {
+          name: "Auditing Samples",
+          screen: "aar-ai-sampling",
+          desc: "Deterministic, reproducible samples over audit populations (ISA 530).",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-sampling")
+        },
+        {
+          name: "Data Snapshots",
+          screen: "aar-ai-snapshots",
+          desc: "Immutable versions of the analysed data population.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-snapshots")
+        },
+        {
+          name: "Analysis History",
+          screen: "aar-ai-history",
+          desc: "Complete traceability: each run's tests, engine version, AI provider and outcome.",
+          visible: (me) => canAccessPractitionerScreen(me, "aar-ai-history")
+        }
+      ]
+    }
+  ];
+
+  /* -------------------------------------------------------------------------
+   * Additional AI screen policy.
+   * ----------------------------------------------------------------------- */
+  const AI_SCREEN_POLICY = {
+    "aar-ai-overview": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "quality_control_reviewer", "admin", "owner"] },
+    "aar-ai-data-sources": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "quality_control_reviewer", "admin", "owner"] },
+    "aar-ai-document-centre": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-financial-analysis": { auth: "private", roles: ["fs_compiler", "audit_manager", "audit_partner", "engagement_partner", "quality_control_reviewer", "admin", "owner"] },
+    "aar-ai-revenue-risk": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-expense-risk": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-journal-testing": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-earnings-quality": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-advanced-risk": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-findings": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-procedures": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-sampling": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-snapshots": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] },
+    "aar-ai-history": { auth: "private", roles: ["audit_staff", "senior_associate", "audit_manager", "audit_partner", "engagement_partner", "admin", "owner"] }
+  };
+
+  /* -------------------------------------------------------------------------
    * AAR_TITLES / AAR_SUBTITLES — header copy for each AAR screen. Mirrors the
    * shape of the local `titles` / `subtitles` maps in renderPractitionerScreenTitle.
    * ----------------------------------------------------------------------- */
@@ -87,6 +186,12 @@
       Object.assign(PR_NAV, AAR_NAV);
       merged.push("PR_NAV(+" + Object.keys(AAR_NAV).length + ")");
     } else { warn("PR_NAV/AAR_NAV not present — screen ids not merged"); }
+
+    // Also merge AI_NAV
+    if (typeof PR_NAV !== "undefined" && typeof AI_NAV !== "undefined") {
+      Object.assign(PR_NAV, AI_NAV);
+      merged.push("PR_NAV(+" + Object.keys(AI_NAV).length + " AI screens)");
+    }
   } catch (e) { warn("PR_NAV merge failed:", e && e.message); }
 
   try {
@@ -103,13 +208,23 @@
         AAR_NAV_MENU.forEach(function (group, idx) {
           PR_NAV_MENU.splice(insertIdx + idx, 0, group);
         });
-        merged.push("PR_NAV_MENU(+1 group at position " + insertIdx + ")");
+        merged.push("PR_NAV_MENU(AAR:+" + AAR_NAV_MENU.length + " at position " + insertIdx + ")");
       }
     } else { warn("PR_NAV_MENU/AAR_NAV_MENU not present — nav group not appended"); }
   } catch (e) { warn("PR_NAV_MENU merge failed:", e && e.message); }
 
+  // Also insert AI Navigation BEFORE Manager Tools
   try {
-    if (typeof PR_SCREEN_POLICY !== "undefined" && typeof AAR_SCREEN_POLICY !== "undefined") {
+    if (typeof PR_NAV_MENU !== "undefined" && Array.isArray(AI_NAV_MENU)) {
+      if (!PR_NAV_MENU.some(function (g) { return g && g.isParent && g.name === "AI Audit Intelligence"; })) {
+        PR_NAV_MENU.splice(insertIdx, 0, AI_NAV_MENU[0]);
+        merged.push("PR_NAV_MENU(AI:+1 group at position " + insertIdx + ")");
+      }
+    }
+  } catch (e) { warn("AI_NAV_MENU insert failed:", e && e.message); }
+
+  try {
+    if (typeof PR_SCREEN_POLICY !== "undefined" && typeof AI_SCREEN_POLICY !== "undefined") {
       Object.assign(PR_SCREEN_POLICY, AAR_SCREEN_POLICY);
       merged.push("PR_SCREEN_POLICY(+" + Object.keys(AAR_SCREEN_POLICY).length + ")");
     } else { warn("PR_SCREEN_POLICY/AAR_SCREEN_POLICY not present — role policy not merged"); }
