@@ -656,17 +656,30 @@
         ]);
 
         const mismatchRows = checks.flatMap((check) =>
-          (Array.isArray(check.mismatches) ? check.mismatches : []).map((mismatch) => [
-            aiEsc(mismatch.account || ""),
-            aiMoney(mismatch.ledger_derived),
-            aiMoney(mismatch.tb),
-            aiMoney(mismatch.difference),
-            aiEsc(check.period || "")
-          ])
+          (Array.isArray(check.mismatches) ? check.mismatches : []).map((mismatch) => {
+            const accountCode = mismatch.account || "";
+            const accountName = mismatch.account_name || accountCode || "Unnamed account";
+            return [
+              `<div><div class="font-medium">${aiEsc(accountName)}</div><div class="text-xs text-slate-500">${aiEsc(accountCode)}</div></div>`,
+              aiMoney(mismatch.ledger_derived),
+              aiMoney(mismatch.tb),
+              aiMoney(mismatch.difference),
+              aiEsc(check.period || "")
+            ];
+          })
         );
         const negativeBalanceChecks = checks.filter((check) =>
           check.check === "trial_balance_negative_balances" && Array.isArray(check.accounts));
-        const negativeAccounts = [...new Set(negativeBalanceChecks.flatMap((check) => check.accounts))];
+        const negativeAccounts = negativeBalanceChecks.flatMap((check) => {
+          if (Array.isArray(check.account_details) && check.account_details.length) {
+            return check.account_details;
+          }
+          // Backward compatibility with responses generated before account_details.
+          return check.accounts.map((account) => ({ account, account_name: account }));
+        });
+        const uniqueNegativeAccounts = [...new Map(
+          negativeAccounts.map((item) => [item.account, item])
+        ).values()];
 
         const derivedRows = Object.entries(derived).map(([key, value]) => [
           aiEsc(key.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase())),
@@ -713,12 +726,15 @@
 
           ${mismatchRows.length ? `
             <div class="panel-title mt-6">Trial balance reconciliation differences</div>
-            ${aiTable(["Account", "Ledger-derived", "Trial balance", "Difference", "Period"], mismatchRows)}
+            ${aiTable(["Account name / code", "Ledger-derived", "Trial balance", "Difference", "Period"], mismatchRows)}
           ` : ""}
 
-          ${negativeAccounts.length ? `
+          ${uniqueNegativeAccounts.length ? `
             <div class="panel-title mt-6">Accounts with negative closing balances</div>
-            <div class="flex flex-wrap gap-2 mt-2">${negativeAccounts.map((account) => `<span class="badge badge-warn">${aiEsc(account)}</span>`).join("")}</div>
+            <div class="flex flex-wrap gap-2 mt-2">${uniqueNegativeAccounts.map((item) =>
+              `<span class="badge badge-warn" title="${aiEsc(item.account || "")}">${aiEsc(item.account_name || item.account || "Unnamed account")}</span>`
+            ).join("")}</div>
+            <div class="text-xs text-slate-500 mt-2">Account codes are available on hover for reference.</div>
           ` : ""}
 
           <details class="mt-6">

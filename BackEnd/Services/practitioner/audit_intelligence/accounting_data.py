@@ -419,6 +419,22 @@ class AccountingDataAccess:
         checks: list[dict] = []
 
         tb = self.get_trial_balance(cur=cur)
+        # Resolve account codes to the authoritative descriptions in the client's
+        # existing chart of accounts. Keep codes in the payload for traceability.
+        coa_by_code = {
+            _s(row.get("code")): row
+            for row in self.get_coa(cur=cur)
+            if _s(row.get("code"))
+        }
+
+        def _account_details(code):
+            code = _s(code)
+            coa_row = coa_by_code.get(code) or {}
+            return {
+                "account": code,
+                "account_name": _s(coa_row.get("name")) or code,
+            }
+
         td = round(sum(_num(r["debit_total"]) for r in tb), 2)
         tc = round(sum(_num(r["credit_total"]) for r in tb), 2)
         checks.append({
@@ -458,7 +474,9 @@ class AccountingDataAccess:
         checks.append({
             "check": "trial_balance_negative_balances",
             "detail": f"{len(neg_tb)} accounts with negative closing balances",
+            # Preserve the original code-only field for API compatibility.
             "accounts": [r["account"] for r in neg_tb[:20]],
+            "account_details": [_account_details(r["account"]) for r in neg_tb[:20]],
             "ok": len(neg_tb) == 0,
         })
 
@@ -470,8 +488,10 @@ class AccountingDataAccess:
             for row in ptb["rows"]:
                 expected = tb_map.get(row["account_code"])
                 if expected is not None and abs(expected - row["closing"]) > 0.01:
+                    account_info = _account_details(row["account_code"])
                     mismatches.append({
-                        "account": row["account_code"],
+                        "account": account_info["account"],
+                        "account_name": account_info["account_name"],
                         "tb": expected, "ledger_derived": row["closing"],
                         "difference": round(expected - row["closing"], 2),
                     })
@@ -498,7 +518,9 @@ class AccountingDataAccess:
         checks.append({
             "check": "unsupported_account_mappings",
             "detail": f"{len(unknown)} account codes on journal lines not present in the chart of accounts",
+            # Keep the existing accounts array and add descriptions separately.
             "accounts": [_s(u.get("account_code")) for u in unknown],
+            "account_details": [_account_details(u.get("account_code")) for u in unknown],
             "ok": len(unknown) == 0,
         })
 
