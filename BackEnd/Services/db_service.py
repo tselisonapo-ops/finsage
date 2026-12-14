@@ -184893,134 +184893,187 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         return row
 
 
-    def payroll_run_calculate(
-        self,
-        company_id:int,
-        payroll_run_id:int,
-    )->dict:
-        company_id=int(company_id)
-        payroll_run_id=int(payroll_run_id)
-
-        run,employees=self._payroll_prepare_run(
-            company_id,
-            payroll_run_id,
-        )
-
-        eligibility=self.payroll_run_eligibility(
-            company_id,
-            payroll_run_id,
-        )
-
-        errors=eligibility.get("errors") or []
-
-        if errors:
-            raise ValueError(
-                "Payroll cannot be calculated: "
-                +"; ".join(errors)
-            )
-
-        tax_context = self.payroll_company_tax_context(
-            company_id,
-            run["payment_date"],
-        )
-
-        print(
-            "PAYROLL DEBUG TAX CONTEXT:",
-            {
-                "authority_code": tax_context.get("authority_code"),
-                "country_code": tax_context.get("country_code"),
-                "tax_year_id": tax_context.get("tax_year_id"),
-                "tax_year_label": tax_context.get("tax_year_label"),
-                "effective_from": tax_context.get("effective_from"),
-                "effective_to": tax_context.get("effective_to"),
-            },
-        )
-        if not tax_context:
-            raise ValueError(
-                "No payroll tax context is configured "
-                "for the payment date."
-            )
-
-        self._payroll_clear_run_results(
-            company_id,
-            payroll_run_id,
-        )
-
-        totals={
-            "gross":Decimal("0"),
-            "deductions":Decimal("0"),
-            "employer":Decimal("0"),
-            "net":Decimal("0"),
-        }
-
-        skipped=[]
-        calculated=0
-
-        for employee in employees:
-            result=self._payroll_calculate_employee(
-                company_id,
-                payroll_run_id,
-                run,
-                employee,
-                tax_context,
-            )
-
-            if result.get("skipped"):
-                skipped.append(result)
-                continue
-
-            totals["gross"]+=result["gross"]
-            totals["deductions"]+=result["deductions"]
-            totals["employer"]+=result["employer"]
-            totals["net"]+=result["net"]
-            calculated+=1
-
-        self._payroll_update_run_totals(
-            company_id,
-            payroll_run_id,
-            totals,
-        )
-
-        result=self.payroll_run_get(
-            company_id,
-            payroll_run_id,
-        )
-
-        result["calculated_employee_count"]=calculated
-        result["skipped_employees"]=skipped
-        result["eligibility_summary"]=(
-            eligibility.get("summary") or {}
-        )
-
-        result["defined_contribution_run"]=(
-            self.payroll_sync_defined_contribution_run(
-                company_id,
-                payroll_run_id,
-            )
-        )
-
-        self.payroll_run_audit_add(
-            company_id,
-            payroll_run_id,
-            "calculate",
-            from_status=run.get("status"),
-            to_status="calculated",
-            message=(
-                f"Calculated payroll for "
-                f"{calculated} employee(s)"
-            ),
-            metadata={
-                "version_no":int(run.get("version_no") or 1),
-                "calculated_employee_count":calculated,
-                "skipped_employee_count":len(skipped),
-                "gross":str(totals["gross"]),
-                "deductions":str(totals["deductions"]),
-                "employer":str(totals["employer"]),
-                "net":str(totals["net"]),
-            },
-        )
-
+    
+    def _get_project_labour_costs(self, company_id: int, period_end: str, total_gross: float) -> list:
+        """
+        Get project labour costs from approved timesheets for the payroll period.
+        Returns list of {project_id, project_name, total_cost, hours}.
+        """
+        company_id = int(company_id)
+        schema = self.company_schema(company_id)
+        
+        period = period_end or ""
+        
+        # Aggregate labour costs by project from approved timesheets
+        result = self.fetch_all(
+            f"""
+            SELECT
+                te.project_id,
+                p.project_name,
+                SUM(te.labour_cost) as total_cost,
+                SUM(te.hours) as total_hours,
+                COUNT(te.id) as entry_count
+            FROM {schema}.project_time_entries te
+            LEFT JOIN {schema}.projects p ON p.id = te.project_id AND p.company_id = te.company_id
+            WHERE te.company_id = %s
+            AND te.status = 'approved'
+            AND te.work_date <= %s
+            GROUP BY te.project_id, p.project_name
+            ORDER BY total_cost DESC
+            """,
+            (company_id, period)
+        ) or []
+        
         return result
+
+    def _get_project_expense_account(self, company_id: int, project_id: int) -> str | None:
+        """
+        Get the designated expense account for a project's labour costs.
+        Uses the project's cost_account_code field.
+        """
+        company_id = int(company_id)
+        project_id = int(project_id)
+        schema = self.company_schema(company_id)
+        
+        result = self.fetch_one(
+            f"""
+            SELECT cost_account_code
+            FROM {schema}.projects
+            WHERE company_id = %s AND id = %s
+            """,
+            (company_id, project_id)
+        )
+        
+        return result.get('cost_account_code') if result else None
+
+    def payroll_run_calculate(
+            self,
+            company_id:int,
+            payroll_run_id:int,
+        )->dict:
+            company_id=int(company_id)
+            payroll_run_id=int(payroll_run_id)
+
+            run,employees=self._payroll_prepare_run(
+                company_id,
+                payroll_run_id,
+            )
+
+            eligibility=self.payroll_run_eligibility(
+                company_id,
+                payroll_run_id,
+            )
+
+            errors=eligibility.get("errors") or []
+
+            if errors:
+                raise ValueError(
+                    "Payroll cannot be calculated: "
+                    +"; ".join(errors)
+                )
+
+            tax_context = self.payroll_company_tax_context(
+                company_id,
+                run["payment_date"],
+            )
+
+            print(
+                "PAYROLL DEBUG TAX CONTEXT:",
+                {
+                    "authority_code": tax_context.get("authority_code"),
+                    "country_code": tax_context.get("country_code"),
+                    "tax_year_id": tax_context.get("tax_year_id"),
+                    "tax_year_label": tax_context.get("tax_year_label"),
+                    "effective_from": tax_context.get("effective_from"),
+                    "effective_to": tax_context.get("effective_to"),
+                },
+            )
+            if not tax_context:
+                raise ValueError(
+                    "No payroll tax context is configured "
+                    "for the payment date."
+                )
+
+            self._payroll_clear_run_results(
+                company_id,
+                payroll_run_id,
+            )
+
+            totals={
+                "gross":Decimal("0"),
+                "deductions":Decimal("0"),
+                "employer":Decimal("0"),
+                "net":Decimal("0"),
+            }
+
+            skipped=[]
+            calculated=0
+
+            for employee in employees:
+                result=self._payroll_calculate_employee(
+                    company_id,
+                    payroll_run_id,
+                    run,
+                    employee,
+                    tax_context,
+                )
+
+                if result.get("skipped"):
+                    skipped.append(result)
+                    continue
+
+                totals["gross"]+=result["gross"]
+                totals["deductions"]+=result["deductions"]
+                totals["employer"]+=result["employer"]
+                totals["net"]+=result["net"]
+                calculated+=1
+
+            self._payroll_update_run_totals(
+                company_id,
+                payroll_run_id,
+                totals,
+            )
+
+            result=self.payroll_run_get(
+                company_id,
+                payroll_run_id,
+            )
+
+            result["calculated_employee_count"]=calculated
+            result["skipped_employees"]=skipped
+            result["eligibility_summary"]=(
+                eligibility.get("summary") or {}
+            )
+
+            result["defined_contribution_run"]=(
+                self.payroll_sync_defined_contribution_run(
+                    company_id,
+                    payroll_run_id,
+                )
+            )
+
+            self.payroll_run_audit_add(
+                company_id,
+                payroll_run_id,
+                "calculate",
+                from_status=run.get("status"),
+                to_status="calculated",
+                message=(
+                    f"Calculated payroll for "
+                    f"{calculated} employee(s)"
+                ),
+                metadata={
+                    "version_no":int(run.get("version_no") or 1),
+                    "calculated_employee_count":calculated,
+                    "skipped_employee_count":len(skipped),
+                    "gross":str(totals["gross"]),
+                    "deductions":str(totals["deductions"]),
+                    "employer":str(totals["employer"]),
+                    "net":str(totals["net"]),
+                },
+            )
+
+            return result
 
     def payroll_sync_defined_contribution_run(
         self,company_id:int,payroll_run_id:int,user_id=None
@@ -191045,12 +191098,63 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 "missing_mappings": sorted(set(missing)),
             }
 
-        add_line(
-            required["salary_expense"],
-            "Payroll gross salaries and wages",
-            debit=gross,
-            bucket="gross_pay",
-        )
+        # ---- Project labour allocation ----
+        # Check if we need to split payroll by project costs
+        # This can be enabled via company industry profile or context settings
+        project_ledger_enabled = False
+        if hasattr(self, 'get_company_context'):
+            try:
+                ctx = self.get_company_context(company_id) or {}
+                profile = ctx.get('industry_profile') or {}
+                project_ledger_enabled = profile.get('show_project_ledger', False)
+                ctx = ctx  # make available for other uses
+            except:
+                pass
+        
+        if project_ledger_enabled:
+            # Get project labour costs from approved timesheets
+            project_labour = self._get_project_labour_costs(company_id, run.get("period_end"), gross)
+            total_project_labour = sum(pl.get('total_cost', 0) for pl in project_labour) if project_labour else 0
+            admin_labour = gross - total_project_labour
+            
+            if admin_labour > 0:
+                add_line(
+                    required["salary_expense"],
+                    "Payroll - Administrative salaries",
+                    debit=admin_labour,
+                    bucket="admin_salaries",
+                )
+            
+            # Post project labour to individual project expense accounts
+            for pl in (project_labour or []):
+                proj_id = pl.get('project_id')
+                proj_name = pl.get('project_name', f'Project {proj_id}')
+                proj_cost = pl.get('total_cost', 0)
+                if proj_cost > 0:
+                    project_expense_account = self._get_project_expense_account(company_id, proj_id)
+                    if project_expense_account:
+                        add_line(
+                            project_expense_account,
+                            f"Payroll - Project {proj_name} labour",
+                            debit=proj_cost,
+                            bucket="project_labour",
+                        )
+                    else:
+                        # Fallback to generic project cost account
+                        add_line(
+                            required["salary_expense"],
+                            f"Payroll - Project {proj_name} labour (no expense account)",
+                            debit=proj_cost,
+                            bucket="project_labour",
+                        )
+        else:
+            # Original simple approach
+            add_line(
+                required["salary_expense"],
+                "Payroll gross salaries and wages",
+                debit=gross,
+                bucket="gross_pay",
+            )
 
         if other_employer_total > 0:
             employer_expense = mappings.get("employer_contribution_expense")

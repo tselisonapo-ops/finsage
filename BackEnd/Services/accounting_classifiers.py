@@ -254,13 +254,30 @@ def _classify_tb_row(row: Dict[str, Any]) -> str:
     if "income" in cat or "revenue" in cat or "sales" in cat:
         return "revenue"
 
-    # 🔹 ADD THIS RIGHT HERE
+    # 🔹 Cost of Sales - explicit category
     if "cost of sales" in cat or "cost of revenue" in cat or "cogs" in cat:
         return "cogs"
-
+    
+    # 🔹 Project Costs - construction/service business direct costs
+    # These should be Cost of Sales, not Operating Expenses
     if "expense" in cat:
         if "cost of sales" in sec or "cost of revenue" in sec or "cogs" in sec:
             return "cogs"
+        
+        # Additional heuristics for project/construction costs in expense category
+        # Check if this is a direct project cost that should be COGS
+        project_cost_patterns = [
+            "direct material", "materials consumed", "project materials",
+            "direct labour", "direct labor", "project labour", "construction labour",
+            "production labour", "production labor",
+            "direct subcontractor", "subcontractor cost", "subcontracted cost",
+            "equipment hire", "rental expense", "construction equipment",
+            "project transport", "project fuel", "project consumables"
+        ]
+        for pattern in project_cost_patterns:
+            if pattern in text:
+                return "cogs"
+        
         return "expense"
 
     # Keyword safety net

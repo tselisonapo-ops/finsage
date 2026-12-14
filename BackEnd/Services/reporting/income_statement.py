@@ -52,9 +52,13 @@ def get_pnl_full_v2(
 
     org_labels = rh.org_statement_labels(organization_type)
 
-    industry = ctx.get("industry")
-    sub_industry = ctx.get("sub_industry")
+    industry = ctx.get("industry") or org_labels.get("industry") or ""
+    sub_industry = ctx.get("sub_industry") or ""
     prof = ctx.get("industry_profile") or get_industry_profile(industry, sub_industry)
+    
+    # Project ledger settings for construction businesses
+    show_project_ledger = bool(prof.get("show_project_ledger", False))
+    project_ledger_enabled = show_project_ledger
 
     template = (template or "ifrs").lower()
     if template not in ("ifrs", "npo"):
@@ -250,11 +254,37 @@ def get_pnl_full_v2(
 
         return False
 
+    def _is_finance_cost(r: Dict[str, Any]) -> bool:
+        """Check if an expense is a finance cost (interest, lease, etc.)"""
+        k = ac._classify_tb_row(r)
+        if k not in ("expense", "finance"):
+            return False
+        
+        text = ac._row_text(r).lower()
+        # Keywords that indicate finance costs
+        finance_keywords = [
+            "interest", "lease", "finance charge", "loan interest",
+            "borrowing cost", "finance cost"
+        ]
+        return any(kw in text for kw in finance_keywords)
+
+    def _is_wip_account(r: Dict[str, Any]) -> bool:
+        """Check if an account is WIP that should not appear in P&L"""
+        text = ac._row_text(r).lower()
+        wip_keywords = [
+            "work in progress", "work-in-progress", "wip",
+            "construction in progress", "cip", "inventories"
+        ]
+        return any(kw in text for kw in wip_keywords)
+
     def _is_pnl_row(r: Dict[str, Any]) -> bool:
         if _is_manufacturing_row(r):
             return True
+        # WIP is balance sheet, not P&L
+        if _is_wip_account(r):
+            return False
         k = ac._classify_tb_row(r)
-        return k in ("revenue", "cogs", "expense", "other")
+        return k in ("revenue", "cogs", "expense", "other", "finance")
 
     cur_rows = [r for r in cur_rows if _is_pnl_row(r)]
     pri_rows = [r for r in pri_rows if _is_pnl_row(r)] if has_prior else []
@@ -265,13 +295,32 @@ def get_pnl_full_v2(
             "revenue": [],
             "cogs": [],
             "expense": [],
+            "finance": [],
             "other": [],
         }
         for r in rows:
             if _is_manufacturing_row(r):
                 groups["manufacturing"].append(r)
                 continue
+            # Skip WIP in P&L
+            if _is_wip_account(r):
+                continue
             k = ac._classify_tb_row(r)
+            # Move finance costs to separate section
+            if _is_finance_cost(r):
+                groups["finance"].append(r)
+                continue
+            # For construction, upgrade project costs from expense to cogs
+            if k == "expense":
+                text = ac._row_text(r).lower()
+                project_patterns = [
+                    "direct material", "materials consumed", "project materials",
+                    "direct labour", "direct labor", "project labour",
+                    "direct subcontractor", "subcontractor cost",
+                    "equipment hire", "project transport"
+                ]
+                if any(p in text for p in project_patterns):
+                    k = "cogs"
             if k in groups:
                 groups[k].append(r)
         return groups
@@ -531,14 +580,19 @@ def get_pnl_full_v2(
             rev_totals_cmp,
         )
 
-    # 4. Operating Expenses & Profit
-    _section(
-        "operating_expenses",
-        "Operating expenses",
-        exp_lines,
-        exp_total,
-        exp_totals_cmp,
-    )
+    # 4. Finance Costs (separate from operating expenses)
+    fin_lines, fin_total = _line_amounts_from_rows(cur_g.get("finance", []))
+    fin_totals_cmp = _comparison_amounts_for("finance") if has_prior else {}
+    if fin_total != 0 or fin_lines:
+        _section(
+            "finance_costs",
+            "Finance costs",
+            fin_lines,
+            fin_total,
+            fin_totals_cmp,
+        )
+    
+    # 5. Operating Profit (after finance costs)
     _section(
         "operating_profit",
         org_labels["operating_income"],

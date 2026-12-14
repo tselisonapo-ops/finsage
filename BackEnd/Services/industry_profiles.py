@@ -134,6 +134,10 @@ INDUSTRY_PROFILES: Dict[str, Dict[str, object]] = {
         "default_valuation": "fifo",
         "pnl_labels": {"cogs": "Direct project costs"},
         "uses_manufacturing": False,
+        "show_project_ledger": True,
+        "uses_project_timesheets": True,
+        "uses_project_expenses": True,
+        "labour_allocation_mode": "timesheet_based",
     },
 
     "Mining": {
