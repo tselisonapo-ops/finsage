@@ -635,14 +635,6 @@ def get_pnl_full_v2(
 
     # 7. Other Income/Expenses & Profit Before Tax
     _section(
-        org_labels["operating_income"],
-        [],
-        op_profit_cur,
-        _comparison_amounts_for("operating_profit"),
-    )
-
-    # 8. Other Income/Expenses & Profit Before Tax
-    _section(
         "other",
         "Other income/(expense)",
         oth_lines,
