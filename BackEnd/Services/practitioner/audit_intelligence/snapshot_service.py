@@ -402,26 +402,43 @@ def detect_changes(firm_company_id: int, engagement: dict, from_snapshot: Option
     # TB fingerprint change (any mode)
     from_hash = (from_snapshot or {}).get("content_hash")
     to_hash = to_snapshot.get("content_hash")
+    from_no = (from_snapshot or {}).get("snapshot_no")
+    to_no = to_snapshot.get("snapshot_no")
     if from_hash and to_hash and from_hash != to_hash:
         events.append({
             "from_snapshot_id": (from_snapshot or {}).get("id"),
             "to_snapshot_id": to_snapshot.get("id"),
             "change_type": "balance_change",
             "account_codes": [],
-            "summary": "Accounting population fingerprint changed between snapshots "
-                       "(balances or journals differ).",
+            "summary": f"Accounting population changed between snapshot #{from_no or '?'} "
+                       f"and snapshot #{to_no or '?'} (content hash differs).",
             "metrics": {"from_hash": from_hash, "to_hash": to_hash},
         })
 
     if not events:
-        events.append({
-            "from_snapshot_id": (from_snapshot or {}).get("id"),
-            "to_snapshot_id": to_snapshot.get("id"),
-            "change_type": "balance_change",
-            "account_codes": [],
-            "summary": "No accounting changes detected since the previous snapshot.",
-            "metrics": {"no_change": True},
-        })
+        if from_snapshot:
+            events.append({
+                "from_snapshot_id": from_snapshot.get("id"),
+                "to_snapshot_id": to_snapshot.get("id"),
+                "change_type": "balance_change",
+                "account_codes": [],
+                "summary": f"No accounting changes detected since snapshot #{from_no or '?'} "
+                           "(content hash unchanged).",
+                "metrics": {"no_change": True},
+            })
+        else:
+            # First version of this population — there IS no previous snapshot,
+            # so a "no changes since the previous snapshot" message would be
+            # misleading; record the baseline explicitly.
+            events.append({
+                "from_snapshot_id": None,
+                "to_snapshot_id": to_snapshot.get("id"),
+                "change_type": "baseline",
+                "account_codes": [],
+                "summary": f"Initial snapshot #{to_no or '?'} — accounting baseline "
+                           "established; no prior version exists to compare against.",
+                "metrics": {"baseline": True, "no_change": True},
+            })
     return events
 
 

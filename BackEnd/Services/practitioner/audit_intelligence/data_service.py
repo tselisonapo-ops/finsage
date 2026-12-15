@@ -181,6 +181,20 @@ class IntelligenceDataService:
             (company_id, engagement_id), cur=cur,
         )
 
+    def get_previous_snapshot(self, company_id, engagement_id, snapshot_no, cur=None):
+        """Latest snapshot with a snapshot_no LOWER than the given one.
+
+        get_latest_snapshot() returns the compared snapshot itself whenever it
+        is the newest version, which silently compared a snapshot against
+        itself; change detection needs the previous version instead."""
+        return self._fetch_one(
+            f"SELECT * FROM {self._sch(company_id)}.audit_ai_data_snapshots "
+            f"WHERE company_id=%s AND engagement_id=%s AND snapshot_no<%s "
+            f"AND COALESCE(is_active,TRUE)=TRUE "
+            f"ORDER BY snapshot_no DESC LIMIT 1",
+            (company_id, engagement_id, int(snapshot_no or 0)), cur=cur,
+        )
+
     def next_snapshot_no(self, company_id, engagement_id, cur=None) -> int:
         row = self._fetch_one(
             f"SELECT COALESCE(MAX(snapshot_no),0)+1 AS n FROM {self._sch(company_id)}.audit_ai_data_snapshots "

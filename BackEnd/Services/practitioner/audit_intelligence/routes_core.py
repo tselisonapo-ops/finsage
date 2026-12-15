@@ -137,18 +137,28 @@ def ai_snapshot_compare(cid: int, snap_id: int):
         to_snap = ai_data.get_snapshot(cid, snap_id)
         if not to_snap:
             return _json_err("Snapshot not found.", 404)
-        from_snap = ai_data.get_snapshot(cid, int(body.get("from_snapshot_id") or 0)) \
-            if body.get("from_snapshot_id") else ai_data.get_latest_snapshot(
-                cid, engagement_id, cur=None)
-        if from_snap and from_snap.get("id") == to_snap.get("id"):
-            from_snap = None
+        if body.get("from_snapshot_id"):
+            from_snap = ai_data.get_snapshot(cid, int(body.get("from_snapshot_id") or 0))
+            if from_snap and from_snap.get("id") == to_snap.get("id"):
+                from_snap = None
+        else:
+            # "Compare vs previous": resolve the latest snapshot OTHER than the
+            # one being compared. get_latest_snapshot() returned to_snap itself
+            # whenever it was the newest version, so the comparison ran against
+            # nothing and change events were recorded with from_snapshot_id NULL
+            # even when an earlier snapshot existed.
+            from_snap = ai_data.get_previous_snapshot(
+                cid, engagement_id, to_snap.get("snapshot_no"))
         events = detect_changes(cid, eng, from_snap, to_snap)
         created = 0
         impact = []
         with db_transaction() as (conn, cur):
             created = ai_data.create_change_events(cid, engagement_id, events, cur=cur)
         for ev in events:
-            impact.append(assess_change_impact(cid, engagement_id, ev))
+            # Impact mapping only makes sense for real accounting changes;
+            # baseline / no-change events are informational.
+            if not (ev.get("metrics") or {}).get("no_change"):
+                impact.append(assess_change_impact(cid, engagement_id, ev))
         actor = _actor(payload)
         _audit_aar(cid, actor, "compare_ai_snapshots", ENTITY, snap_id,
                    entity_ref=f"engagement={engagement_id}",
@@ -191,7 +201,25 @@ def ai_change_impact(cid: int, event_id: int):
         event = ai_data.get_change_event(cid, event_id)
         if not event:
             return _json_err("Change event not found.", 404)
-        impact = assess_change_impact(cid, engagement_id, event)
+        if (event.get("metrics") or {}).get("no_change"):
+            # Informational event (baseline / no detected changes): there is no
+            # accounting change to reassess, so skip the finding mapping (which
+            # would only echo "no findings affected") and record the
+            # acknowledgement.
+            impact = {
+                "affected_findings": [], "affected_procedure_ids": [],
+                "workpaper_ids": [], "audit_risk_ids": [],
+                "notification": {"audience": "audit_team", "recipients": [],
+                                 "message": "Informational change event — no accounting "
+                                            "changes detected; no reassessment required.",
+                                 "requires_reassessment": False,
+                                 "email_dispatch": False},
+                "needs_reassessment": False,
+                "notes": "Informational event — no accounting changes were detected, "
+                         "so no impact assessment is required.",
+            }
+        else:
+            impact = assess_change_impact(cid, engagement_id, event)
         actor = _actor(payload)
         with db_transaction() as (conn, cur):
             ai_data.update_change_event(cid, event_id, {

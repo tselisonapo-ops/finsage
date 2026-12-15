@@ -277,6 +277,35 @@
       `<div class="text-xs text-amber-700 mt-2">None of these documents contain parsed trial-balance / general-ledger data yet — the analytical engine needs a TB or GL (CSV/XLSX upload, or Re-parse after installing the server parsers).</div>`);
   }
 
+  // Human-readable snapshot record counts — replaces the raw JSON.stringify
+  // dump in the Records column ({"documents":1,"journals":0,...}).
+  function aiSnapRecords(s) {
+    const rc = s.record_counts || {};
+    if (String(s.mode || "") === "external") {
+      const tb = Number(rc.trial_balance_accounts || 0), j = Number(rc.journals || 0),
+        d = Number(rc.documents || 0);
+      if (!tb && !j) return `${d} doc(s) — text evidence only`;
+      return `TB ${tb} · GL journals ${j} · ${d} doc(s)`;
+    }
+    return `journals ${Number(rc.journals || 0)} · ledger rows ${Number(rc.ledger_rows || 0)}`;
+  }
+
+  // Readable change-event card — the snapshot-comparison modal used to dump
+  // the raw JSON array, including the misleading "no changes since the
+  // previous snapshot" baseline message.
+  function aiChangeEventCard(ev) {
+    const m = ev.metrics || {};
+    const badge = m.baseline
+      ? `<span class="badge badge-slate mt-2">baseline — first version recorded</span>`
+      : m.no_change ? `<span class="badge badge-slate mt-2">informational — nothing to reassess</span>`
+        : `<span class="badge badge-warn mt-2">review required</span>`;
+    return `<div class="mt-3 rounded-xl border border-slate-200 p-3">
+      <div class="text-sm font-medium">${aiEsc(String(ev.change_type || "").replace(/_/g, " "))}</div>
+      <div class="text-sm text-slate-600 mt-1">${aiEsc(ev.summary || "")}</div>
+      ${badge}
+    </div>`;
+  }
+
   function aiKpi(label, value, sub) {
     return `
       <div class="card p-4">
@@ -1261,22 +1290,34 @@
         const snaps = aiExtractRows(snapJson);
         const evJson = await aiFetch(root.AI_ENDPOINTS.aiChangeEvents(cid, { engagement_id: eid }), { method: "GET" });
         const events = aiExtractRows(evJson);
+        const minSnapNo = snaps.length
+          ? Math.min(...snaps.map((s) => Number(s.snapshot_no) || 0)) : 0;
         body.innerHTML = `
           ${aiTable(["#", "Mode", "Period end", "Status", "Records", "Hash", "Created", "Actions"],
             snaps.map((s) => [
               aiEsc("#" + s.snapshot_no), aiEsc(s.mode || ""), aiEsc(String(s.period_end || "").slice(0, 10)),
-              aiEsc(s.status || ""), aiEsc(JSON.stringify(s.record_counts || {}).slice(0, 60)),
+              aiEsc(s.status || ""), aiSnapRecords(s),
               aiEsc(String(s.content_hash || "").slice(0, 12) + "…"), aiEsc(fmtTime(s.created_at)),
-              `<button class="badge badge-slate" data-compare="${aiEsc(s.id)}">Compare vs previous</button>`
+              Number(s.snapshot_no) > minSnapNo
+                ? `<button class="badge badge-slate" data-compare="${aiEsc(s.id)}">Compare vs previous</button>`
+                : `<span class="text-xs text-slate-400">baseline — nothing earlier to compare</span>`
             ]), { emptyMessage: "No snapshots yet — create the first one above." })}
           <div class="panel-title mt-6">Change events</div>
           ${aiTable(["Type", "Summary", "Assessed", "Actions"],
-            events.map((ev) => [
-              aiEsc(String(ev.change_type || "").replace(/_/g, " ")),
-              aiEsc(ev.summary || ""),
-              ev.impact_assessed ? `<span class="badge badge-ok">Assessed</span>` : `<span class="badge badge-warn">Pending</span>`,
-              ev.impact_assessed ? "--" : `<button class="badge badge-brand" data-impact="${aiEsc(ev.id)}">Assess impact</button>`
-            ]), { emptyMessage: "No accounting changes detected between snapshots." })}
+            events.map((ev) => {
+              const informational = !!(ev.metrics || {}).no_change;
+              const assessedCell = ev.impact_assessed
+                ? `<span class="badge badge-ok">Assessed</span>`
+                : informational ? `<span class="badge badge-slate">Informational</span>`
+                  : `<span class="badge badge-warn">Pending</span>`;
+              const actionCell = (!ev.impact_assessed && !informational)
+                ? `<button class="badge badge-brand" data-impact="${aiEsc(ev.id)}">Assess impact</button>` : "--";
+              return [
+                aiEsc(String(ev.change_type || "").replace(/_/g, " ")),
+                aiEsc(ev.summary || ""),
+                assessedCell, actionCell
+              ];
+            }), { emptyMessage: "No accounting changes detected between snapshots." })}
         `;
         body.querySelectorAll("[data-compare]").forEach((btn) => {
           btn.addEventListener("click", async () => {
@@ -1285,9 +1326,14 @@
               const res = await aiFetch(root.AI_ENDPOINTS.aiSnapshotCompare(cid, btn.getAttribute("data-compare")), {
                 method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
               });
+              const evs = res.events || [];
               aiOpenModal("Snapshot comparison",
                 `<div class="text-sm">${aiEsc(String(res.change_events_created || 0))} change event(s) recorded.</div>
-                 <pre class="mt-3 text-xs whitespace-pre-wrap">${aiEsc(JSON.stringify(res.events || [], null, 2).slice(0, 4000))}</pre>`);
+                 ${evs.map((ev) => aiChangeEventCard(ev)).join("")}
+                 <details class="mt-3">
+                   <summary class="text-xs text-slate-500 cursor-pointer">Raw event data</summary>
+                   <pre class="mt-2 text-xs whitespace-pre-wrap text-slate-600">${aiEsc(JSON.stringify(evs, null, 2).slice(0, 4000))}</pre>
+                 </details>`);
               await load();
             } catch (err) { alert(err.message); btn.disabled = false; }
           });
