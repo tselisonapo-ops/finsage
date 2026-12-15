@@ -38056,7 +38056,7 @@ class DatabaseService:
         )
 
 
-    PAYROLL_MIGRATION_VERSION=7
+    PAYROLL_MIGRATION_VERSION=8
     def ensure_company_payroll(
         self,
         company_id:int,
@@ -39675,131 +39675,6 @@ class DatabaseService:
                 )
         );
 
-        CREATE TABLE IF NOT EXISTS {schema}.payroll_leave_liability_balances (
-            id BIGSERIAL PRIMARY KEY,
-            company_id INT NOT NULL,
-            employee_id BIGINT NOT NULL,
-            leave_type_id BIGINT NOT NULL,
-            opening_balance_days NUMERIC(9,4) NOT NULL DEFAULT 0,
-            accrued_days NUMERIC(9,4) NOT NULL DEFAULT 0,
-            taken_days NUMERIC(9,4) NOT NULL DEFAULT 0,
-            adjustment_days NUMERIC(9,4) NOT NULL DEFAULT 0,
-            closing_balance_days NUMERIC(9,4) NOT NULL DEFAULT 0,
-            daily_rate NUMERIC(18,4) NOT NULL DEFAULT 0,
-            liability_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            as_of_date DATE NOT NULL,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT {schema}_leave_liability_bal_company_emp_leave_fk
-                UNIQUE(company_id, employee_id, leave_type_id, as_of_date),
-            CONSTRAINT {schema}_leave_liability_bal_company_fk
-                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
-            CONSTRAINT {schema}_leave_liability_bal_employee_fk
-                FOREIGN KEY (employee_id) REFERENCES {schema}.payroll_employees(id) ON DELETE CASCADE,
-            CONSTRAINT {schema}_leave_liability_bal_leave_type_fk
-                FOREIGN KEY (leave_type_id) REFERENCES {schema}.payroll_leave_types(id) ON DELETE RESTRICT
-        );
-
-        CREATE TABLE IF NOT EXISTS {schema}.payroll_leave_liability_runs (
-            id BIGSERIAL PRIMARY KEY,
-            company_id INT NOT NULL,
-            reporting_date DATE NOT NULL,
-            period_start DATE NOT NULL,
-            period_end DATE NOT NULL,
-            opening_liability NUMERIC(18,2) NOT NULL DEFAULT 0,
-            current_service_cost NUMERIC(18,2) NOT NULL DEFAULT 0,
-            leave_taken_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            closing_liability NUMERIC(18,2) NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'calculated',
-            posted_journal_id BIGINT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT uq_payroll_leave_liability_run UNIQUE (company_id, reporting_date),
-            CONSTRAINT chk_payroll_leave_liability_status CHECK (status IN ('draft','calculated','approved','posted'))
-        );
-
-        CREATE TABLE IF NOT EXISTS {schema}.payroll_bonus_provision_runs (
-            id BIGSERIAL PRIMARY KEY,
-            company_id INT NOT NULL,
-            scheme_id BIGINT NOT NULL,
-            reporting_date DATE NOT NULL,
-            period_start DATE NOT NULL,
-            period_end DATE NOT NULL,
-            opening_provision NUMERIC(18,2) NOT NULL DEFAULT 0,
-            accrued_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            taken_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            closing_provision NUMERIC(18,2) NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'draft',
-            posted_journal_id BIGINT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT uq_payroll_bonus_provision_run UNIQUE (company_id, scheme_id, reporting_date),
-            CONSTRAINT chk_payroll_bonus_provision_status CHECK (status IN ('draft','calculated','approved','posted'))
-        );
-
-        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_runs (
-            id BIGSERIAL PRIMARY KEY,
-            company_id INT NOT NULL,
-            plan_id BIGINT NOT NULL,
-            reporting_date DATE NOT NULL,
-            period_start DATE NOT NULL,
-            period_end DATE NOT NULL,
-            opening_obligation NUMERIC(18,2) NOT NULL DEFAULT 0,
-            current_period_charge NUMERIC(18,2) NOT NULL DEFAULT 0,
-            benefits_paid NUMERIC(18,2) NOT NULL DEFAULT 0,
-            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            closing_obligation NUMERIC(18,2) NOT NULL DEFAULT 0,
-            status TEXT NOT NULL DEFAULT 'calculated',
-            posted_journal_id BIGINT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT uq_payroll_termination_benefit_run UNIQUE (company_id, plan_id, reporting_date),
-            CONSTRAINT chk_payroll_termination_benefit_status CHECK (status IN ('draft','calculated','approved','posted'))
-        );
-
-        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_assignments (
-            id BIGSERIAL PRIMARY KEY,
-            company_id INT NOT NULL,
-            run_id BIGINT NOT NULL,
-            employee_id BIGINT NOT NULL,
-            provision_type TEXT NOT NULL,
-            applicable_date DATE,
-            calculation_basis NUMERIC(18,4),
-            service_months INT,
-            daily_rate NUMERIC(18,4),
-            accrued_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            granted_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            settled_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            notes TEXT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT {schema}_termination_assign_company_run_emp_fk
-                UNIQUE(company_id, run_id, employee_id),
-            CONSTRAINT {schema}_termination_assign_company_fk
-                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
-            CONSTRAINT {schema}_termination_assign_run_fk
-                FOREIGN KEY (run_id) REFERENCES {schema}.payroll_termination_benefit_runs(id) ON DELETE CASCADE,
-            CONSTRAINT {schema}_termination_assign_employee_fk
-                FOREIGN KEY (employee_id) REFERENCES {schema}.payroll_employees(id) ON DELETE CASCADE,
-            CONSTRAINT {schema}_termination_assign_plan_fk
-                FOREIGN KEY (plan_id) REFERENCES {schema}.payroll_termination_plans(id) ON DELETE RESTRICT
-        );
-
-        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_settlements (
-            id BIGSERIAL PRIMARY KEY,
-            company_id INT NOT NULL,
-            assignment_id BIGINT NOT NULL,
-            settlement_date DATE NOT NULL,
-            settlement_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
-            payment_method TEXT,
-            journal_id BIGINT,
-            notes TEXT,
-            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-            CONSTRAINT {schema}_termination_settlement_company_fk
-                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
-            CONSTRAINT {schema}_termination_settlement_assignment_fk
-                FOREIGN KEY (assignment_id) REFERENCES {schema}.payroll_termination_benefit_assignments(id) ON DELETE CASCADE
-        );
-
-
-
         CREATE TABLE IF NOT EXISTS {schema}.employee_performance_reviews (
             id BIGSERIAL PRIMARY KEY,
 
@@ -41207,6 +41082,131 @@ class DatabaseService:
             ON {schema}.payroll_termination_plan_employees(
                 company_id,plan_id,employee_id
             );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_leave_liability_balances (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            employee_id BIGINT NOT NULL,
+            leave_type_id BIGINT NOT NULL,
+            opening_balance_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            accrued_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            taken_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            adjustment_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            closing_balance_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            daily_rate NUMERIC(18,4) NOT NULL DEFAULT 0,
+            liability_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            as_of_date DATE NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT {schema}_leave_liability_bal_company_emp_leave_fk
+                UNIQUE(company_id, employee_id, leave_type_id, as_of_date),
+            CONSTRAINT {schema}_leave_liability_bal_company_fk
+                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_leave_liability_bal_employee_fk
+                FOREIGN KEY (employee_id) REFERENCES {schema}.payroll_employees(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_leave_liability_bal_leave_type_fk
+                FOREIGN KEY (leave_type_id) REFERENCES {schema}.payroll_leave_types(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_leave_liability_runs (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            reporting_date DATE NOT NULL,
+            period_start DATE NOT NULL,
+            period_end DATE NOT NULL,
+            opening_liability NUMERIC(18,2) NOT NULL DEFAULT 0,
+            current_service_cost NUMERIC(18,2) NOT NULL DEFAULT 0,
+            leave_taken_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            closing_liability NUMERIC(18,2) NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'calculated',
+            posted_journal_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT uq_payroll_leave_liability_run UNIQUE (company_id, reporting_date),
+            CONSTRAINT chk_payroll_leave_liability_status CHECK (status IN ('draft','calculated','approved','posted'))
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_bonus_provision_runs (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            scheme_id BIGINT NOT NULL,
+            reporting_date DATE NOT NULL,
+            period_start DATE NOT NULL,
+            period_end DATE NOT NULL,
+            opening_provision NUMERIC(18,2) NOT NULL DEFAULT 0,
+            accrued_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            taken_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            closing_provision NUMERIC(18,2) NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'draft',
+            posted_journal_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT uq_payroll_bonus_provision_run UNIQUE (company_id, scheme_id, reporting_date),
+            CONSTRAINT chk_payroll_bonus_provision_status CHECK (status IN ('draft','calculated','approved','posted'))
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_runs (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            plan_id BIGINT NOT NULL,
+            reporting_date DATE NOT NULL,
+            period_start DATE NOT NULL,
+            period_end DATE NOT NULL,
+            opening_obligation NUMERIC(18,2) NOT NULL DEFAULT 0,
+            current_period_charge NUMERIC(18,2) NOT NULL DEFAULT 0,
+            benefits_paid NUMERIC(18,2) NOT NULL DEFAULT 0,
+            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            closing_obligation NUMERIC(18,2) NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'calculated',
+            posted_journal_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT uq_payroll_termination_benefit_run UNIQUE (company_id, plan_id, reporting_date),
+            CONSTRAINT chk_payroll_termination_benefit_status CHECK (status IN ('draft','calculated','approved','posted'))
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_assignments (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            run_id BIGINT NOT NULL,
+            employee_id BIGINT NOT NULL,
+            provision_type TEXT NOT NULL,
+            applicable_date DATE,
+            calculation_basis NUMERIC(18,4),
+            service_months INT,
+            daily_rate NUMERIC(18,4),
+            accrued_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            granted_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            settled_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT {schema}_termination_assign_company_run_emp_fk
+                UNIQUE(company_id, run_id, employee_id),
+            CONSTRAINT {schema}_termination_assign_company_fk
+                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_assign_run_fk
+                FOREIGN KEY (run_id) REFERENCES {schema}.payroll_termination_benefit_runs(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_assign_employee_fk
+                FOREIGN KEY (employee_id) REFERENCES {schema}.payroll_employees(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_assign_plan_fk
+                FOREIGN KEY (plan_id) REFERENCES {schema}.payroll_termination_plans(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_settlements (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            assignment_id BIGINT NOT NULL,
+            settlement_date DATE NOT NULL,
+            settlement_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            payment_method TEXT,
+            journal_id BIGINT,
+            notes TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT {schema}_termination_settlement_company_fk
+                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_settlement_assignment_fk
+                FOREIGN KEY (assignment_id) REFERENCES {schema}.payroll_termination_benefit_assignments(id) ON DELETE CASCADE
+        );
+
+
 
         CREATE TABLE IF NOT EXISTS {schema}.payroll_employee_benefit_journal_links (
             id BIGSERIAL PRIMARY KEY,
@@ -153480,7 +153480,10 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             )
 
         rows=self.fetch_all(f"""
-            SELECT
+            SELECT DISTINCT ON(
+                b.employee_id,
+                b.leave_type_id
+            )
                 e.id AS employee_id,
                 e.employee_no,
                 CONCAT_WS(
@@ -153492,21 +153495,21 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     AS department,
                 lt.code AS leave_type_code,
                 lt.name AS leave_type_name,
-                COALESCE(b.opening_balance_days,0)
+                COALESCE(b.opening_days,0)
                     AS opening_days,
                 COALESCE(b.accrued_days,0)
                     AS accrued_days,
                 COALESCE(b.taken_days,0)
                     AS taken_days,
-                COALESCE(b.adjustment_days,0)
+                COALESCE(b.adjusted_days,0)
                     AS adjustment_days,
-                COALESCE(b.closing_balance_days,0)
+                COALESCE(b.closing_days,0)
                     AS closing_days,
                 COALESCE(b.daily_rate,0)
                     AS daily_rate,
-                COALESCE(b.liability_amount,0)
+                COALESCE(b.closing_provision,0)
                     AS liability_amount
-            FROM {schema}.payroll_leave_liability_balances b
+            FROM {schema}.payroll_employee_leave_balances b
             JOIN {schema}.payroll_employees e
             ON e.company_id=b.company_id
             AND e.id=b.employee_id
@@ -153517,36 +153520,77 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             ON d.company_id=e.company_id
             AND d.id=e.department_id
             WHERE b.company_id=%s
-            AND b.as_of_date=%s
+            AND b.as_of_date<=%s
             ORDER BY
-                department,
-                e.employee_no,
-                lt.name;
+                b.employee_id,
+                b.leave_type_id,
+                b.as_of_date DESC;
         """,(
             company_id,
             as_of,
         ),cur=cur) or []
 
         movement=self.fetch_one(f"""
+            WITH period_runs AS (
+                SELECT
+                    r.id,
+                    r.reporting_date,
+                    r.total_opening_provision,
+                    r.total_closing_provision
+                FROM {schema}.payroll_leave_accrual_runs r
+                WHERE r.company_id=%s
+                AND r.reporting_date BETWEEN %s AND %s
+                AND r.status IN(
+                    'calculated',
+                    'approved',
+                    'posted'
+                )
+            ),
+            bounds AS (
+                SELECT
+                    (
+                        SELECT total_opening_provision
+                        FROM period_runs
+                        ORDER BY reporting_date ASC,id ASC
+                        LIMIT 1
+                    ) AS opening_liability,
+                    (
+                        SELECT total_closing_provision
+                        FROM period_runs
+                        ORDER BY reporting_date DESC,id DESC
+                        LIMIT 1
+                    ) AS closing_liability
+            ),
+            line_totals AS (
+                SELECT
+                    COALESCE(
+                        SUM(l.accrued_days*l.daily_rate),
+                        0
+                    ) AS current_service_cost,
+                    COALESCE(
+                        SUM(l.taken_days*l.daily_rate),
+                        0
+                    ) AS leave_taken_amount
+                FROM {schema}.payroll_leave_accrual_run_lines l
+                JOIN period_runs pr
+                ON pr.company_id=l.company_id
+                AND pr.id=l.run_id
+            )
             SELECT
-                COALESCE(SUM(opening_liability),0)
+                COALESCE(bounds.opening_liability,0)
                     AS opening_liability,
-                COALESCE(SUM(current_service_cost),0)
+                COALESCE(line_totals.current_service_cost,0)
                     AS current_service_cost,
-                COALESCE(SUM(leave_taken_amount),0)
+                COALESCE(line_totals.leave_taken_amount,0)
                     AS leave_taken_amount,
-                COALESCE(SUM(adjustment_amount),0)
+                COALESCE(bounds.closing_liability,0)
+                -COALESCE(bounds.opening_liability,0)
+                -COALESCE(line_totals.current_service_cost,0)
+                +COALESCE(line_totals.leave_taken_amount,0)
                     AS adjustment_amount,
-                COALESCE(SUM(closing_liability),0)
+                COALESCE(bounds.closing_liability,0)
                     AS closing_liability
-            FROM {schema}.payroll_leave_liability_runs
-            WHERE company_id=%s
-            AND reporting_date BETWEEN %s AND %s
-            AND status IN(
-                'calculated',
-                'approved',
-                'posted'
-            );
+            FROM bounds,line_totals;
         """,(
             company_id,
             date_from,
@@ -153818,35 +153862,99 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             )
 
         movement=self.fetch_one(f"""
+            WITH period_runs AS (
+                SELECT
+                    r.id,
+                    r.reporting_date,
+                    r.total_opening_liability,
+                    r.total_closing_liability
+                FROM {schema}.payroll_bonus_accrual_runs r
+                WHERE r.company_id=%s
+                AND r.reporting_date BETWEEN %s AND %s
+                AND r.status IN(
+                    'calculated',
+                    'approved',
+                    'posted'
+                )
+            ),
+            bounds AS (
+                SELECT
+                    (
+                        SELECT total_opening_liability
+                        FROM period_runs
+                        ORDER BY reporting_date ASC,id ASC
+                        LIMIT 1
+                    ) AS opening_provision,
+                    (
+                        SELECT total_closing_liability
+                        FROM period_runs
+                        ORDER BY reporting_date DESC,id DESC
+                        LIMIT 1
+                    ) AS closing_provision
+            ),
+            line_totals AS (
+                SELECT
+                    COALESCE(
+                        SUM(
+                            GREATEST(l.movement_amount,0)
+                        ),
+                        0
+                    ) AS charge_amount,
+                    COALESCE(
+                        SUM(
+                            ABS(LEAST(l.movement_amount,0))
+                        ),
+                        0
+                    ) AS reduction_amount
+                FROM {schema}.payroll_bonus_accrual_run_lines l
+                JOIN period_runs pr
+                ON pr.company_id=l.company_id
+                AND pr.id=l.run_id
+            ),
+            reversed_totals AS (
+                SELECT
+                    COALESCE(
+                        SUM(
+                            GREATEST(
+                                x.total_closing_liability,
+                                0
+                            )
+                        ),
+                        0
+                    ) AS amount_reversed
+                FROM {schema}.payroll_bonus_accrual_runs x
+                WHERE x.company_id=%s
+                AND x.reporting_date BETWEEN %s AND %s
+                AND x.status='reversed'
+            )
             SELECT
-                COALESCE(SUM(opening_provision),0)
+                COALESCE(bounds.opening_provision,0)
                     AS opening_provision,
-                COALESCE(SUM(current_period_charge),0)
+                COALESCE(line_totals.charge_amount,0)
                     AS current_period_charge,
-                COALESCE(SUM(amount_paid),0)
+                0
                     AS amount_paid,
-                COALESCE(SUM(amount_reversed),0)
+                COALESCE(reversed_totals.amount_reversed,0)
                     AS amount_reversed,
-                COALESCE(SUM(adjustment_amount),0)
+                COALESCE(line_totals.reduction_amount,0)
                     AS adjustment_amount,
-                COALESCE(SUM(closing_provision),0)
+                COALESCE(bounds.closing_provision,0)
                     AS closing_provision
-            FROM {schema}.payroll_bonus_accrual_runs
-            WHERE company_id=%s
-            AND reporting_date BETWEEN %s AND %s
-            AND status IN(
-                'calculated',
-                'approved',
-                'posted'
-            );
+            FROM bounds,line_totals,reversed_totals;
         """,(
+            company_id,
+            date_from,
+            date_to,
             company_id,
             date_from,
             date_to,
         ),cur=cur) or {}
 
         lines=self.fetch_all(f"""
-            SELECT
+            SELECT DISTINCT ON(
+                l.employee_id,
+                l.scheme_id
+            )
                 l.employee_id,
                 e.employee_no,
                 CONCAT_WS(
@@ -153858,26 +153966,28 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     AS department,
                 COALESCE(
                     s.code,
-                    l.scheme_code,
                     'BONUS'
                 ) AS scheme_code,
                 COALESCE(
                     s.name,
-                    l.scheme_name,
                     'Bonus scheme'
                 ) AS scheme_name,
                 COALESCE(l.eligible_remuneration,0)
                     AS eligible_remuneration,
-                COALESCE(l.bonus_rate,0)
-                    AS bonus_rate,
-                COALESCE(l.gross_bonus_amount,0)
+                CASE
+                    WHEN COALESCE(l.eligible_remuneration,0)<>0
+                    THEN l.closing_liability
+                         /l.eligible_remuneration*100
+                    ELSE 0
+                END AS bonus_rate,
+                COALESCE(l.expected_bonus,0)
                     AS gross_bonus_amount,
-                COALESCE(l.provision_amount,0)
+                COALESCE(l.closing_liability,0)
                     AS provision_amount
-            FROM {schema}.payroll_bonus_accrual_lines l
+            FROM {schema}.payroll_bonus_accrual_run_lines l
             JOIN {schema}.payroll_bonus_accrual_runs r
             ON r.company_id=l.company_id
-            AND r.id=l.bonus_accrual_run_id
+            AND r.id=l.run_id
             JOIN {schema}.payroll_employees e
             ON e.company_id=l.company_id
             AND e.id=l.employee_id
@@ -153886,7 +153996,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             AND d.id=e.department_id
             LEFT JOIN {schema}.payroll_bonus_schemes s
             ON s.company_id=l.company_id
-            AND s.id=l.bonus_scheme_id
+            AND s.id=l.scheme_id
             WHERE l.company_id=%s
             AND r.reporting_date<=%s
             AND r.status IN(
@@ -153894,25 +154004,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 'approved',
                 'posted'
             )
-            AND NOT EXISTS(
-                SELECT 1
-                FROM {schema}.payroll_bonus_accrual_runs r2
-                WHERE r2.company_id=r.company_id
-                    AND r2.reporting_date<=%s
-                    AND r2.reporting_date>r.reporting_date
-                    AND r2.status IN(
-                        'calculated',
-                        'approved',
-                        'posted'
-                    )
-            )
             ORDER BY
-                department,
-                scheme_name,
-                e.employee_no;
+                l.employee_id,
+                l.scheme_id,
+                r.reporting_date DESC,
+                r.id DESC;
         """,(
             company_id,
-            as_of,
             as_of,
         ),cur=cur) or []
 
@@ -155226,37 +155324,101 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             )
 
         movement=self.fetch_one(f"""
+            WITH plan_emp AS (
+                SELECT
+                    pe.measured_amount,
+                    pe.settled_amount,
+                    pe.payment_date,
+                    p.recognition_date,
+                    p.status,
+                    p.reversed_at
+                FROM {schema}.payroll_termination_plan_employees pe
+                JOIN {schema}.payroll_termination_plans p
+                ON p.company_id=pe.company_id
+                AND p.id=pe.plan_id
+                WHERE pe.company_id=%s
+            ),
+            active AS (
+                SELECT *
+                FROM plan_emp
+                WHERE status IN(
+                    'recognised',
+                    'part_settled',
+                    'settled'
+                )
+                AND recognition_date IS NOT NULL
+            )
             SELECT
-                COALESCE(SUM(opening_obligation),0)
-                    AS opening_obligation,
-                COALESCE(SUM(current_period_charge),0)
-                    AS current_period_charge,
-                COALESCE(SUM(benefits_paid),0)
-                    AS benefits_paid,
-                COALESCE(SUM(amount_reversed),0)
-                    AS amount_reversed,
-                COALESCE(SUM(adjustment_amount),0)
+                COALESCE((
+                    SELECT SUM(
+                        GREATEST(
+                            measured_amount
+                            -COALESCE(settled_amount,0),
+                            0
+                        )
+                    )
+                    FROM active
+                    WHERE recognition_date<%s
+                ),0) AS opening_obligation,
+                COALESCE((
+                    SELECT SUM(GREATEST(measured_amount,0))
+                    FROM active
+                    WHERE recognition_date>=%s
+                    AND recognition_date<=%s
+                ),0) AS current_period_charge,
+                COALESCE((
+                    SELECT SUM(
+                        GREATEST(
+                            COALESCE(settled_amount,0),
+                            0
+                        )
+                    )
+                    FROM active
+                    WHERE recognition_date<=%s
+                    AND COALESCE(
+                        payment_date,
+                        recognition_date
+                    ) BETWEEN %s AND %s
+                ),0) AS benefits_paid,
+                COALESCE((
+                    SELECT SUM(GREATEST(measured_amount,0))
+                    FROM plan_emp
+                    WHERE status='reversed'
+                    AND COALESCE(
+                        reversed_at::date,
+                        recognition_date
+                    ) BETWEEN %s AND %s
+                ),0) AS amount_reversed,
+                0
                     AS adjustment_amount,
-                COALESCE(SUM(closing_obligation),0)
-                    AS closing_obligation
-            FROM {schema}.payroll_termination_benefit_runs
-            WHERE company_id=%s
-            AND reporting_date BETWEEN %s AND %s
-            AND status IN(
-                'calculated',
-                'approved',
-                'posted'
-            );
+                COALESCE((
+                    SELECT SUM(
+                        GREATEST(
+                            measured_amount
+                            -COALESCE(settled_amount,0),
+                            0
+                        )
+                    )
+                    FROM active
+                    WHERE recognition_date<=%s
+                ),0) AS closing_obligation;
         """,(
             company_id,
             date_from,
+            date_from,
+            date_to,
+            date_to,
+            date_from,
+            date_to,
+            date_from,
+            date_to,
             date_to,
         ),cur=cur) or {}
 
         rows=self.fetch_all(f"""
             SELECT
-                a.id AS assignment_id,
-                a.employee_id,
+                pe.id AS assignment_id,
+                pe.employee_id,
                 e.employee_no,
                 CONCAT_WS(
                     ' ',
@@ -155266,60 +155428,48 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 COALESCE(d.name,'Unassigned')
                     AS department,
                 p.id AS plan_id,
-                p.code AS plan_code,
+                p.plan_no AS plan_code,
                 p.name AS plan_name,
-                p.benefit_type,
-                a.termination_date,
-                a.service_years,
-                a.monthly_remuneration,
-                a.gross_benefit_amount,
-                COALESCE(s.amount_paid,0)
+                p.plan_type AS benefit_type,
+                pe.termination_date,
+                pe.service_years,
+                pe.monthly_salary
+                    AS monthly_remuneration,
+                COALESCE(pe.measured_amount,0)
+                    AS gross_benefit_amount,
+                COALESCE(pe.settled_amount,0)
                     AS amount_paid,
                 GREATEST(
-                    COALESCE(a.gross_benefit_amount,0)
-                    -COALESCE(s.amount_paid,0),
+                    COALESCE(pe.measured_amount,0)
+                    -COALESCE(pe.settled_amount,0),
                     0
                 ) AS outstanding_obligation,
-                a.status
-            FROM {schema}.payroll_termination_benefit_assignments a
-            JOIN {schema}.payroll_termination_benefit_plans p
-            ON p.company_id=a.company_id
-            AND p.id=a.termination_benefit_plan_id
+                p.status
+            FROM {schema}.payroll_termination_plan_employees pe
+            JOIN {schema}.payroll_termination_plans p
+            ON p.company_id=pe.company_id
+            AND p.id=pe.plan_id
             JOIN {schema}.payroll_employees e
-            ON e.company_id=a.company_id
-            AND e.id=a.employee_id
+            ON e.company_id=pe.company_id
+            AND e.id=pe.employee_id
             LEFT JOIN {schema}.payroll_departments d
             ON d.company_id=e.company_id
             AND d.id=e.department_id
-            LEFT JOIN(
-                SELECT
-                    company_id,
-                    termination_assignment_id,
-                    SUM(amount) AS amount_paid
-                FROM {schema}.payroll_termination_benefit_settlements
-                WHERE company_id=%s
-                AND settlement_date<=%s
-                AND status IN('approved','posted')
-                GROUP BY
-                    company_id,
-                    termination_assignment_id
-            ) s
-            ON s.company_id=a.company_id
-            AND s.termination_assignment_id=a.id
-            WHERE a.company_id=%s
-            AND a.termination_date<=%s
-            AND a.status IN(
-                'approved',
-                'partially_paid',
-                'paid'
+            WHERE pe.company_id=%s
+            AND COALESCE(
+                pe.termination_date,
+                p.recognition_date
+            )<=%s
+            AND p.status IN(
+                'recognised',
+                'part_settled',
+                'settled'
             )
             ORDER BY
                 department,
                 p.name,
                 e.employee_no;
         """,(
-            company_id,
-            as_of,
             company_id,
             as_of,
         ),cur=cur) or []

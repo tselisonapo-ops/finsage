@@ -94,43 +94,14 @@ def payroll_employee_cost_disclosure(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=int(company_id),
-                note_key=
-                    "ias19_employee_cost_disclosure",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_employee_cost_disclosure_v1",
+                "payroll_employee_cost_disclosure_v2",
 
             "meta":{
                 **(period_meta or {}),
                 **(disclosure.get("meta") or {}),
-            },
-
-            "note":{
-                "note_key":
-                    "ias19_employee_cost_disclosure",
-                "note_title":
-                    note.get("note_title"),
-                "content_text":
-                    note.get("content_text"),
-                "system_draft":
-                    note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(
-                    note.get("is_custom")
-                ),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
 
             "disclosure":disclosure,
@@ -204,41 +175,13 @@ def payroll_leave_liability_disclosure(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=company_id,
-                note_key=
-                    "ias19_leave_liability_disclosure",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_leave_liability_v1",
+                "payroll_leave_liability_v2",
             "meta":{
                 **(period_meta or {}),
                 **(disclosure.get("meta") or {}),
-            },
-            "note":{
-                "note_key":
-                    "ias19_leave_liability_disclosure",
-                "note_title":
-                    note.get("note_title"),
-                "content_text":
-                    note.get("content_text"),
-                "system_draft":
-                    note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(
-                    note.get("is_custom")
-                ),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
             "disclosure":disclosure,
             "summary":
@@ -305,41 +248,13 @@ def payroll_bonus_provision_disclosure(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=company_id,
-                note_key=
-                    "ias19_bonus_provision_disclosure",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_bonus_provision_v1",
+                "payroll_bonus_provision_v2",
             "meta":{
                 **(period_meta or {}),
                 **(disclosure.get("meta") or {}),
-            },
-            "note":{
-                "note_key":
-                    "ias19_bonus_provision_disclosure",
-                "note_title":
-                    note.get("note_title"),
-                "content_text":
-                    note.get("content_text"),
-                "system_draft":
-                    note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(
-                    note.get("is_custom")
-                ),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
             "disclosure":disclosure,
             "summary":
@@ -406,41 +321,13 @@ def payroll_termination_benefits_disclosure(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=company_id,
-                note_key=
-                    "ias19_termination_benefits_disclosure",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_termination_benefits_v1",
+                "payroll_termination_benefits_v2",
             "meta":{
                 **(period_meta or {}),
                 **(disclosure.get("meta") or {}),
-            },
-            "note":{
-                "note_key":
-                    "ias19_termination_benefits_disclosure",
-                "note_title":
-                    note.get("note_title"),
-                "content_text":
-                    note.get("content_text"),
-                "system_draft":
-                    note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(
-                    note.get("is_custom")
-                ),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
             "disclosure":disclosure,
             "summary":
@@ -504,36 +391,13 @@ def payroll_defined_contribution_disclosure(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=company_id,
-                note_key=
-                    "ias19_defined_contribution_disclosure",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_defined_contribution_v1",
+                "payroll_defined_contribution_v2",
             "meta":{
                 **(meta or {}),
                 **(disclosure.get("meta") or {}),
-            },
-            "note":{
-                "note_key":
-                    "ias19_defined_contribution_disclosure",
-                "note_title":note.get("note_title"),
-                "content_text":note.get("content_text"),
-                "system_draft":note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(note.get("is_custom")),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
             "disclosure":disclosure,
             "summary":
@@ -599,36 +463,13 @@ def payroll_defined_benefit_disclosure(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=company_id,
-                note_key=
-                    "ias19_defined_benefit_disclosure",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_defined_benefit_v1",
+                "payroll_defined_benefit_v2",
             "meta":{
                 **(meta or {}),
                 **(disclosure.get("meta") or {}),
-            },
-            "note":{
-                "note_key":
-                    "ias19_defined_benefit_disclosure",
-                "note_title":note.get("note_title"),
-                "content_text":note.get("content_text"),
-                "system_draft":note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(note.get("is_custom")),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
             "disclosure":disclosure,
             "summary":
@@ -693,41 +534,13 @@ def payroll_employee_benefits_pack(
             )
         )
 
-        note=(
-            db_service
-            .get_or_build_financial_statement_note(
-                company_id=company_id,
-                note_key=
-                    "ias19_employee_benefits_pack",
-                period_from=date_from,
-                period_to=date_to,
-            )
-        )
-
         return jsonify({
             "ok":True,
             "route_version":
-                "payroll_employee_benefits_pack_v1",
+                "payroll_employee_benefits_pack_v2",
             "meta":{
                 **(meta or {}),
                 **(pack.get("meta") or {}),
-            },
-            "note":{
-                "note_key":
-                    "ias19_employee_benefits_pack",
-                "note_title":
-                    note.get("note_title"),
-                "content_text":
-                    note.get("content_text"),
-                "system_draft":
-                    note.get("system_draft"),
-                "source":note.get("source"),
-                "is_custom":bool(
-                    note.get("is_custom")
-                ),
-                "is_outdated":bool(
-                    note.get("is_outdated")
-                ),
             },
             "pack":pack,
             "summary":

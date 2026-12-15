@@ -36667,7 +36667,6 @@ function renderPayrollEmployeeCostDisclosureHTML(
   const summary=disclosure.summary||{};
   const sections=disclosure.sections||{};
   const totals=disclosure.totals||{};
-  const note=payload?.note||{};
 
   const moneyValue=value=>
     Number(value||0).toLocaleString(
@@ -36764,19 +36763,6 @@ function renderPayrollEmployeeCostDisclosureHTML(
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">
-          Disclosure wording
-        </h3>
-
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="card p-4 mb-4">
         <h3 class="font-bold mb-2">
@@ -36944,7 +36930,6 @@ function renderPayrollEmployeeCostDisclosureHTML(
 
 function renderPayrollLeaveLiabilityHTML(payload){
   const d=payload?.disclosure||payload||{};
-  const note=payload?.note||{};
   const summary=d.summary||{};
   const movement=d.movement||{};
   const sections=d.sections||{};
@@ -37017,18 +37002,6 @@ function renderPayrollLeaveLiabilityHTML(payload){
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">
-          Disclosure wording
-        </h3>
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="card p-4 mb-4">
         <h3 class="font-bold mb-2">
@@ -37124,7 +37097,6 @@ function renderPayrollLeaveLiabilityHTML(payload){
 
 function renderPayrollBonusProvisionHTML(payload){
   const d=payload?.disclosure||payload||{};
-  const note=payload?.note||{};
   const summary=d.summary||{};
   const movement=d.movement||{};
   const sections=d.sections||{};
@@ -37208,18 +37180,6 @@ function renderPayrollBonusProvisionHTML(payload){
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">
-          Disclosure wording
-        </h3>
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="card p-4 mb-4">
         <h3 class="font-bold mb-2">
@@ -37471,7 +37431,6 @@ function renderIFRS9DisclosureHTML(payload = {}) {
 
 function renderPayrollTerminationBenefitsHTML(payload){
   const d=payload?.disclosure||payload||{};
-  const note=payload?.note||{};
   const summary=d.summary||{};
   const movement=d.movement||{};
   const sections=d.sections||{};
@@ -37557,18 +37516,6 @@ function renderPayrollTerminationBenefitsHTML(payload){
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">
-          Disclosure wording
-        </h3>
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="card p-4 mb-4">
         <h3 class="font-bold mb-2">
@@ -37754,7 +37701,6 @@ function benefitTable(headers,rows){
 
 function renderPayrollDcDisclosureHTML(payload){
   const d=payload?.disclosure||payload||{};
-  const note=payload?.note||{};
   const s=d.summary||{};
   const plans=d.sections?.by_plan?.rows||[];
 
@@ -37795,16 +37741,6 @@ function renderPayrollDcDisclosureHTML(payload){
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">Disclosure wording</h3>
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="card p-4">
         <h3 class="font-bold mb-2">
@@ -37848,7 +37784,6 @@ function renderPayrollDcDisclosureHTML(payload){
 
 function renderPayrollDbDisclosureHTML(payload){
   const d=payload?.disclosure||payload||{};
-  const note=payload?.note||{};
   const s=d.summary||{};
   const plans=d.sections?.plans?.rows||[];
   const assumptions=
@@ -37899,16 +37834,6 @@ function renderPayrollDbDisclosureHTML(payload){
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">Disclosure wording</h3>
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="card p-4 mb-4">
         <h3 class="font-bold mb-2">
@@ -37981,7 +37906,6 @@ function renderPayrollDbDisclosureHTML(payload){
 
 function renderPayrollEmployeeBenefitsPackHTML(payload){
   const pack=payload?.pack||payload||{};
-  const note=payload?.note||{};
   const summary=pack.summary||{};
   const sections=pack.sections||{};
   const readiness=pack.readiness||{};
@@ -38073,19 +37997,6 @@ function renderPayrollEmployeeBenefitsPackHTML(payload){
         </div>
       </div>
 
-      <div class="card p-4 mb-4">
-        <h3 class="font-bold mb-2">
-          Disclosure wording
-        </h3>
-
-        <div class="whitespace-pre-wrap text-sm leading-6">
-          ${escapeHtml(
-            note.content_text||
-            note.system_draft||
-            ""
-          )}
-        </div>
-      </div>
 
       <div class="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-4">
         <div class="card p-4">
