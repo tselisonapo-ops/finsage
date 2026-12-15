@@ -132,6 +132,15 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
                 fs_texts.append({"document_id": doc_id, "file_name": doc.get("file_name"),
                                  "text": doc.get("parsed_text")})
 
+    if not tb_rows and not gl_rows and not parsed_texts:
+        # A snapshot with no parsed datasets and no evidence text would render
+        # empty and dead-end the Mode B workflow — refuse it with the fix
+        # spelled out (the UI shows this message under the assemble button).
+        raise ValueError("None of the selected documents contain parsed data yet. "
+                         "Upload a trial balance or general ledger as CSV/XLSX — or install "
+                         "the server parsers (pdfplumber / python-docx / pytesseract), "
+                         "re-parse the documents, then assemble the snapshot.")
+
     tb_agg = _aggregate_tb(tb_rows)
     dataset = {
         "mode": "external",

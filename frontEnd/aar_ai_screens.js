@@ -210,6 +210,73 @@
     return `<span class="${AI_STATUS_CLASSES[String(status || "").toLowerCase()] || "badge badge-slate"}">${aiEsc(String(status || "--").replace(/_/g, " "))}</span>`;
   }
 
+  const AI_DOC_STATUS_CLASSES = {
+    parsed: "badge badge-ok", text_parsed: "badge badge-slate",
+    needs_review: "badge badge-warn", failed: "badge badge-danger",
+    pending: "badge badge-slate", skipped: "badge badge-slate"
+  };
+  function aiDocStatusBadge(status) {
+    return `<span class="${AI_DOC_STATUS_CLASSES[String(status || "").toLowerCase()] || "badge badge-slate"}">${aiEsc(String(status || "--").replace(/_/g, " "))}</span>`;
+  }
+
+  // Human-readable parse outcome for the Documents table — replaces the raw
+  // JSON.stringify(…) dump, and surfaces the FIRST warning in full (the old
+  // 90-char slice cut off the actionable part, e.g. which parser is missing).
+  function aiDocParseSummary(d) {
+    const ps = d.parsed_summary || {};
+    const t = ps.totals || {};
+    const parts = [];
+    if (String(ps.layout || "") === "trial_balance" && (t.rows || 0) > 0) {
+      parts.push(`Trial balance — ${t.rows} account(s), Dr ${aiMoney(t.debit)} / Cr ${aiMoney(t.credit)}`);
+    } else if (String(ps.layout || "") === "general_ledger" && (t.journals || 0) > 0) {
+      parts.push(`General ledger — ${t.journals} journal(s), Dr ${aiMoney(t.debit)} / Cr ${aiMoney(t.credit)}`);
+    } else if (ps.text_chars || (d.parsed_text || "").length) {
+      parts.push("Text evidence only — no trial-balance / general-ledger layout detected");
+    }
+    const warns = Array.isArray(ps.warnings) ? ps.warnings : [];
+    let html = parts.length ? `<div>${aiEsc(parts[0])}</div>` : "";
+    if (warns.length) {
+      html += `<div class="text-rose-600 mt-1">${aiEsc(warns[0])}</div>`;
+      if (warns.length > 1) html += `<div class="text-slate-400 mt-1">+ ${warns.length - 1} more warning(s)</div>`;
+    }
+    return html || "--";
+  }
+
+  // What a document can contribute to an external snapshot:
+  //   tb / gl → parsed dataset feeding the analytical engine
+  //   text    → evidence text (FS-vs-TB consistency signals, non-financial indicators)
+  function aiDocEligibility(d) {
+    const ps = d.parsed_summary || {};
+    const t = ps.totals || {};
+    const layout = String(ps.layout || "");
+    if (layout === "trial_balance" && (t.rows || 0) > 0) return "tb";
+    if (layout === "general_ledger" && (t.journals || 0) > 0) return "gl";
+    if (ps.text_chars || (d.parsed_text || "").length) return "text";
+    return null;
+  }
+
+  // Snapshot document picker: checkbox per document, dataset documents
+  // pre-selected, unparseable ones disabled with the reason spelled out.
+  function aiSnapDocList(docs) {
+    if (!docs.length) {
+      return `<div class="text-sm text-slate-400">No documents uploaded yet — uploaded documents will be listed here.</div>`;
+    }
+    const kinds = { tb: "Trial balance", gl: "General ledger", text: "Text evidence" };
+    const rows = docs.map((d) => {
+      const kind = aiDocEligibility(d);
+      const on = kind === "tb" || kind === "gl";
+      const label = kind ? kinds[kind] : "Not parsed";
+      return `<label class="flex items-center gap-2 text-sm ${kind ? "text-slate-700" : "text-slate-400"}">
+        <input type="checkbox" class="aiSnapDoc" value="${aiEsc(d.id)}" ${on ? "checked" : ""} ${kind ? "" : "disabled"}>
+        <span>#${aiEsc(String(d.id))} ${aiEsc(d.file_name || "")}</span>
+        <span class="badge badge-slate">${aiEsc(label)}</span>
+      </label>`;
+    }).join("");
+    const anyDataset = docs.some((d) => ["tb", "gl"].includes(aiDocEligibility(d)));
+    return rows + (anyDataset ? "" :
+      `<div class="text-xs text-amber-700 mt-2">None of these documents contain parsed trial-balance / general-ledger data yet — the analytical engine needs a TB or GL (CSV/XLSX upload, or Re-parse after installing the server parsers).</div>`);
+  }
+
   function aiKpi(label, value, sub) {
     return `
       <div class="card p-4">
@@ -471,6 +538,8 @@
         const json = await aiFetch(root.AI_ENDPOINTS.aiDocuments(cid, { engagement_id: eid }), { method: "GET" });
         const docs = aiExtractRows(json);
         const categories = json.categories || [];
+        const parsers = json.parsers || {};
+        const missingParsers = Object.keys(parsers).filter((k) => !parsers[k]);
         body.innerHTML = `
           <div class="panel-title">Upload document</div>
           <div class="mt-2 grid grid-cols-1 md:grid-cols-4 gap-3 items-end">
@@ -485,12 +554,20 @@
             <div><button id="aiDocUpload" class="badge badge-brand w-full">Upload & Parse</button>
               <div id="aiDocUploadMsg" class="text-xs mt-1"></div></div>
           </div>
+          <div class="text-xs text-slate-500 mt-2">Trial balances and general ledgers parse best as CSV/XLSX — those datasets feed the analytical engine. PDF, DOCX and images are always stored and hashed as evidence; their text is extracted only when the server parsers are available.</div>
+          ${missingParsers.length ? `
+          <div class="text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-xl p-3 mt-3">
+            <b>Server parsers not installed:</b> ${aiEsc(missingParsers.join(", "))}.
+            Files still upload and are hashed, but their content is not extracted, so affected
+            documents stay in "needs review". Install the packages on the server
+            (pip install pdfplumber openpyxl python-docx pytesseract) and use Re-parse on the documents.
+          </div>` : ""}
           <div class="panel-title mt-6">Documents</div>
           <div id="aiDocsTable"></div>
           <div class="panel-title mt-6">External snapshot</div>
-          <div class="panel-subtitle mt-1">Assemble a snapshot from parsed trial-balance / general-ledger documents so the analytical engine can run on external data.</div>
-          <div class="mt-2 flex gap-2 items-center flex-wrap">
-            <input id="aiSnapDocs" placeholder="Comma-separated document IDs (e.g. 1,2)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
+          <div class="panel-subtitle mt-1">Assemble a snapshot from the parsed documents so the analytical engine can run on external data. Trial-balance / general-ledger documents feed the analysis; text-evidence documents contribute consistency signals only.</div>
+          <div id="aiSnapDocsWrap" class="mt-2 space-y-1">${aiSnapDocList(docs)}</div>
+          <div class="mt-3 flex gap-2 items-center flex-wrap">
             <input id="aiSnapPeriod" type="date" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
             <button id="aiSnapBuild" class="badge badge-brand">Assemble External Snapshot</button>
             <div id="aiSnapMsg" class="text-xs"></div>
@@ -501,8 +578,8 @@
           docs.map((d) => [
             aiEsc("#" + d.id), aiEsc(d.file_name || ""),
             aiEsc(String(d.category || "").replace(/_/g, " ")),
-            aiEsc(d.parse_status || ""),
-            aiEsc(Object.keys(d.parsed_summary || {}).length ? JSON.stringify(d.parsed_summary).slice(0, 90) : "--"),
+            aiDocStatusBadge(d.parse_status),
+            aiDocParseSummary(d),
             aiEsc(d.period_label || ""),
             `<button class="badge badge-slate" data-reparse="${aiEsc(d.id)}">Re-parse</button>`
           ]), { emptyMessage: "No documents uploaded yet for this engagement." });
@@ -543,9 +620,13 @@
 
         document.getElementById("aiSnapBuild")?.addEventListener("click", async () => {
           const msg = document.getElementById("aiSnapMsg");
-          const raw = document.getElementById("aiSnapDocs").value || "";
-          const ids = raw.split(",").map((s) => parseInt(s.trim(), 10)).filter((n) => !isNaN(n));
-          if (!ids.length) { aiActionMsg(msg, "Enter document IDs.", false); return; }
+          const ids = Array.from(body.querySelectorAll(".aiSnapDoc:checked"))
+            .map((el) => parseInt(el.value, 10)).filter((n) => !isNaN(n));
+          if (!ids.length) {
+            aiActionMsg(msg, "Select at least one document with parsed data "
+              + "(trial balance / general ledger / text evidence).", false);
+            return;
+          }
           try {
             await aiFetch(root.AI_ENDPOINTS.aiExternalSnapshot(cid), {
               method: "POST",

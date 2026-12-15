@@ -65,6 +65,23 @@ def _client_company_name(target_company_id) -> str | None:
         return None
 
 
+def _parser_availability() -> dict:
+    """Which optional document parsers are importable on this server.
+
+    Missing packages never block an upload (files are always stored + hashed)
+    but leave PDF/DOCX/image documents in needs_review until installed, so the
+    document centre reports them instead of failing with a truncated warning."""
+    out = {}
+    for key, mod in (("pdfplumber", "pdfplumber"), ("openpyxl", "openpyxl"),
+                     ("docx", "docx"), ("pytesseract", "pytesseract")):
+        try:
+            __import__(mod)
+            out[key] = True
+        except Exception:
+            out[key] = False
+    return out
+
+
 @bp.route("/api/companies/<int:cid>/ai-audit/data-sources", methods=["GET", "OPTIONS"])
 def ai_data_sources(cid: int):
     """Mode status: integrated client link or external documents (plan §11.1 #2)."""
@@ -134,7 +151,8 @@ def ai_documents(cid: int):
             category = _query_str("category")
             return _json_ok({"documents": ai_data.list_documents(cid, engagement_id,
                                                                  category=category or None),
-                             "categories": DOCUMENT_CATEGORIES})
+                             "categories": DOCUMENT_CATEGORIES,
+                             "parsers": _parser_availability()})
         # POST — multipart upload
         if "file" not in request.files:
             return _json_err("A file part is required.", 400)
@@ -244,6 +262,8 @@ def ai_external_snapshot(cid: int):
                           "record_counts": snap.get("record_counts")},
                    message="External-mode snapshot assembled from parsed documents")
         return _json_ok({"snapshot": snap}, 201)
+    except ValueError as e:
+        return _json_err(str(e), 400)
     except Exception as e:
         current_app.logger.exception("ai_external_snapshot failed")
         return _json_err(str(e), 500)
