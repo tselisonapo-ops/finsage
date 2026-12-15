@@ -434,6 +434,7 @@ def get_pnl_full_v2(
     rev_lines, rev_total   = _line_amounts_from_rows(cur_g["revenue"])
     cogs_lines, cogs_total = _line_amounts_from_rows(cur_g["cogs"])
     exp_lines, exp_total   = _line_amounts_from_rows(cur_g["expense"])
+    fin_lines, fin_total   = _line_amounts_from_rows(cur_g.get("finance", []))
     oth_lines, oth_total   = _line_amounts_from_rows(cur_g["other"])
 
     def _total_for_group(key: str, group_name: str) -> float:
@@ -582,7 +583,6 @@ def get_pnl_full_v2(
         )
 
     # 4. Finance Costs (separate from operating expenses)
-    fin_lines, fin_total = _line_amounts_from_rows(cur_g.get("finance", []))
     fin_totals_cmp = _comparison_amounts_for("finance") if has_prior else {}
     if fin_total != 0 or fin_lines:
         _section(
