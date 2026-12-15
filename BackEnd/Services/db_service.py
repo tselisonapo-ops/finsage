@@ -125,6 +125,9 @@ if not DB_CONNECTION_STRING:
 
 
 def _note_hash(text: str) -> str:
+    import json
+    if isinstance(text, dict):
+        text = json.dumps(text, sort_keys=True, separators=(',', ':'))
     return hashlib.sha256((text or "").encode("utf-8")).hexdigest()
 
 
@@ -39671,6 +39674,131 @@ class DatabaseService:
                     )
                 )
         );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_leave_liability_balances (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            employee_id BIGINT NOT NULL,
+            leave_type_id BIGINT NOT NULL,
+            opening_balance_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            accrued_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            taken_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            adjustment_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            closing_balance_days NUMERIC(9,4) NOT NULL DEFAULT 0,
+            daily_rate NUMERIC(18,4) NOT NULL DEFAULT 0,
+            liability_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            as_of_date DATE NOT NULL,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT {schema}_leave_liability_bal_company_emp_leave_fk
+                UNIQUE(company_id, employee_id, leave_type_id, as_of_date),
+            CONSTRAINT {schema}_leave_liability_bal_company_fk
+                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_leave_liability_bal_employee_fk
+                FOREIGN KEY (employee_id) REFERENCES {schema}.payroll_employees(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_leave_liability_bal_leave_type_fk
+                FOREIGN KEY (leave_type_id) REFERENCES {schema}.payroll_leave_types(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_leave_liability_runs (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            reporting_date DATE NOT NULL,
+            period_start DATE NOT NULL,
+            period_end DATE NOT NULL,
+            opening_liability NUMERIC(18,2) NOT NULL DEFAULT 0,
+            current_service_cost NUMERIC(18,2) NOT NULL DEFAULT 0,
+            leave_taken_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            closing_liability NUMERIC(18,2) NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'calculated',
+            posted_journal_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT uq_payroll_leave_liability_run UNIQUE (company_id, reporting_date),
+            CONSTRAINT chk_payroll_leave_liability_status CHECK (status IN ('draft','calculated','approved','posted'))
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_bonus_provision_runs (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            scheme_id BIGINT NOT NULL,
+            reporting_date DATE NOT NULL,
+            period_start DATE NOT NULL,
+            period_end DATE NOT NULL,
+            opening_provision NUMERIC(18,2) NOT NULL DEFAULT 0,
+            accrued_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            taken_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            closing_provision NUMERIC(18,2) NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'draft',
+            posted_journal_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT uq_payroll_bonus_provision_run UNIQUE (company_id, scheme_id, reporting_date),
+            CONSTRAINT chk_payroll_bonus_provision_status CHECK (status IN ('draft','calculated','approved','posted'))
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_runs (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            plan_id BIGINT NOT NULL,
+            reporting_date DATE NOT NULL,
+            period_start DATE NOT NULL,
+            period_end DATE NOT NULL,
+            opening_obligation NUMERIC(18,2) NOT NULL DEFAULT 0,
+            current_period_charge NUMERIC(18,2) NOT NULL DEFAULT 0,
+            benefits_paid NUMERIC(18,2) NOT NULL DEFAULT 0,
+            adjustment_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            closing_obligation NUMERIC(18,2) NOT NULL DEFAULT 0,
+            status TEXT NOT NULL DEFAULT 'calculated',
+            posted_journal_id BIGINT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT uq_payroll_termination_benefit_run UNIQUE (company_id, plan_id, reporting_date),
+            CONSTRAINT chk_payroll_termination_benefit_status CHECK (status IN ('draft','calculated','approved','posted'))
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_assignments (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            run_id BIGINT NOT NULL,
+            employee_id BIGINT NOT NULL,
+            provision_type TEXT NOT NULL,
+            applicable_date DATE,
+            calculation_basis NUMERIC(18,4),
+            service_months INT,
+            daily_rate NUMERIC(18,4),
+            accrued_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            granted_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            settled_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            notes TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT {schema}_termination_assign_company_run_emp_fk
+                UNIQUE(company_id, run_id, employee_id),
+            CONSTRAINT {schema}_termination_assign_company_fk
+                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_assign_run_fk
+                FOREIGN KEY (run_id) REFERENCES {schema}.payroll_termination_benefit_runs(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_assign_employee_fk
+                FOREIGN KEY (employee_id) REFERENCES {schema}.payroll_employees(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_assign_plan_fk
+                FOREIGN KEY (plan_id) REFERENCES {schema}.payroll_termination_plans(id) ON DELETE RESTRICT
+        );
+
+        CREATE TABLE IF NOT EXISTS {schema}.payroll_termination_benefit_settlements (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            assignment_id BIGINT NOT NULL,
+            settlement_date DATE NOT NULL,
+            settlement_amount NUMERIC(18,2) NOT NULL DEFAULT 0,
+            payment_method TEXT,
+            journal_id BIGINT,
+            notes TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            CONSTRAINT {schema}_termination_settlement_company_fk
+                FOREIGN KEY (company_id) REFERENCES public.companies(id) ON DELETE CASCADE,
+            CONSTRAINT {schema}_termination_settlement_assignment_fk
+                FOREIGN KEY (assignment_id) REFERENCES {schema}.payroll_termination_benefit_assignments(id) ON DELETE CASCADE
+        );
+
+
 
         CREATE TABLE IF NOT EXISTS {schema}.employee_performance_reviews (
             id BIGSERIAL PRIMARY KEY,
@@ -154091,6 +154219,13 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         schema = self.company_schema(company_id)
 
         payload_json = payload_json or {}
+
+        # Notes columns are TEXT: serialise dict/list values defensively.
+        if isinstance(content_text, (dict, list)):
+            content_text = json.dumps(content_text, default=str, indent=2)
+        if isinstance(system_draft, (dict, list)):
+            system_draft = json.dumps(system_draft, default=str, indent=2)
+
         last_generated_hash = _note_hash(system_draft or content_text or "")
 
         row = self.fetch_one(
@@ -154851,7 +154986,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_employee_cost_disclosure":(
                 "Employee benefit expense",
                 lambda:
-                    self.build_payroll_employee_cost_disclosure(
+                    self.build_payroll_employee_cost_note_text(
                         company_id,
                         period_from,
                         period_to,
@@ -154874,7 +155009,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_bonus_provision_disclosure":(
                 "Bonus provision",
                 lambda:
-                    self.build_payroll_bonus_provision_disclosure(
+                    self.build_payroll_bonus_provision_note_text(
                         company_id,
                         period_from,
                         period_to,
@@ -154898,7 +155033,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_termination_benefits_disclosure":(
                 "Termination benefit obligation",
                 lambda:
-                    self.build_payroll_termination_benefits_disclosure(
+                    self.build_payroll_termination_benefits_note_text(
                         company_id,
                         period_from,
                         period_to,
@@ -154921,7 +155056,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_defined_contribution_disclosure":(
                 "Defined-contribution plans",
                 lambda:
-                    self.build_payroll_defined_contribution_disclosure(
+                    self.build_payroll_defined_contribution_note_text(
                         company_id,
                         period_from,
                         period_to,
@@ -154944,7 +155079,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_defined_benefit_disclosure":(
                 "Defined-benefit plans",
                 lambda:
-                    self.build_payroll_defined_benefit_disclosure(
+                    self.build_payroll_defined_benefit_note_text(
                         company_id,
                         period_from,
                         period_to,
@@ -155002,7 +155137,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_leave_liability_disclosure":(
                 "Leave pay liability",
                 lambda:
-                    self.build_payroll_leave_liability_disclosure(
+                    self.build_payroll_leave_liability_note_text(
                         company_id,
                         period_from,
                         period_to,
@@ -155017,6 +155152,22 @@ Intangible assets are derecognised on disposal or when no future economic benefi
 
         note_title, builder = builders[note_key]
         system_draft = builder()
+
+        # Note columns are TEXT: serialise any dict/list draft a
+        # builder may return and keep the structured payload in
+        # payload_json (fixes psycopg2 "can't adapt type 'dict'").
+        payload_json = {"auto_created": True}
+        if isinstance(system_draft, (dict, list)):
+            payload_json = {
+                "auto_created": True,
+                "payload": system_draft,
+            }
+            system_draft = json.dumps(
+                system_draft,
+                default=str,
+                indent=2,
+            )
+
         generated_hash = _note_hash(system_draft)
 
         existing = self.get_financial_statement_note(
@@ -155047,7 +155198,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             system_draft=system_draft,
             source="system",
             is_custom=False,
-            payload_json={"auto_created": True},
+            payload_json=payload_json,
             cur=cur,
         )
 
@@ -157035,6 +157186,339 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             ])
 
         return "\n".join(lines)
+
+    def ias41_disclosure_report(
+        self,
+        company_id: int,
+        date_from: date,
+        date_to: date,
+        *,
+        as_of: date | None = None,
+        cur=None,
+    ) -> Dict[str, Any]:
+        """
+        Build IAS 41 Agriculture Disclosure report for financial statements.
+
+        Aggregates data from biological assets, valuations, harvests, and
+        government grants tables to produce IAS 41 disclosure information.
+
+        Output shape expected by disclosure_builders.py:
+        {
+            "closing_balance": {"carrying_amount": ...},
+            "carrying_amount_reconciliation": {
+                "opening_carrying_amount": ...,
+                "purchases": ...,
+                "births": ...,
+                "planting": ...,
+                "other_additions": ...,
+                "fair_value_gains": ...,
+                "fair_value_losses": ...,
+                "harvest_transfer": ...,
+                "mortality_loss": ...,
+                "closing_carrying_amount": ...,
+            },
+            "fair_value_gain_loss": {"gain_amount": ..., "loss_amount": ...},
+            "harvest": {"inventory_value": ...},
+            "government_grants": {"recognised_amount": ...},
+            "biological_asset_classes": [...],
+            "meta": {...},
+        }
+        """
+        as_of = as_of or date_to
+        company_id = int(company_id)
+        schema = self.company_schema(company_id)
+
+        if cur is not None:
+            return self._ias41_disclosure_report_impl(company_id, date_from, date_to, as_of, schema, cur)
+
+        with self._conn_cursor() as (_conn, cursor):
+            return self._ias41_disclosure_report_impl(
+                company_id, date_from, date_to, as_of, schema, cursor
+            )
+
+    def _ias41_disclosure_report_impl(
+        self,
+        company_id: int,
+        date_from: date,
+        date_to: date,
+        as_of: date,
+        schema: str,
+        cur,
+    ) -> Dict[str, Any]:
+        """Internal implementation for IAS 41 disclosure report."""
+        # Get closing balance - total carrying amount of all active biological assets
+        closing_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(current_carrying_amount), 0) AS carrying_amount
+            FROM {schema}.ias41_biological_assets
+            WHERE company_id = %s
+            AND status IN ('active', 'mature')
+            AND current_carrying_amount IS NOT NULL
+            """,
+            (company_id,),
+            cur=cur,
+        )
+        closing_balance = {
+            "carrying_amount": float(closing_row["carrying_amount"] or 0),
+        }
+
+        # Get opening carrying amount
+        opening_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(initial_carrying_amount), 0) AS carrying_amount
+            FROM {schema}.ias41_biological_assets
+            WHERE company_id = %s
+            AND status IN ('active', 'mature')
+            AND initial_carrying_amount IS NOT NULL
+            """,
+            (company_id,),
+            cur=cur,
+        )
+        opening_carrying = float(opening_row["carrying_amount"] or 0)
+
+        # Get movement data from events (births, growth, mortality, etc.)
+        movements = self._get_ias41_movements(company_id, date_from, date_to, cur=cur)
+
+        # Get fair value gain/loss from valuations
+        fv_row = self.fetch_one(
+            f"""
+            SELECT
+                COALESCE(SUM(gain_amount), 0) AS gain_amount,
+                COALESCE(SUM(loss_amount), 0) AS loss_amount
+            FROM {schema}.ias41_valuation_lines
+            WHERE company_id = %s
+            AND fair_value_per_unit IS NOT NULL
+            """,
+            (company_id,),
+            cur=cur,
+        )
+
+        fair_value_gain_loss = {
+            "gain_amount": float(fv_row["gain_amount"] or 0),
+            "loss_amount": float(fv_row["loss_amount"] or 0),
+        }
+
+        # Get harvest inventory value
+        harvest_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(inventory_value), 0) AS inventory_value
+            FROM {schema}.ias41_harvests
+            WHERE company_id = %s
+            AND status = 'posted'
+            AND harvest_date <= %s
+            """,
+            (company_id, as_of),
+            cur=cur,
+        )
+        harvest = {
+            "inventory_value": float(harvest_row["inventory_value"] or 0),
+        }
+
+        # Get recognised government grants
+        grants_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(recognised_amount), 0) AS recognised_amount
+            FROM {schema}.ias41_government_grants
+            WHERE company_id = %s
+            AND status = 'recognised'
+            AND recognition_date <= %s
+            """,
+            (company_id, as_of),
+            cur=cur,
+        )
+        government_grants = {
+            "recognised_amount": float(grants_row["recognised_amount"] or 0),
+        }
+
+        # Get biological assets by class
+        classes = self.fetch_all(
+            f"""
+            SELECT
+                ac.class_code,
+                ac.class_name,
+                COALESCE(SUM(b.current_quantity), 0) AS quantity,
+                COALESCE(SUM(b.current_fair_value), 0) AS fair_value,
+                COALESCE(SUM(b.current_costs_to_sell), 0) AS costs_to_sell,
+                COALESCE(SUM(b.current_carrying_amount), 0) AS carrying_amount
+            FROM {schema}.ias41_biological_assets b
+            JOIN {schema}.ias41_asset_classes ac ON b.asset_class_id = ac.id
+            WHERE b.company_id = %s
+            AND b.status IN ('active', 'mature')
+            GROUP BY ac.class_code, ac.class_name
+            HAVING SUM(b.current_carrying_amount) > 0
+            ORDER BY ac.class_code
+            """,
+            (company_id,),
+            cur=cur,
+        )
+
+        classes_list = [
+            {
+                "class_code": row["class_code"],
+                "class_name": row["class_name"],
+                "quantity": float(row["quantity"] or 0),
+                "fair_value": float(row["fair_value"] or 0),
+                "costs_to_sell": float(row["costs_to_sell"] or 0),
+                "carrying_amount": float(row["carrying_amount"] or 0),
+            }
+            for row in classes
+        ]
+
+        # Calculate closing carrying amount from movements
+        # (This should match the direct query above for consistency)
+        total_mortality = movements.get("mortality_loss", 0)
+        total_harvest_transfer = movements.get("harvest_transfer", 0)
+
+        # Reconciliation
+        reconciliation_diff = (
+            (opening_carrying +
+             movements.get("purchases", 0) +
+             movements.get("births", 0) +
+             movements.get("planting", 0) +
+             movements.get("other_additions", 0) +
+             float(fv_row["gain_amount"] or 0) -
+             float(fv_row["loss_amount"] or 0) -
+             total_harvest_transfer -
+             total_mortality) -
+            closing_balance["carrying_amount"]
+        )
+
+        carrying_amount_reconciliation = {
+            "opening_carrying_amount": opening_carrying,
+            "purchases": movements.get("purchases", 0),
+            "births": movements.get("births", 0),
+            "planting": movements.get("planting", 0),
+            "other_additions": movements.get("other_additions", 0),
+            "fair_value_gains": float(fv_row["gain_amount"] or 0),
+            "fair_value_losses": float(fv_row["loss_amount"] or 0),
+            "harvest_transfer": total_harvest_transfer,
+            "mortality_loss": total_mortality,
+            "closing_carrying_amount": closing_balance["carrying_amount"],
+            "reconciliation_difference": reconciliation_diff,
+        }
+
+        return {
+            "closing_balance": closing_balance,
+            "carrying_amount_reconciliation": carrying_amount_reconciliation,
+            "fair_value_gain_loss": fair_value_gain_loss,
+            "harvest": harvest,
+            "government_grants": government_grants,
+            "biological_asset_classes": classes_list,
+            "meta": {
+                "company_id": company_id,
+                "period_from": date_from.isoformat(),
+                "period_to": date_to.isoformat(),
+                "as_of": as_of.isoformat(),
+            },
+        }
+
+    def _get_ias41_movements(
+        self,
+        company_id: int,
+        date_from: date,
+        date_to: date,
+        cur=None,
+    ) -> Dict[str, float]:
+        """Get biological asset movements for the disclosure period."""
+        schema = self.company_schema(company_id)
+
+        if cur is not None:
+            return self._get_ias41_movements_impl(company_id, date_from, date_to, schema, cur)
+
+        with self._conn_cursor() as (_conn, cursor):
+            return self._get_ias41_movements_impl(
+                company_id, date_from, date_to, schema, cursor
+            )
+
+    def _get_ias41_movements_impl(
+        self,
+        company_id: int,
+        date_from: date,
+        date_to: date,
+        schema: str,
+        cur,
+    ) -> Dict[str, float]:
+        """Internal implementation for getting IAS 41 movements."""
+        # Purchases (acquisitions)
+        purchases_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(initial_carrying_amount), 0) AS purchases
+            FROM {schema}.ias41_acquisitions
+            WHERE company_id = %s
+            AND acquisition_date BETWEEN %s AND %s
+            AND status IN ('approved', 'posted')
+            """,
+            (company_id, date_from, date_to),
+            cur=cur,
+        )
+        purchases = float(purchases_row["purchases"] or 0)
+
+        # Get movements from events (births, growth, mortality, etc.)
+        movements_row = self.fetch_one(
+            f"""
+            SELECT
+                COALESCE(SUM(quantity_change), 0) AS quantity_change,
+                COALESCE(SUM(carrying_amount_released), 0) AS mortality_loss
+            FROM {schema}.ias41_events
+            WHERE company_id = %s
+            AND event_date BETWEEN %s AND %s
+            AND event_type IN ('births', 'mortality', 'growth_measurement', 'quantity_adjustment')
+            AND status = 'posted'
+            """,
+            (company_id, date_from, date_to),
+            cur=cur,
+        )
+
+        # Harvest transfers
+        harvest_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(biological_value_released), 0) AS harvest_transfer
+            FROM {schema}.ias41_harvests
+            WHERE company_id = %s
+            AND harvest_date BETWEEN %s AND %s
+            AND status = 'posted'
+            """,
+            (company_id, date_from, date_to),
+            cur=cur,
+        )
+
+        # Births (count as quantity)
+        births_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(quantity_after - quantity_before), 0) AS births
+            FROM {schema}.ias41_events
+            WHERE company_id = %s
+            AND event_date BETWEEN %s AND %s
+            AND event_type = 'births'
+            AND status = 'posted'
+            """,
+            (company_id, date_from, date_to),
+            cur=cur,
+        )
+
+        # Planting (initial carrying amount for planting)
+        planting_row = self.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(initial_carrying_amount), 0) AS planting
+            FROM {schema}.ias41_acquisitions
+            WHERE company_id = %s
+            AND acquisition_date BETWEEN %s AND %s
+            AND acquisition_type = 'planting'
+            AND status IN ('approved', 'posted')
+            """,
+            (company_id, date_from, date_to),
+            cur=cur,
+        )
+
+        return {
+            "purchases": purchases,
+            "births": float(births_row["births"] or 0),
+            "planting": float(planting_row["planting"] or 0),
+            "mortality_loss": float(movements_row["mortality_loss"] or 0),
+            "harvest_transfer": float(harvest_row["harvest_transfer"] or 0),
+            "quantity_change": float(movements_row["quantity_change"] or 0),
+            "other_additions": 0,  # To be calculated based on specific logic
+        }
 
     def create_project(self, company_id: int, data: Dict[str, Any]) -> int:
         schema = self.company_schema(company_id)
@@ -197601,6 +198085,65 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             )}
             ORDER BY r.reporting_date DESC,r.id DESC;
         """,tuple(params))
+
+    def get_tax_filing_history(
+        self,
+        company_id:int,
+        *,
+        authority_code=None,
+        limit=50,
+    )->list[dict]:
+        """
+        Tax filing history for the payroll tax-filing screen.
+
+        Derived from payroll_statutory_return_runs (every return that
+        has left draft status), newest first. Returns the row shape
+        consumed by payroll_tax_filing_routes.get_tax_filing_history:
+        id, authority_code, period, amount_due, status, filed_at,
+        filed_by_name (file_format is defaulted by the route).
+        """
+        company_id=int(company_id)
+        schema=self.company_schema(company_id)
+
+        try:
+            limit=max(1,int(limit or 50))
+        except (TypeError, ValueError):
+            limit=50
+
+        where=["r.company_id=%s","r.status<>'draft'"]
+        params=[company_id]
+
+        if authority_code:
+            where.append("UPPER(r.authority_code)=UPPER(%s)")
+            params.append(str(authority_code).strip())
+
+        params.append(limit)
+
+        return self.fetch_all(f"""
+            SELECT
+                r.id,
+                r.return_no,
+                r.authority_code,
+                r.return_type,
+                r.period_start::text || ' to ' || r.period_end::text
+                    AS period,
+                r.total_payable AS amount_due,
+                r.status,
+                COALESCE(r.submission_date, r.reporting_date)
+                    AS filed_at,
+                COALESCE(u.email, 'System User')
+                    AS filed_by_name,
+                r.submission_reference,
+                r.reporting_date
+            FROM {schema}.payroll_statutory_return_runs r
+            LEFT JOIN public.users u
+            ON u.id=r.submitted_by_user_id
+            WHERE {" AND ".join(where)}
+            ORDER BY
+                COALESCE(r.submission_date, r.reporting_date) DESC,
+                r.id DESC
+            LIMIT %s;
+        """,tuple(params)) or []
 
     def payroll_statutory_return_preview_upsert(
         self,
