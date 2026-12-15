@@ -434,7 +434,6 @@ def get_pnl_full_v2(
     rev_lines, rev_total   = _line_amounts_from_rows(cur_g["revenue"])
     cogs_lines, cogs_total = _line_amounts_from_rows(cur_g["cogs"])
     exp_lines, exp_total   = _line_amounts_from_rows(cur_g["expense"])
-    fin_lines, fin_total   = _line_amounts_from_rows(cur_g.get("finance", []))
     oth_lines, oth_total   = _line_amounts_from_rows(cur_g["other"])
 
     def _total_for_group(key: str, group_name: str) -> float:
@@ -463,6 +462,7 @@ def get_pnl_full_v2(
             rev_totals_cmp[key] = _total_for_group(key, "revenue")
             cogs_totals_cmp[key] = _total_for_group(key, "cogs")
             exp_totals_cmp[key] = _total_for_group(key, "expense")
+            fin_totals_cmp[key] = _total_for_group(key, "finance")
             oth_totals_cmp[key] = _total_for_group(key, "other")
             tax_totals_cmp[key] = _tax_total_for_key(key)
 
@@ -480,12 +480,11 @@ def get_pnl_full_v2(
             cogs = cogs_totals_cmp.get(k, 0.0)
             exp = exp_totals_cmp.get(k, 0.0)
             oth = oth_totals_cmp.get(k, 0.0)
-            fin = fin_totals_cmp.get(k, 0.0)
             tax = tax_totals_cmp.get(k, 0.0)
 
             gross = rev + (cogs if show_cogs else 0.0)
             op_profit = gross + exp
-            pbt = op_profit + oth + fin  # Finance costs are already negative from _pnl_contrib
+            pbt = op_profit + oth
             net = pbt + tax
 
             out[k] = {
@@ -505,7 +504,7 @@ def get_pnl_full_v2(
     cmp_totals = _calc_comparison_totals()
     gross_cur = rev_total + (cogs_total if show_cogs else 0.0)
     op_profit_cur = gross_cur + exp_total
-    pbt_cur = op_profit_cur + oth_total + fin_total  # Finance costs are already negative from _pnl_contrib
+    pbt_cur = op_profit_cur + oth_total
     net_cur = pbt_cur + tax_cur
     net_pri = cmp_totals.get("pri", {}).get("net", 0.0)
 
@@ -583,6 +582,7 @@ def get_pnl_full_v2(
         )
 
     # 4. Finance Costs (separate from operating expenses)
+    fin_lines, fin_total = _line_amounts_from_rows(cur_g.get("finance", []))
     fin_totals_cmp = _comparison_amounts_for("finance") if has_prior else {}
     if fin_total != 0 or fin_lines:
         _section(
