@@ -23,6 +23,7 @@ from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
 )
 from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
     CLASSIFICATIONS,
+    AccountingDataAccess,
 )
 
 bp = Blueprint("aar_intelligence_data_bp", __name__)
