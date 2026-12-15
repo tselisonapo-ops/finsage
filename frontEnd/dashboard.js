@@ -34934,7 +34934,10 @@ async function exportStatement(stmtType, format) {
         url=ENDPOINTS.reports
           .payrollEmployeeCostDisclosureExport(cid);
         window.__notesReportKey= "payroll_employee_cost_disclosure";
-      }else if(pack==="ias19_leave_liability"){
+      }else if(
+        pack==="ias19_leave_liability" ||
+        pack==="ias19_leave_liability_policy"
+      ){
         url=ENDPOINTS.reports.payrollLeaveLiabilityExport(cid);
         window.__notesReportKey= "ias19_leave_liability";
       }else if(pack==="ias19_bonus_provision"){
@@ -38693,6 +38696,22 @@ const NOTES_REGISTRY = {
     },
   },
 
+  // Alias pack: the notes dropdown uses the value
+  // "ias19_leave_liability_policy" ("IAS 19 - Leave benefits policy"),
+  // which had no registry entry and triggered
+  // "Unknown notes pack selected.". Delegate to the leave liability
+  // disclosure fetch so both spellings resolve.
+  ias19_leave_liability_policy:{
+    label:"IAS 19 Leave benefits policy",
+
+    fetch:(cid,period)=>{
+      return NOTES_REGISTRY.ias19_leave_liability.fetch(
+        cid,
+        period
+      );
+    },
+  },
+
   ias19_termination_benefits:{
     label:"IAS 19 Termination benefits",
 
@@ -38996,6 +39015,7 @@ function getEditorNoteKeyFromNotesPack() {
     ias38_ia: "ias38_ia_policy",
     ias19_employee_costs: "ias19_employee_cost_disclosure",
     ias19_leave_liability: "ias19_leave_liability_disclosure",
+    ias19_leave_liability_policy: "ias19_leave_liability_policy",
     ias19_bonus_provision: "ias19_bonus_provision_disclosure",
     ifrs9_financial_instruments: "ifrs9_financial_instruments_policy",
     ias19_termination_benefits: "ias19_termination_benefits_disclosure",
