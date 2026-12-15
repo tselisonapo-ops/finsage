@@ -153865,6 +153865,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             WITH period_runs AS (
                 SELECT
                     r.id,
+                    r.company_id,
                     r.reporting_date,
                     r.total_opening_liability,
                     r.total_closing_liability
