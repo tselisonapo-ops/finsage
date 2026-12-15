@@ -95,16 +95,13 @@ def get_pnl_full_v2(
     is_service_only = bool(prof.get("is_service_only", False))
     show_cogs = uses_cogs and not is_service_only
 
-    # Manufacturing detection
+    # ✅ Manufacturing detection
     pnl_layout_key = (prof.get("pnl_layout") or "").strip().lower()
     is_manufacturing = bool(
         prof.get("is_manufacturing")
         or prof.get("uses_manufacturing")
         or pnl_layout_key in ("manufacturing", "manufacturing_multi_step", "factory")
     )
-    
-    # Construction detection (project_wip layout)
-    is_construction = pnl_layout_key == "project_wip"
 
     inventory_method = (prof.get("inventory_method") or "perpetual").lower()
 
@@ -262,28 +259,13 @@ def get_pnl_full_v2(
         k = ac._classify_tb_row(r)
         if k not in ("expense", "finance"):
             return False
-
+        
         text = ac._row_text(r).lower()
-
-        # Interest Receivable is a balance sheet asset, not a finance cost
-        if "interest receivable" in text:
-            return False
-
-        # Depreciation is NOT a finance cost - it's operating expense
-        if "depreciation" in text or "depreciates" in text:
-            return False
-
         # Keywords that indicate finance costs
         finance_keywords = [
-            "interest expense", "interest paid", "interest on",
-            "loan interest", "lease interest", "finance charge",
+            "interest", "lease", "finance charge", "loan interest",
             "borrowing cost", "finance cost"
         ]
-
-        # Lease amortization can be finance cost under IFRS 16
-        if "lease amortization" in text or "right-of-use amortization" in text:
-            return True
-
         return any(kw in text for kw in finance_keywords)
 
     def _is_wip_account(r: Dict[str, Any]) -> bool:
@@ -291,8 +273,7 @@ def get_pnl_full_v2(
         text = ac._row_text(r).lower()
         wip_keywords = [
             "work in progress", "work-in-progress", "wip",
-            "construction in progress", "cip", "inventories",
-            "project inventory", "contract costs"
+            "construction in progress", "cip", "inventories"
         ]
         return any(kw in text for kw in wip_keywords)
 
@@ -336,8 +317,7 @@ def get_pnl_full_v2(
                     "direct material", "materials consumed", "project materials",
                     "direct labour", "direct labor", "project labour",
                     "direct subcontractor", "subcontractor cost",
-                    "equipment hire", "project transport", "project fuel",
-                    "project consumables", "construction equipment"
+                    "equipment hire", "project transport"
                 ]
                 if any(p in text for p in project_patterns):
                     k = "cogs"
@@ -365,7 +345,7 @@ def get_pnl_full_v2(
     cur_tax_rows = [r for r in cur_rows if _is_tax(r)]
     cur_g = _group_rows(_without_tax(cur_rows))
     pri_g = _group_rows(_without_tax(pri_rows)) if has_prior else {
-        "manufacturing": [], "revenue": [], "cogs": [], "expense": [], "other": [], "finance": []
+        "manufacturing": [], "revenue": [], "cogs": [], "expense": [], "other": []
     }
 
     # Perpetual filter for external view
@@ -454,7 +434,6 @@ def get_pnl_full_v2(
     rev_lines, rev_total   = _line_amounts_from_rows(cur_g["revenue"])
     cogs_lines, cogs_total = _line_amounts_from_rows(cur_g["cogs"])
     exp_lines, exp_total   = _line_amounts_from_rows(cur_g["expense"])
-    fin_lines, fin_total   = _line_amounts_from_rows(cur_g.get("finance", []))
     oth_lines, oth_total   = _line_amounts_from_rows(cur_g["other"])
 
     def _total_for_group(key: str, group_name: str) -> float:
@@ -473,7 +452,6 @@ def get_pnl_full_v2(
     rev_totals_cmp: Dict[str, float] = {}
     cogs_totals_cmp: Dict[str, float] = {}
     exp_totals_cmp: Dict[str, float] = {}
-    fin_totals_cmp: Dict[str, float] = {}
     oth_totals_cmp: Dict[str, float] = {}
     tax_totals_cmp: Dict[str, float] = {}
 
@@ -484,7 +462,6 @@ def get_pnl_full_v2(
             rev_totals_cmp[key] = _total_for_group(key, "revenue")
             cogs_totals_cmp[key] = _total_for_group(key, "cogs")
             exp_totals_cmp[key] = _total_for_group(key, "expense")
-            fin_totals_cmp[key] = _total_for_group(key, "finance")
             oth_totals_cmp[key] = _total_for_group(key, "other")
             tax_totals_cmp[key] = _tax_total_for_key(key)
 
@@ -501,11 +478,11 @@ def get_pnl_full_v2(
             rev = rev_totals_cmp.get(k, 0.0)
             cogs = cogs_totals_cmp.get(k, 0.0)
             exp = exp_totals_cmp.get(k, 0.0)
-            fin = fin_totals_cmp.get(k, 0.0)
             oth = oth_totals_cmp.get(k, 0.0)
+            fin = fin_totals_cmp.get(k, 0.0)
             tax = tax_totals_cmp.get(k, 0.0)
 
-            gross = rev + cogs  # Always use COGS
+            gross = rev + (cogs if show_cogs else 0.0)
             op_profit = gross + exp
             pbt = op_profit + oth + fin  # Finance costs are already negative from _pnl_contrib
             net = pbt + tax
@@ -516,7 +493,6 @@ def get_pnl_full_v2(
                 "gross_profit": gross,
                 "operating_expenses": exp,
                 "operating_profit": op_profit,
-                "finance_costs": fin,
                 "other": oth,
                 "profit_before_tax": pbt,
                 "tax": tax,
@@ -526,7 +502,7 @@ def get_pnl_full_v2(
         return out
 
     cmp_totals = _calc_comparison_totals()
-    gross_cur = rev_total + cogs_total  # Always include COGS for construction businesses
+    gross_cur = rev_total + (cogs_total if show_cogs else 0.0)
     op_profit_cur = gross_cur + exp_total
     pbt_cur = op_profit_cur + oth_total + fin_total  # Finance costs are already negative from _pnl_contrib
     net_cur = pbt_cur + tax_cur
@@ -605,25 +581,9 @@ def get_pnl_full_v2(
             rev_totals_cmp,
         )
 
-    # 4. Operating Expenses
-    _section(
-        "operating_expenses",
-        org_labels["total_expenses"],
-        exp_lines,
-        exp_total,
-        exp_totals_cmp,
-    )
-
-    # 5. Operating Profit (before finance costs)
-    _section(
-        "operating_profit",
-        org_labels["operating_income"],
-        [],
-        op_profit_cur,
-        _comparison_amounts_for("operating_profit"),
-    )
-
-    # 6. Finance Costs
+    # 4. Finance Costs (separate from operating expenses)
+    fin_lines, fin_total = _line_amounts_from_rows(cur_g.get("finance", []))
+    fin_totals_cmp = _comparison_amounts_for("finance") if has_prior else {}
     if fin_total != 0 or fin_lines:
         _section(
             "finance_costs",
@@ -632,8 +592,17 @@ def get_pnl_full_v2(
             fin_total,
             fin_totals_cmp,
         )
+    
+    # 5. Operating Profit (after finance costs)
+    _section(
+        "operating_profit",
+        org_labels["operating_income"],
+        [],
+        op_profit_cur,
+        _comparison_amounts_for("operating_profit"),
+    )
 
-    # 7. Other Income/Expenses & Profit Before Tax
+    # 5. Other & Profit Before Tax
     _section(
         "other",
         "Other income/(expense)",
@@ -649,7 +618,7 @@ def get_pnl_full_v2(
         _comparison_amounts_for("profit_before_tax"),
     )
 
-    # 8. Tax
+    # 6. Tax
     net_values = _vals_multi(net_cur, _comparison_amounts_for("net"))
     if abs(tax_cur) > 1e-9 or any(abs(v or 0.0) > 1e-9 for v in tax_totals_cmp.values()):
         tax_lines, _ = _line_amounts_from_rows(cur_tax_rows)
@@ -714,3 +683,5 @@ def get_pnl_full_v2(
             "prior_amount": float(net_pri) if has_prior else None,
         },
     }
+
+    return stmt

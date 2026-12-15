@@ -154851,7 +154851,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_employee_cost_disclosure":(
                 "Employee benefit expense",
                 lambda:
-                    self.build_payroll_employee_cost_note_text(
+                    self.build_payroll_employee_cost_disclosure(
                         company_id,
                         period_from,
                         period_to,
@@ -154874,7 +154874,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_bonus_provision_disclosure":(
                 "Bonus provision",
                 lambda:
-                    self.build_payroll_bonus_provision_note_text(
+                    self.build_payroll_bonus_provision_disclosure(
                         company_id,
                         period_from,
                         period_to,
@@ -154898,7 +154898,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_termination_benefits_disclosure":(
                 "Termination benefit obligation",
                 lambda:
-                    self.build_payroll_termination_benefits_note_text(
+                    self.build_payroll_termination_benefits_disclosure(
                         company_id,
                         period_from,
                         period_to,
@@ -154921,7 +154921,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_defined_contribution_disclosure":(
                 "Defined-contribution plans",
                 lambda:
-                    self.build_payroll_defined_contribution_note_text(
+                    self.build_payroll_defined_contribution_disclosure(
                         company_id,
                         period_from,
                         period_to,
@@ -154944,7 +154944,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_defined_benefit_disclosure":(
                 "Defined-benefit plans",
                 lambda:
-                    self.build_payroll_defined_benefit_note_text(
+                    self.build_payroll_defined_benefit_disclosure(
                         company_id,
                         period_from,
                         period_to,
@@ -155002,7 +155002,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             "ias19_leave_liability_disclosure":(
                 "Leave pay liability",
                 lambda:
-                    self.build_payroll_leave_liability_note_text(
+                    self.build_payroll_leave_liability_disclosure(
                         company_id,
                         period_from,
                         period_to,
