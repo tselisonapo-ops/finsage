@@ -382,8 +382,24 @@
   }
 
   function fmtTime(v) {
+    // Datetimes arrive either ISO ("2026-12-15T09:14:00") or as Flask's
+    // http_date RFC-1123 strings ("Tue, 15 Dec 2026 09:14:00 GMT"). The old
+    // String.replace("T", " ") corrupted the weekday ("Tue" → " ue") which
+    // rendered as "ue, 15 Dec 2026" — parse and re-format instead of slicing.
     if (!v) return "--";
-    try { return String(v).replace("T", " ").slice(0, 16); } catch (_) { return String(v); }
+    const s = String(v).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; // date-only, show as-is
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const two = (n) => String(n).padStart(2, "0");
+      const date = `${two(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()}`;
+      return /\d{1,2}:\d{2}/.test(s) ? `${date} ${two(d.getHours())}:${two(d.getMinutes())}` : date;
+    }
+    // Unparseable: strip only an ISO "T" between digits — never touch the "T"
+    // inside a weekday name.
+    return s.replace(/(\d)T(\d)/g, "$1 $2").slice(0, 16);
   }
 
   /* ─────────────────────────────────────────────────────────────────────────
@@ -411,7 +427,8 @@
         body.innerHTML = `
           <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             ${aiKpi("Data mode", ds.mode === "integrated" ? "Integrated client" : "External documents",
-              ds.target_company_id ? `client company #${ds.target_company_id}` : "document-based")}
+              ds.target_company_name ? aiEsc(ds.target_company_name)
+                : ds.target_company_id ? `client company #${ds.target_company_id}` : "document-based")}
             ${aiKpi("Reconciliation", v.all_ok ? "Passed" : "Discrepancies",
               `${v.discrepancy_count ?? 0} flagged check(s)`)}
             ${aiKpi("Latest snapshot", ds.latest_snapshot ? `#${ds.latest_snapshot.snapshot_no}` : "None",

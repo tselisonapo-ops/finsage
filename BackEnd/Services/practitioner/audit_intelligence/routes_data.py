@@ -46,6 +46,25 @@ def _guard(cid: int, engagement_id: int, manage: bool = False):
     return payload, member, eng, None
 
 
+def _client_company_name(target_company_id) -> str | None:
+    """Display name of the linked client (target) company for Mode A screens.
+
+    target_company_id references public.companies; a missing row or a lookup
+    failure simply returns None so the UI falls back to "client company #<id>".
+    """
+    if not target_company_id:
+        return None
+    try:
+        from BackEnd.Services.practitioner.audit_intelligence.permissions import db_service
+        row = db_service.fetch_one(
+            "SELECT name FROM public.companies WHERE id=%s LIMIT 1",
+            (int(target_company_id),),
+        )
+        return (row or {}).get("name") or None
+    except Exception:
+        return None
+
+
 @bp.route("/api/companies/<int:cid>/ai-audit/data-sources", methods=["GET", "OPTIONS"])
 def ai_data_sources(cid: int):
     """Mode status: integrated client link or external documents (plan §11.1 #2)."""
@@ -61,6 +80,7 @@ def ai_data_sources(cid: int):
             "mode": mode,
             "engagement_id": engagement_id,
             "target_company_id": eng.get("target_company_id"),
+            "target_company_name": _client_company_name(eng.get("target_company_id")),
         }
         if mode == "integrated":
             try:
