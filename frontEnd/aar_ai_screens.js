@@ -85,9 +85,28 @@
   }
 
   function aiExtractRows(json) {
-    if (Array.isArray(json?.items)) return json.items;
-    if (Array.isArray(json?.rows)) return json.rows;
-    if (Array.isArray(json?.data)) return json.data;
+    if (!json || typeof json !== "object") return [];
+    // Keys actually returned by the ai-audit endpoints (routes_core.py,
+    // routes_data.py, routes_findings.py, routes_samples.py):
+    //   /runs -> "runs", /snapshots -> "snapshots", /change-events ->
+    //   "change_events" (POST compare -> "events"), /documents ->
+    //   "documents", /account-mappings -> "mappings", /findings ->
+    //   "findings", /evidence-links -> "evidence", /samples -> "samples".
+    // Without these the Recent runs / History / Findings / Snapshots /
+    // Samples tables all render "No records found".
+    const keys = [
+      "items", "rows", "data",
+      "runs", "snapshots", "events", "change_events",
+      "documents", "mappings", "findings", "evidence", "samples",
+    ];
+    for (const k of keys) {
+      if (Array.isArray(json[k])) return json[k];
+    }
+    // Fallback: first array-valued property on the payload (covers
+    // list endpoints added later without touching this helper).
+    for (const v of Object.values(json)) {
+      if (Array.isArray(v)) return v;
+    }
     return [];
   }
 
