@@ -22,24 +22,46 @@
       .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
   }
 
+
   async function aiFetch(url, options = {}) {
-    if (typeof root.aarFetch === "function") return root.aarFetch(url, options);
-    const token = (typeof getAuthToken === "function" && getAuthToken()) || "";
+    // Always prefer the dashboard's central authenticated API client.
+    if (typeof root.apiFetch === "function") {
+      return root.apiFetch(url, options);
+    }
+
+    // Fallback for environments where dashboard apiFetch is unavailable.
+    const token =
+      (typeof root.getToken === "function" && root.getToken()) || "";
+
+    if (!token) {
+      throw new Error("Your session token is missing. Please sign in again.");
+    }
+
+    const headers = new Headers(options.headers || {});
+    if (!headers.has("Content-Type") && !(options.body instanceof FormData)) {
+      headers.set("Content-Type", "application/json");
+    }
+    headers.set("Authorization", `Bearer ${token}`);
+
     const res = await fetch(url, {
       ...options,
-      headers: {
-        "Content-Type": "application/json",
-        ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        ...(options.headers || {})
-      }
+      headers
     });
+
     const text = await res.text();
     let json = null;
-    try { json = text ? JSON.parse(text) : null; } catch (_) { json = null; }
+
+    try {
+      json = text ? JSON.parse(text) : null;
+    } catch (_) {
+      json = null;
+    }
+
     if (!res.ok) {
-      const msg = (json && json.error) || text || `HTTP ${res.status}`;
+      const msg = (json && (json.error || json.message)) || text || `HTTP ${res.status}`;
       throw new Error(typeof msg === "string" ? msg : `HTTP ${res.status}`);
     }
+
     return json;
   }
 

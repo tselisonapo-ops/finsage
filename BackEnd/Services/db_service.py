@@ -127963,7 +127963,7 @@ class DatabaseService:
                 COALESCE(a.cost, 0)::numeric(18,2)                 AS current_cost,
                 COALESCE(a.residual_value, 0)::numeric(18,2)       AS residual_value
             FROM {schema}.assets a
-            WHERE LOWER(REPLACE(COALESCE(a.accounting_standard, ''), ' ', '')) IN ('ias16', 'ias16ppe')
+            WHERE LOWER(REPLACE(COALESCE(a.accounting_standard, ''), ' ', '')) IN ('ias16', 'ias16ppe', 'ias38')
               AND COALESCE(a.is_component_group, FALSE) = FALSE
         ),
         opening_rows AS (
@@ -128586,7 +128586,7 @@ class DatabaseService:
                         '.',
                         ''
                     )
-                  ) IN ('ias16', 'ias16ppe')
+                  ) IN ('ias16', 'ias16ppe', 'ias38')
               AND COALESCE(a.is_component_group, FALSE) = FALSE
         );
 
@@ -154973,9 +154973,9 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 ),
             ),
             "ias40_ip_policy": ("Investment property", lambda: self.build_investment_property_policy_note_text(company_id, period_from, period_to, cur=cur)),
-            "ias40_ip_disclosure": ("Investment property disclosures", lambda: self.build_investment_property_policy_note_text(company_id, period_from, period_to, cur=cur)),
+            "ias40_ip_disclosure": ("Investment property disclosures", lambda: self.get_ip_note_payload(cur, company_id, period_from, period_to)),
             "ias38_ia_policy": ("Intangible assets", lambda: self.build_intangible_assets_policy_note_text(company_id, period_from, period_to, cur=cur)),
-            "ias38_ia_disclosure": ("Intangible assets disclosures", lambda: self.build_intangible_assets_policy_note_text(company_id, period_from, period_to, cur=cur)),
+            "ias38_ia_disclosure": ("Intangible assets disclosures", lambda: self.get_ia_note_payload(cur, company_id, period_from, period_to)),
         
             "ifrs9_financial_instruments_policy": (
                 "Financial instruments",
