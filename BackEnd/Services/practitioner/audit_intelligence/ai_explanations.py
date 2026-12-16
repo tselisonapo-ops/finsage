@@ -56,6 +56,12 @@ class RuleBasedProvider(AuditAIProvider):
         "going_concern": "Financial indicators associated with going-concern stress are "
         "present. ISA 570 requires an explicit assessment and documentation of management's "
         "plans and their feasibility.",
+        "preliminary_analytics": "These flags come from ISA 520 preliminary analytics performed "
+        "on the draft financial statements extracted from the uploaded documents — each "
+        "movement is significant against both a materiality-based absolute threshold and a "
+        "percentage threshold, and every flag cites the two periods compared. They direct the "
+        "audit strategy: corroborate each explanation with source evidence and expand "
+        "substantive testing where explanations are not supported.",
         "receivables": "Receivables behaviour (growth, ageing or concentration) is unusual "
         "against the revenue base. Valuation (expected credit losses) and existence of the "
         "flagged balances need direct testing.",

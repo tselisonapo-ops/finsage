@@ -43,6 +43,9 @@ from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_dat
 # ImportError at boot, which register_aar_blueprints swallowed, leaving the
 # routes_core blueprint unregistered (ai-audit/* -> 404).
 from BackEnd.Services.practitioner.audit_intelligence.permissions import engagement_mode
+from BackEnd.Services.practitioner.audit_intelligence.preliminary_analytics import (
+    has_usable_financials, run_preliminary_analytics,
+)
 from BackEnd.Services.practitioner.audit_intelligence.risk_engine import apply_risk_scoring
 from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import create_snapshot
 
@@ -175,6 +178,24 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
 
         outcome = run_analysis(dataset, extras=extras, module_set=module_set)
 
+        # ── PRELIMINARY ANALYTICS (ISA 520) — document-only engagements ──
+        # Non-integrated clients have no TB/GL feed: their financial information
+        # arrives as uploaded documents (draft FS with comparatives). Parse them
+        # and flag fluctuations/ratio shifts so the run produces FINANCIAL
+        # findings too. Skipped when structured financials already feed the
+        # financial test modules, and never allowed to break the run.
+        if not has_usable_financials(dataset):
+            try:
+                docs = ai_data.list_documents(firm_cid, engagement_id) or []
+                pa = run_preliminary_analytics(
+                    docs, materiality=materiality,
+                    period_label=str(dataset.get("period_end") or ""))
+                outcome["results"].extend(pa["results"])
+                outcome["findings"].extend(pa["findings"])
+                outcome["preliminary_analytics"] = pa["extraction"]
+            except Exception as exc:  # analytics enhancement must not fail the run
+                outcome["preliminary_analytics"] = {"status": "error", "error": str(exc)}
+
         # ── AI EXPLANATION: Use Copilot Bridge ──
         # This integrates with NVIDIA/Gemini/Groq providers configured in ai_copilot_service.py
         # Falls back to rule-based if AI providers are unavailable
@@ -207,6 +228,7 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         run_summary["vertical_analysis"] = outcome.get("vertical_analysis")
         run_summary["dataset_fingerprint"] = dataset.get("fingerprint")
         run_summary["ai_status"] = get_audit_ai_status()
+        run_summary["preliminary_analytics"] = outcome.get("preliminary_analytics")
 
         # persist: results + findings joined to the run (transactional)
         if db_service is not None:
