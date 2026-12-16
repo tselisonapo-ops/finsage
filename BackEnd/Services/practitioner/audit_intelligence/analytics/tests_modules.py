@@ -530,10 +530,14 @@ def test_going_concern(dataset: dict, classified: dict, prior_classified: Option
     non_financial = [n for n in (dataset.get("non_financial_indicators") or [])
                      if isinstance(n, dict) and (n.get("type") or n.get("detail"))]
     for n in non_financial:
-        detail = str(n.get("detail") or n.get("type"))[:160]
+        # normalise whitespace: document text carries hard line breaks, and a
+        # raw [:160] slice produced mid-word fragments like "...e agreements;\n
+        # loan covenant\ncalculations..." in the finding description
+        detail = " ".join(str(n.get("detail") or n.get("type")).split())[:160]
         indicators.append(f"Non-financial indicator ({n.get('type') or 'other'}): {detail}")
     metrics["indicators"] = indicators
     metrics["non_financial_indicator_count"] = len(non_financial)
+    metrics["financial_indicator_count"] = len(indicators) - len(non_financial)
     if indicators:
         financial_count = len(indicators) - len(non_financial)
         if len(indicators) >= 3 or equity < 0:
@@ -552,7 +556,11 @@ def test_going_concern(dataset: dict, classified: dict, prior_classified: Option
                 "; ".join(indicators) + ". These indicators require an explicit "
                 "going-concern assessment and management representations (ISA 570).",
                 period_label=str(dataset.get("period_end") or ""),
-                financial_impact=abs(min(net_profit, working_capital, 0.0)),
+                # no quantifiable impact when the flag rests on non-financial
+                # signals only (e.g. text-only snapshots) — 0.00 implied a
+                # measured impact that does not exist
+                financial_impact=(abs(min(net_profit, working_capital, 0.0))
+                                  if financial_count else None),
                 supporting_figures=metrics,
                 assertions=["presentation", "valuation"],
                 isa_refs=ISA_GC,

@@ -1214,25 +1214,38 @@
         const withProcs = rows.filter((f) => (f.procedure_ids || []).length);
         const pending = rows.filter((f) => !(f.procedure_ids || []).length &&
           ["accepted", "needs_evidence"].includes(String(f.review_status || "")));
+        const unreviewed = rows.filter((f) =>
+          String(f.review_status || "unreviewed") === "unreviewed").length;
+        const findingCell = (f) => `${aiEsc(f.title || "")}
+          <div class="text-xs text-slate-400 mt-1">${aiEsc(f.test_id || "?")} · ref …${aiEsc(String(f.finding_ref || "").slice(-12))} · run #${aiEsc(f.run_id ?? "?")}</div>`;
         body.innerHTML = `
-          <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
             ${aiKpi("Findings with procedures", withProcs.length)}
             ${aiKpi("Ready to generate", pending.length, "accepted findings without procedures")}
+            ${aiKpi("Awaiting your review", unreviewed, "accept them in the Findings screen to enable procedures")}
           </div>
+          ${unreviewed ? `<div class="text-xs text-slate-500 mt-3 flex items-center gap-2 flex-wrap">
+            Findings stay out of procedure generation until a reviewer accepts them
+            (or marks them "needs evidence") — that happens on the Findings screen.
+            <button class="badge badge-slate" data-goto-findings>Open Findings screen</button>
+          </div>` : ""}
           <div class="panel-title mt-4">Generated procedures</div>
           ${aiTable(["Finding", "Rating", "Procedure IDs", "Linked risk"],
             withProcs.map((f) => [
-              aiEsc(f.title || ""), aiBadge(f.risk_rating),
+              findingCell(f), aiBadge(f.risk_rating),
               `#${(f.procedure_ids || []).join(", #")}`,
               f.audit_risk_id ? `#${aiEsc(f.audit_risk_id)}` : "--"
             ]), { emptyMessage: "No procedures generated yet." })}
           <div class="panel-title mt-6">Ready to generate</div>
           ${aiTable(["Finding", "Rating", "Status", "Action"],
             pending.map((f) => [
-              aiEsc(f.title || ""), aiBadge(f.risk_rating), aiStatusBadge(f.review_status),
+              findingCell(f), aiBadge(f.risk_rating), aiStatusBadge(f.review_status),
               `<button class="badge badge-brand" data-gen="${aiEsc(f.id)}">Generate procedures</button>`
-            ]), { emptyMessage: "No accepted findings awaiting procedure generation." })}
+            ]), { emptyMessage: "No accepted findings awaiting procedure generation — accept findings in the Findings screen first." })}
         `;
+        body.querySelectorAll("[data-goto-findings]").forEach((btn) => {
+          btn.addEventListener("click", () => { window.location.hash = "screen=aar-ai-findings"; });
+        });
         body.querySelectorAll("[data-gen]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             btn.disabled = true;

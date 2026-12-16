@@ -319,6 +319,19 @@ class IntelligenceDataService:
     def get_finding(self, company_id, row_id, cur=None):
         return self._get_row(company_id, "audit_ai_findings", row_id, cur=cur)
 
+    def find_finding_by_ref(self, company_id, engagement_id, finding_ref, cur=None):
+        """Active finding carrying this deterministic reference.
+
+        finding_ref hashes engagement + test + supporting figures, so identical
+        re-runs reproduce the same ref — the dedupe key that keeps re-runs from
+        duplicating findings."""
+        return self._fetch_one(
+            f"SELECT * FROM {self._sch(company_id)}.audit_ai_findings "
+            f"WHERE company_id=%s AND engagement_id=%s AND finding_ref=%s "
+            f"AND COALESCE(is_active,TRUE)=TRUE ORDER BY id DESC LIMIT 1",
+            (company_id, engagement_id, finding_ref), cur=cur,
+        )
+
     def create_finding(self, company_id, engagement_id, fields, actor, cur=None):
         f = dict(fields or {})
         f.setdefault("review_status", "unreviewed")

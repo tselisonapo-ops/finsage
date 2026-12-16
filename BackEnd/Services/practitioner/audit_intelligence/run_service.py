@@ -215,7 +215,7 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
                 for f in findings:
                     f.pop("finding", None)
                     f["run_id"] = run_id  # findings are queried per-run (list_findings)
-                    ai_data.create_finding(firm_cid, engagement_id, f, actor, cur=cur)
+                    _persist_finding(firm_cid, engagement_id, f, actor, cur=cur)
                 ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary,
                                           len(results), cur=cur)
         else:  # pragma: no cover — test harness without db_service
@@ -223,7 +223,7 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
             for f in findings:
                 f.pop("finding", None)
                 f["run_id"] = run_id
-                ai_data.create_finding(firm_cid, engagement_id, f, actor)
+                _persist_finding(firm_cid, engagement_id, f, actor)
             ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary, len(results))
         return ai_data.get_run(firm_cid, run_id) or {"id": run_id, "status": "completed"}
     except Exception as exc:
@@ -232,6 +232,32 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         except Exception:
             pass
         raise
+
+
+def _persist_finding(firm_cid: int, engagement_id: int, f: dict, actor: int, cur=None) -> int:
+    """Upsert a run finding by its deterministic finding_ref.
+
+    Re-running an analysis over the same population reproduces identical
+    findings (same ref — the ref hashes the supporting figures); inserting
+    them again duplicated every row on every run and cluttered the Findings
+    screen with identical GC/other entries. Refresh the AI content on the
+    existing row instead — the auditor's review state (review_status,
+    assignment, linked procedures / risk / workpaper) is preserved."""
+    ref = f.get("finding_ref")
+    existing = ai_data.find_finding_by_ref(firm_cid, engagement_id, ref, cur=cur) if ref else None
+    if not existing:
+        return ai_data.create_finding(firm_cid, engagement_id, f, actor, cur=cur)
+    refresh = {k: f.get(k) for k in (
+        "run_id", "title", "risk_rating", "description", "accounts_affected",
+        "period_label", "supporting_figures", "source_refs", "assertions",
+        "isa_refs", "explanation", "alternative_explanations",
+        "suggested_procedures", "missing_evidence",
+        "ai_confidence", "ai_provider", "ai_model",
+    )}
+    # financial_impact may legitimately become None (e.g. text-only snapshots)
+    refresh["financial_impact"] = f.get("financial_impact")
+    ai_data.update_finding(firm_cid, existing["id"], refresh, actor, cur=cur)
+    return existing["id"]
 
 
 def _confidence_for(finding: dict) -> float:

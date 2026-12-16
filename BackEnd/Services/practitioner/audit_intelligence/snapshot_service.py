@@ -340,7 +340,16 @@ def extract_non_financial_signals(documents: list[dict]) -> list[dict]:
             if keyword in text and sig_type not in seen:
                 seen.add(sig_type)
                 idx = text.find(keyword)
-                snippet = str(doc.get("parsed_text"))[max(0, idx - 60): idx + 90].strip()
+                # word-boundary-aligned context window: a raw character slice
+                # produced fragments like "...e agreements; loan covenant\ncalculations"
+                # (mid-word start, hard line breaks, mid-word end)
+                raw = str(doc.get("parsed_text"))[max(0, idx - 60): idx + 90]
+                words = " ".join(raw.split()).split(" ")
+                if idx - 60 > 0 and not text[idx - 60].isspace() and len(words) > 1:
+                    words = words[1:]      # first token was cut mid-word
+                if idx + 90 < len(text) and len(words) > 1:
+                    words = words[:-1]     # last token was cut mid-word
+                snippet = " ".join(words).strip(" ;:,")
                 signals.append({
                     "type": sig_type,
                     "detail": f"...{snippet}...",

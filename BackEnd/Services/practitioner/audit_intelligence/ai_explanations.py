@@ -92,19 +92,25 @@ class RuleBasedProvider(AuditAIProvider):
         category = finding.get("risk_category") or "general"
         figures = finding.get("supporting_figures") or {}
         impact = finding.get("financial_impact")
-        base = self._CATEGORY_EXPLANATIONS.get(
-            category,
-            "The flagged indicator departs from expected accounting relationships and "
-            "requires corroborative audit evidence before conclusions can be drawn.")
+        base = (self._going_concern_base(figures) if category == "going_concern"
+                else self._CATEGORY_EXPLANATIONS.get(
+                    category,
+                    "The flagged indicator departs from expected accounting relationships "
+                    "and requires corroborative audit evidence before conclusions can "
+                    "be drawn."))
         parts = [base]
         if impact:
             parts.append(f"The computed financial impact of the indicator is {impact:,.2f}, "
                          "derived entirely from the client's accounting records — see the "
                          "supporting figures for the exact calculation inputs.")
-        if figures:
-            keys = list(figures.keys())[:6]
+        # scalar inputs only: the dump previously included lists (indicator
+        # snippets) and cut the remaining keys off mid-sentence
+        scalar = {k: v for k, v in figures.items()
+                  if isinstance(v, (int, float, str, bool))} if figures else {}
+        if scalar:
+            keys = list(scalar.keys())[:8]
             parts.append("Key computed inputs: " + ", ".join(
-                f"{k}={figures[k]}" for k in keys) + ".")
+                f"{k}={scalar[k]}" for k in keys) + ".")
         return {
             "explanation": " ".join(parts),
             "alternative_explanations": finding.get("alternative_explanations") or [
@@ -113,6 +119,33 @@ class RuleBasedProvider(AuditAIProvider):
             ],
             "provider": self.name,
         }
+
+    @staticmethod
+    def _going_concern_base(figures: dict) -> str:
+        """Going-concern explanations must not claim financial stress the data
+        does not show: with every financial input at zero/None (e.g. text-only
+        snapshots with no parsed trial balance) the flag is driven by
+        non-financial signals only, and the wording has to say exactly that."""
+        fin_keys = ("net_profit", "working_capital", "equity", "borrowings",
+                    "interest_coverage")
+        has_financial_data = any(figures.get(k) not in (None, 0, 0.0) for k in fin_keys)
+        if has_financial_data:
+            return ("Financial indicators associated with going-concern stress are "
+                    "present. ISA 570 requires an explicit assessment and documentation of "
+                    "management's plans and their feasibility.")
+        nfi = int(figures.get("non_financial_indicator_count") or 0)
+        if nfi:
+            return (f"{nfi} non-financial going-concern signal(s) were identified in the "
+                    "uploaded documents — litigation, covenant or going-concern language. "
+                    "The current snapshot carries no usable trial-balance or general-ledger "
+                    "data, so financial stress indicators (losses, negative working capital, "
+                    "negative equity, interest cover) could not be quantified; upload the "
+                    "trial balance or general ledger to complete the picture. ISA 570 "
+                    "requires an explicit assessment and documentation of management's "
+                    "plans and their feasibility.")
+        return ("Going-concern indicators were flagged without an identifiable financial "
+                "basis in the current snapshot. ISA 570 requires an explicit assessment "
+                "and documentation of management's plans and their feasibility.")
 
     def summarise_run(self, summary: dict) -> str:
         counts = summary.get("findings_by_rating") or {}
