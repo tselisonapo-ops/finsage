@@ -52,6 +52,16 @@ def final_deliverables_review_summary_route(cid: int):
                 active_only=active_only,
             )
 
+        # [integration-patch] audit layer in final review (issued reports, drafts, gates)
+        try:
+            from BackEnd.Services.practitioner.report_drafting.drafting_service import (
+                audit_deliverables_summary,
+            )
+            row = dict(row or {})
+            row["audit_deliverables"] = audit_deliverables_summary(db_service, company_id)
+        except Exception:
+            pass
+
         return _json_ok(row or {})
 
     except ValueError as e:
@@ -140,6 +150,17 @@ def final_deliverables_review_detail_route(cid: int, engagement_id: int):
 
         if not row:
             return _json_err("Final deliverables review item not found.", 404)
+
+        # [integration-patch] audit layer per engagement
+        try:
+            from BackEnd.Services.practitioner.report_drafting.drafting_service import (
+                audit_deliverables_summary,
+            )
+            row = dict(row)
+            row["audit_deliverables"] = audit_deliverables_summary(
+                db_service, company_id, engagement_id=engagement_id)
+        except Exception:
+            pass
 
         return _json_ok(row)
 

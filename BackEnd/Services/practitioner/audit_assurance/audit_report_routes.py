@@ -289,6 +289,19 @@ def issue_audit_report(cid, rid):
                    entity_ref=f"engagement={report['engagement_id']}",
                    before=report, after=after,
                    message=f"Report issued (version {version_no})", cur=cur)
+        # [integration-patch] return lane: the issued report joins the deliverables register
+        try:
+            from BackEnd.Services.practitioner.report_drafting.drafting_service import (
+                register_report_deliverable,
+            )
+            register_report_deliverable(
+                db_service, cid, report["engagement_id"], actor,
+                deliverable_name=f"Audit report ({(after.get('opinion_type') or 'draft').upper()} opinion, v{version_no})",
+                deliverable_type="audit_output",
+                source_table="audit_reports", source_id=rid, cur=cur,
+            )
+        except Exception:
+            pass  # registration must never fail issuance
     return _json_ok({"report": after, "version_no": version_no, "versions": versions})
 
 

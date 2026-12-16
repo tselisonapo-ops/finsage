@@ -165,7 +165,30 @@
       <tbody>${body}</tbody></table></div>`;
   }
 
+  /* Modal scroll safety: the finding modal (supporting figures, ISA refs,
+     procedures, review actions) is taller than the viewport, and the host
+     stylesheet gives .pr-modal__dialog no height limit — content past the
+     fold is unreachable. This one-time override constrains the dialog and
+     turns the body into the scroll container, keeping the header and any
+     footer actions pinned while the content scrolls. Applies to the host's
+     own aarOpenModal too (same pr-modal class convention). Idempotent by id. */
+  function aiEnsureModalScrollStyles() {
+    if (document.getElementById("pr-modal-scroll-style")) return;
+    const st = document.createElement("style");
+    st.id = "pr-modal-scroll-style";
+    st.textContent = [
+      ".pr-modal__dialog{max-height:min(90vh,960px);display:flex;flex-direction:column;overflow:hidden;}",
+      ".pr-modal__head,.pr-modal__foot{flex:0 0 auto;}",
+      ".pr-modal__body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}",
+      "@media (max-width:640px){.pr-modal__dialog{max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);}}",
+      ".pr-modal__body::-webkit-scrollbar{width:8px;}",
+      ".pr-modal__body::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:8px;}",
+    ].join("");
+    document.head.appendChild(st);
+  }
+
   function aiOpenModal(title, bodyHtml, opts = {}) {
+    aiEnsureModalScrollStyles();
     if (typeof root.aarOpenModal === "function") return root.aarOpenModal(title, bodyHtml, opts);
     const wrap = document.createElement("div");
     wrap.className = "pr-modal";
