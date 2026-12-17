@@ -1149,9 +1149,11 @@ class OpsHRService:
             limit=limit,
         )
 
+    @_requires_hr_schema
     def get_payroll_run(self, company_id: int, payroll_run_id: int) -> Dict[str, Any]:
         return self.db.payroll_run_get(company_id, payroll_run_id)
 
+    @_requires_hr_schema
     def prepare_payroll_run(
         self,
         company_id: int,
@@ -1184,6 +1186,7 @@ class OpsHRService:
         )
         return run
 
+    @_requires_hr_schema
     def calculate_payroll_run(
         self, company_id: int, payroll_run_id: int, *, actor_user_id: Optional[int] = None
     ) -> Dict[str, Any]:
@@ -1201,6 +1204,7 @@ class OpsHRService:
         )
         return result
 
+    @_requires_hr_schema
     def submit_payroll_run(
         self, company_id: int, payroll_run_id: int, *, actor_user_id: Optional[int] = None
     ) -> Dict[str, Any]:
@@ -1217,6 +1221,7 @@ class OpsHRService:
         )
         return result
 
+    @_requires_hr_schema
     def approve_payroll_run(
         self, company_id: int, payroll_run_id: int, *, actor_user_id: Optional[int] = None
     ) -> Dict[str, Any]:
@@ -1253,6 +1258,7 @@ class OpsHRService:
         )
         return result
 
+    @_requires_hr_schema
     def post_payroll_run(
         self, company_id: int, payroll_run_id: int, *, actor_user_id: Optional[int] = None
     ) -> Dict[str, Any]:
@@ -1275,6 +1281,7 @@ class OpsHRService:
     # EMPLOYEE SELF-SERVICE DASHBOARD
     # ============================================================
 
+    @_requires_hr_schema
     def employee_self_service_dashboard(
         self, company_id: int, user_id: int
     ) -> Dict[str, Any]:
@@ -1360,6 +1367,7 @@ class OpsHRService:
     # This keeps payroll calculation in db_service (the financial authority)
     # while letting OPS own the upstream clock-event aggregation.
 
+    @_requires_hr_schema
     def consolidate_clock_events_for_payroll_run(
         self,
         company_id: int,
@@ -1594,6 +1602,7 @@ class OpsHRService:
             "incomplete_clock_events": flagged_incomplete,
         }
 
+    @_requires_hr_schema
     def prepare_and_consolidate_payroll_run(
         self,
         company_id: int,
