@@ -50,7 +50,7 @@ from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
 from typing import Any, Dict, List, Optional, Tuple
-
+from functools import wraps
 from BackEnd.Services.db_service import db_service
 
 
@@ -101,7 +101,17 @@ def _working_days(start: date, end: date) -> int:
         cur += timedelta(days=1)
     return days
 
+def _requires_hr_schema(method):
+    """
+    Ensure the company's HR schema is ready before executing
+    a public HR service operation.
+    """
+    @wraps(method)
+    def wrapper(self, company_id, *args, **kwargs):
+        self._ensure_hr_ready(company_id)
+        return method(self, company_id, *args, **kwargs)
 
+    return wrapper
 # ============================================================
 # OpsHRService
 # ============================================================
@@ -121,6 +131,10 @@ class OpsHRService:
     # ------------------------------------------------------------
     def __init__(self, db):
         self.db = db
+
+        # Cache successful migration checks per company schema.
+        # A new application worker starts with an empty cache.
+        self._hr_ready_schemas = set()
 
     # ------------------------------------------------------------
     # Schema bootstrap for HR-only extension tables
@@ -232,13 +246,38 @@ class OpsHRService:
         """
 
         # Execute as one batch; safe (IF NOT EXISTS).
-        with self.db._conn_cursor(ddl=True) as (conn, cur):
-            cur.execute(ddl)
-            conn.commit()
+        self.db.execute_ddl(
+            ddl,
+            migration_key=f"{schema}:ops_hr_capture",
+            migration_version=1,
+            lock_key=f"{schema}:ops_hr_capture",
+        )
+
+    def _ensure_hr_ready(self, company_id):
+        """
+        Run the HR migration on the first HR request for a company.
+
+        execute_ddl remains responsible for checking the migration
+        version and verifying the expected tables.
+        """
+        if not company_id:
+            raise ValueError("company_id is required")
+
+        company_id = int(company_id)
+        schema = self.db.company_schema(company_id)
+
+        if schema in self._hr_ready_schemas:
+            return
+
+        self.ensure_schema(company_id)
+
+        # Cache only after successful migration.
+        self._hr_ready_schemas.add(schema)
 
     # ------------------------------------------------------------
     # Internal audit helper (HR-specific; mirrors ops_events pattern)
     # ------------------------------------------------------------
+    @_requires_hr_schema
     def _hr_event(
         self,
         company_id: int,
@@ -283,7 +322,7 @@ class OpsHRService:
     # ============================================================
     # EMPLOYEE MASTER RECORDS  (reuses payroll_employees)
     # ============================================================
-
+    @_requires_hr_schema
     def list_employees(
         self,
         company_id: int,
@@ -372,6 +411,7 @@ class OpsHRService:
         params.append(int(limit))
         return self.db.fetch_all(sql, tuple(params)) or []
 
+    @_requires_hr_schema
     def get_employee(self, company_id: int, employee_id: int) -> Optional[Dict[str, Any]]:
         schema = self.db.company_schema(company_id)
         sql = f"""
@@ -393,6 +433,7 @@ class OpsHRService:
         """
         return self.db.fetch_one(sql, (int(employee_id), int(company_id)))
 
+    @_requires_hr_schema
     def get_employee_by_user_id(
         self, company_id: int, user_id: int
     ) -> Optional[Dict[str, Any]]:
@@ -429,7 +470,7 @@ class OpsHRService:
     # ============================================================
     # LEAVE POLICY & ENTITLEMENT  (reuses payroll_leave_*)
     # ============================================================
-
+    @_requires_hr_schema
     def list_leave_types(self, company_id: int) -> List[Dict[str, Any]]:
         schema = self.db.company_schema(company_id)
         return self.db.fetch_all(
@@ -443,6 +484,7 @@ class OpsHRService:
             (int(company_id),),
         ) or []
 
+    @_requires_hr_schema
     def get_leave_entitlement(
         self, company_id: int, employee_id: int, *, as_of: Optional[date] = None
     ) -> Dict[str, Any]:
@@ -534,7 +576,7 @@ class OpsHRService:
     # ============================================================
     # LEAVE REQUESTS  (reuses payroll_leave_requests)
     # ============================================================
-
+    @_requires_hr_schema
     def list_leave_requests(
         self,
         company_id: int,
@@ -587,6 +629,7 @@ class OpsHRService:
         params.append(int(limit))
         return self.db.fetch_all(sql, tuple(params)) or []
 
+    @_requires_hr_schema
     def create_leave_request(
         self,
         company_id: int,
@@ -656,6 +699,7 @@ class OpsHRService:
 
         return dict(row)
 
+    @_requires_hr_schema
     def submit_leave_request(
         self,
         company_id: int,
@@ -744,6 +788,7 @@ class OpsHRService:
 
         return dict(row)
 
+    @_requires_hr_schema
     def decide_leave_request(
         self,
         company_id: int,
@@ -819,6 +864,7 @@ class OpsHRService:
     # ATTENDANCE  (hr_clock_events upstream of payroll_attendance_inputs)
     # ============================================================
 
+    @_requires_hr_schema
     def record_clock_event(
         self,
         company_id: int,
@@ -881,6 +927,7 @@ class OpsHRService:
 
         return dict(row)
 
+    @_requires_hr_schema
     def list_clock_events(
         self,
         company_id: int,
@@ -915,6 +962,7 @@ class OpsHRService:
         params.append(int(limit))
         return self.db.fetch_all(sql, tuple(params)) or []
 
+    @_requires_hr_schema
     def list_attendance_inputs(
         self,
         company_id: int,
@@ -965,6 +1013,7 @@ class OpsHRService:
     # Attendance corrections
     # ------------------------------------------------------------
 
+    @_requires_hr_schema
     def create_attendance_correction(
         self,
         company_id: int,
@@ -1018,6 +1067,7 @@ class OpsHRService:
 
         return dict(row)
 
+    @_requires_hr_schema
     def decide_attendance_correction(
         self,
         company_id: int,
@@ -1084,7 +1134,7 @@ class OpsHRService:
     # ============================================================
     # PAYROLL HAND-OFF  (delegated to db_service.payroll_run_*)
     # ============================================================
-
+    @_requires_hr_schema
     def list_payroll_runs(
         self,
         company_id: int,
