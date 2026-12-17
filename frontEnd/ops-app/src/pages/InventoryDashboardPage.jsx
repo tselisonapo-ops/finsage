@@ -1,9 +1,46 @@
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { opsApi, getCompanyId } from "../api/api";
+import Shell from "../components/Shell";
 import './InventoryDashboardPage.css';
 
-const InventoryDashboardPage = ({ companyId: companyIdProp }) => {
+// ============================================================
+// InventoryDashboardPage — default export
+//
+// Renders the inventory dashboard INSIDE the app <Shell> so the
+// sidenav and topbar are preserved (previously this page
+// rendered full-screen and hid the navigation).
+// ============================================================
+export default function InventoryDashboardPage({ companyId: companyIdProp }) {
+  const companyId = companyIdProp || getCompanyId();
+  const [session, setSession] = useState(null);
+
+  // Load the OPS session context for the Shell topbar
+  // (company name, user name, department chip).
+  useEffect(() => {
+    if (!companyId) return undefined;
+    let cancelled = false;
+    opsApi
+      .session(companyId)
+      .then((ctx) => {
+        if (!cancelled) setSession(ctx);
+      })
+      .catch(() => {
+        /* session fetch failure should not blank the page */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId]);
+
+  return (
+    <Shell session={session} active="inventory-dashboard">
+      <InventoryDashboardView companyId={companyId} />
+    </Shell>
+  );
+}
+
+const InventoryDashboardView = ({ companyId: companyIdProp }) => {
   // App.jsx renders this route without a companyId prop; fall back to the
   // session company stored in localStorage (same as WarehousePage does).
   const companyId = companyIdProp || getCompanyId();
@@ -408,4 +445,4 @@ const InventoryDashboardPage = ({ companyId: companyIdProp }) => {
   );
 };
 
-export default InventoryDashboardPage;
+export { InventoryDashboardView };

@@ -1,9 +1,47 @@
 import { useState, useEffect, useCallback } from 'react';
 import { getCompanyId } from '../api/api';
 import { opsApi } from '../api/api';
+import Shell from '../components/Shell';
 import './WarehousePage.css';
 
+// ============================================================
+// WarehousePage — default export
+//
+// Renders the warehouse management view INSIDE the app <Shell>
+// so the sidenav and topbar are preserved. Previously this page
+// rendered its own full-screen layout and covered the whole
+// viewport, hiding the navigation.
+// ============================================================
 export default function WarehousePage() {
+  const companyId = getCompanyId();
+  const [session, setSession] = useState(null);
+
+  // Load the OPS session context for the Shell topbar
+  // (company name, user name, department chip).
+  useEffect(() => {
+    if (!companyId) return undefined;
+    let cancelled = false;
+    opsApi
+      .session(companyId)
+      .then((ctx) => {
+        if (!cancelled) setSession(ctx);
+      })
+      .catch(() => {
+        /* session fetch failure should not blank the page */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId]);
+
+  return (
+    <Shell session={session} active="inventory-dashboard">
+      <WarehousePageView />
+    </Shell>
+  );
+}
+
+function WarehousePageView() {
   const companyId = getCompanyId();
   
   // State

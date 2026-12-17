@@ -3,12 +3,17 @@
 // ============================================================
 // Full stocktake workflow: create sessions, count items,
 // review variances, complete and post adjustments
+//
+// Rendered INSIDE the app <Shell> so the sidenav and topbar
+// are preserved (previously this page rendered full-screen
+// and hid the navigation).
 
 import React, { useState, useEffect, useCallback } from 'react';
 import { opsApi, getCompanyId } from "../api/api";
+import Shell from "../components/Shell";
 import './StocktakePage.css';
 
-const StocktakePage = ({ companyId: companyIdProp }) => {
+const StocktakeView = ({ companyId: companyIdProp }) => {
   // App.jsx renders this route without a companyId prop; fall back to the
   // session company stored in localStorage (same as WarehousePage does).
   const companyId = companyIdProp || getCompanyId();
@@ -754,4 +759,31 @@ const StocktakePage = ({ companyId: companyIdProp }) => {
   );
 };
 
-export default StocktakePage;
+export default function StocktakePage({ companyId: companyIdProp }) {
+  const companyId = companyIdProp || getCompanyId();
+  const [session, setSession] = useState(null);
+
+  // Load the OPS session context for the Shell topbar
+  // (company name, user name, department chip).
+  useEffect(() => {
+    if (!companyId) return undefined;
+    let cancelled = false;
+    opsApi
+      .session(companyId)
+      .then((ctx) => {
+        if (!cancelled) setSession(ctx);
+      })
+      .catch(() => {
+        /* session fetch failure should not blank the page */
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [companyId]);
+
+  return (
+    <Shell session={session} active="stocktake">
+      <StocktakeView companyId={companyId} />
+    </Shell>
+  );
+}
