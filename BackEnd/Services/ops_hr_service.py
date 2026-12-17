@@ -243,13 +243,50 @@ class OpsHRService:
 
         CREATE INDEX IF NOT EXISTS hr_events_entity_idx
             ON {schema}.hr_events(company_id, entity_type, entity_id);
+
+        -- ------------------------------------------------------------
+        -- HR column extensions on payroll_employees.
+        --
+        -- The base payroll_employees table (created by db_service) does not
+        -- carry HR-management columns that OPS needs: linked_user_id (so an
+        -- OPS user can be resolved to an employee), employment_type,
+        -- manager_user_id (reporting chain for manager scoping), branch_id,
+        -- is_director and end_date. These are added idempotently here so
+        -- the HR service queries do not raise UndefinedColumn errors.
+        -- ------------------------------------------------------------
+        ALTER TABLE {schema}.payroll_employees
+            ADD COLUMN IF NOT EXISTS linked_user_id INT NULL;
+
+        ALTER TABLE {schema}.payroll_employees
+            ADD COLUMN IF NOT EXISTS employment_type TEXT NULL;
+
+        ALTER TABLE {schema}.payroll_employees
+            ADD COLUMN IF NOT EXISTS manager_user_id INT NULL;
+
+        ALTER TABLE {schema}.payroll_employees
+            ADD COLUMN IF NOT EXISTS branch_id INT NULL;
+
+        ALTER TABLE {schema}.payroll_employees
+            ADD COLUMN IF NOT EXISTS is_director BOOLEAN NOT NULL DEFAULT FALSE;
+
+        ALTER TABLE {schema}.payroll_employees
+            ADD COLUMN IF NOT EXISTS end_date DATE NULL;
+
+        CREATE INDEX IF NOT EXISTS payroll_employees_linked_user_idx
+            ON {schema}.payroll_employees(company_id, linked_user_id);
+
+        CREATE INDEX IF NOT EXISTS payroll_employees_manager_idx
+            ON {schema}.payroll_employees(company_id, manager_user_id);
+
+        CREATE INDEX IF NOT EXISTS payroll_employees_branch_idx
+            ON {schema}.payroll_employees(company_id, branch_id);
         """
 
-        # Execute as one batch; safe (IF NOT EXISTS).
+        # Execute as one batch; safe (IF NOT EXISTS / ADD COLUMN IF NOT EXISTS).
         self.db.execute_ddl(
             ddl,
             migration_key=f"{schema}:ops_hr_capture",
-            migration_version=1,
+            migration_version=2,
             lock_key=f"{schema}:ops_hr_capture",
         )
 
@@ -938,17 +975,20 @@ class OpsHRService:
         limit: int = 200,
     ) -> List[Dict[str, Any]]:
         schema = self.db.company_schema(company_id)
-        where = ["company_id = %s"]
+        # Qualify every column with the `ce.` alias — both hr_clock_events and
+        # payroll_employees carry a `company_id` column, so a bare `company_id`
+        # in the WHERE clause raises psycopg2.errors.AmbiguousColumn.
+        where = ["ce.company_id = %s"]
         params: List[Any] = [int(company_id)]
 
         if employee_id:
-            where.append("employee_id = %s")
+            where.append("ce.employee_id = %s")
             params.append(int(employee_id))
         if date_from:
-            where.append("event_at >= %s::timestamptz")
+            where.append("ce.event_at >= %s::timestamptz")
             params.append(str(date_from))
         if date_to:
-            where.append("event_at <= %s::timestamptz")
+            where.append("ce.event_at <= %s::timestamptz")
             params.append(str(date_to))
 
         sql = f"""
@@ -982,20 +1022,23 @@ class OpsHRService:
         them into payroll_attendance_inputs.
         """
         schema = self.db.company_schema(company_id)
-        where = ["company_id = %s"]
+        # Qualify every column with the `ai.` alias — payroll_attendance_inputs
+        # and payroll_employees both carry a `company_id` column, so a bare
+        # `company_id` raises AmbiguousColumn on the JOIN.
+        where = ["ai.company_id = %s"]
         params: List[Any] = [int(company_id)]
 
         if payroll_run_id:
-            where.append("payroll_run_id = %s")
+            where.append("ai.payroll_run_id = %s")
             params.append(int(payroll_run_id))
         if employee_id:
-            where.append("employee_id = %s")
+            where.append("ai.employee_id = %s")
             params.append(int(employee_id))
         if date_from:
-            where.append("attendance_date >= %s")
+            where.append("ai.attendance_date >= %s")
             params.append(str(date_from))
         if date_to:
-            where.append("attendance_date <= %s")
+            where.append("ai.attendance_date <= %s")
             params.append(str(date_to))
 
         sql = f"""
@@ -1142,12 +1185,31 @@ class OpsHRService:
         status: Optional[str] = None,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        """Thin wrapper around db_service.payroll_runs_list."""
-        return self.db.payroll_runs_list(
-            company_id,
-            status=status,
-            limit=limit,
-        )
+        """
+        Thin wrapper around db_service.payroll_runs_list.
+
+        NOTE: db_service.payroll_runs_list only accepts `include_superseded`
+        — it does not support `status` or `limit` filters. We fetch the full
+        list and then filter / slice locally so the HR frontend can keep
+        using `?status=submitted` style query parameters.
+        """
+        rows = self.db.payroll_runs_list(company_id) or []
+
+        if status:
+            wanted = status.strip().lower()
+            rows = [
+                r for r in rows
+                if str(r.get("status") or "").strip().lower() == wanted
+            ]
+
+        try:
+            limit_int = int(limit)
+        except (TypeError, ValueError):
+            limit_int = 50
+        if limit_int > 0:
+            rows = rows[:limit_int]
+
+        return rows
 
     @_requires_hr_schema
     def get_payroll_run(self, company_id: int, payroll_run_id: int) -> Dict[str, Any]:

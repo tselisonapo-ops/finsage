@@ -16946,3 +16946,605 @@ input:focus,select:focus,textarea:focus{
     grid-template-columns: 1fr;
   }
 }
+
+
+/* ============================================================
+   HR MODULE STYLES
+   Added to give the HR frontend pages (HRDashboard, HRDirectory,
+   HRLeaveRequests, HRPayrollRuns, HRAttendance, HRSelfService) a
+   polished, modern look. Uses the project's brand tokens so the
+   HR pages feel native to the rest of the FinSage Nexus UI.
+   ============================================================ */
+
+/* --- Page heading ----------------------------------------- */
+.page-head{
+  display:flex;
+  align-items:flex-end;
+  justify-content:space-between;
+  gap:16px;
+  flex-wrap:wrap;
+  margin:0 0 22px;
+}
+.page-head h1{
+  margin:0 0 4px;
+  font-size:26px;
+  font-weight:700;
+  letter-spacing:-0.01em;
+  color:var(--ink);
+}
+.page-head .muted{
+  margin:0;
+  font-size:14px;
+  color:var(--muted);
+}
+
+/* --- KPI grid --------------------------------------------- */
+.kpi-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+  gap:16px;
+  margin:0 0 24px;
+}
+.kpi-card{
+  position:relative;
+  display:flex;
+  align-items:center;
+  gap:14px;
+  padding:18px 20px;
+  border:1px solid var(--line);
+  border-radius:16px;
+  background:var(--surface);
+  box-shadow:0 1px 2px rgba(15,34,30,.04), 0 8px 24px rgba(15,34,30,.04);
+  transition:transform .18s ease, box-shadow .18s ease, border-color .18s ease;
+  text-align:left;
+  width:100%;
+  font:inherit;
+  color:inherit;
+}
+.kpi-card:hover{
+  transform:translateY(-2px);
+  box-shadow:0 4px 12px rgba(15,34,30,.06), 0 18px 40px rgba(15,34,30,.08);
+  border-color:#cfe0dc;
+}
+.kpi-card.kpi-warning{
+  border-color:#f3d6a3;
+  background:linear-gradient(180deg,#fff7e8 0%,#fff 70%);
+}
+.kpi-card.kpi-warning .kpi-icon{
+  background:#fdf0d6;
+  color:#b97311;
+}
+.kpi-icon{
+  flex:0 0 auto;
+  width:46px;
+  height:46px;
+  display:grid;
+  place-items:center;
+  border-radius:12px;
+  background:var(--brand-soft);
+  color:var(--brand);
+}
+.kpi-body{
+  display:flex;
+  flex-direction:column;
+  min-width:0;
+}
+.kpi-value{
+  font-size:24px;
+  font-weight:700;
+  line-height:1.1;
+  color:var(--ink);
+  letter-spacing:-0.01em;
+}
+.kpi-label{
+  margin-top:4px;
+  font-size:12px;
+  text-transform:uppercase;
+  letter-spacing:.06em;
+  color:var(--muted);
+}
+
+/* --- HR card (panel) -------------------------------------- */
+.hr-card{
+  background:var(--surface);
+  border:1px solid var(--line);
+  border-radius:16px;
+  box-shadow:0 1px 2px rgba(15,34,30,.04), 0 12px 30px rgba(15,34,30,.05);
+  margin:0 0 22px;
+  overflow:hidden;
+}
+.hr-card-head{
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:16px 22px;
+  border-bottom:1px solid var(--line);
+  background:linear-gradient(180deg,var(--soft) 0%,var(--surface) 100%);
+}
+.hr-card-head h3{
+  margin:0;
+  font-size:15px;
+  font-weight:600;
+  letter-spacing:-0.005em;
+  color:var(--ink);
+}
+.hr-card-body{
+  padding:18px 22px;
+}
+.hr-card-body > p.muted:first-child{
+  margin-top:0;
+}
+
+/* --- HR table --------------------------------------------- */
+.hr-table{
+  width:100%;
+  border-collapse:collapse;
+  font-size:13px;
+}
+.hr-table thead th{
+  text-align:left;
+  padding:10px 12px;
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.07em;
+  text-transform:uppercase;
+  color:var(--muted);
+  border-bottom:1px solid var(--line);
+  background:var(--soft);
+}
+.hr-table thead th:first-child{border-top-left-radius:10px}
+.hr-table thead th:last-child{border-top-right-radius:10px}
+.hr-table tbody td{
+  padding:12px;
+  border-bottom:1px solid var(--line);
+  vertical-align:top;
+  color:var(--ink);
+}
+.hr-table tbody tr:last-child td{border-bottom:none}
+.hr-table tbody tr{
+  transition:background .15s ease;
+}
+.hr-table tbody tr:hover{
+  background:var(--brand-soft);
+}
+.hr-table .row-clickable{cursor:pointer}
+.hr-table strong{font-weight:600}
+
+/* Truncate long cell content (e.g. leave reasons) */
+.hr-truncate{
+  max-width:280px;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  color:var(--muted);
+}
+
+/* --- Status chips ----------------------------------------- */
+.hr-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  padding:3px 10px;
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+  border-radius:999px;
+  background:#eef2f1;
+  color:#3a4a47;
+  border:1px solid #d6dedd;
+  white-space:nowrap;
+}
+.hr-chip.chip-warning{
+  background:#fff4e0;
+  color:#a76410;
+  border-color:#f3d6a3;
+}
+.hr-chip.chip-status-active{
+  background:#e3f5ed;
+  color:#0f7a52;
+  border-color:#b7e2cd;
+}
+.hr-chip.chip-status-on_leave,
+.hr-chip.chip-status-onleave{
+  background:#fff4e0;
+  color:#a76410;
+  border-color:#f3d6a3;
+}
+.hr-chip.chip-status-inactive,
+.hr-chip.chip-status-terminated,
+.hr-chip.chip-status-rejected{
+  background:#fdecec;
+  color:#a82316;
+  border-color:#f3cdc9;
+}
+.hr-chip.chip-status-draft{
+  background:#eef2f1;
+  color:#4a5b58;
+  border-color:#d6dedd;
+}
+.hr-chip.chip-status-submitted{
+  background:#e7f0fb;
+  color:#1c5dbb;
+  border-color:#c2d8f3;
+}
+.hr-chip.chip-status-approved,
+.hr-chip.chip-status-calculated,
+.hr-chip.chip-status-posted{
+  background:#e3f5ed;
+  color:#0f7a52;
+  border-color:#b7e2cd;
+}
+.hr-chip.chip-status-clock_in{
+  background:#e7f0fb;
+  color:#1c5dbb;
+  border-color:#c2d8f3;
+}
+.hr-chip.chip-status-clock_out{
+  background:#f1eaf8;
+  color:#6b3aa0;
+  border-color:#d9c7ed;
+}
+
+/* --- Filter row ------------------------------------------- */
+.hr-filter-row{
+  display:flex;
+  align-items:center;
+  gap:10px;
+  flex-wrap:wrap;
+  margin:0 0 16px;
+}
+.hr-filter-row select,
+.hr-filter-row input[type="date"],
+.hr-filter-row input[type="text"]{
+  padding:9px 12px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--surface);
+  font-size:13px;
+  color:var(--ink);
+  min-width:160px;
+  transition:border-color .15s ease, box-shadow .15s ease;
+}
+.hr-filter-row select:focus,
+.hr-filter-row input:focus{
+  outline:none;
+  border-color:var(--brand);
+  box-shadow:0 0 0 3px var(--brand-soft);
+}
+
+/* Search input with leading icon */
+.search-input{
+  position:relative;
+  flex:1 1 280px;
+  min-width:240px;
+  display:flex;
+  align-items:center;
+}
+.search-input svg,
+.search-input > svg{
+  position:absolute;
+  left:12px;
+  color:var(--muted);
+  pointer-events:none;
+}
+.search-input input{
+  width:100%;
+  padding:9px 12px 9px 36px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--surface);
+  font-size:13px;
+  color:var(--ink);
+  transition:border-color .15s ease, box-shadow .15s ease;
+}
+.search-input input:focus{
+  outline:none;
+  border-color:var(--brand);
+  box-shadow:0 0 0 3px var(--brand-soft);
+}
+
+/* --- Empty state ------------------------------------------ */
+.empty-state{
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:10px;
+  padding:40px 20px;
+  text-align:center;
+  color:var(--muted);
+}
+.empty-state svg{
+  color:#b9c5c2;
+}
+.empty-state p{
+  margin:0;
+  font-size:13px;
+}
+
+/* --- Alerts (error / success / warning) ------------------- */
+.alert{
+  display:flex;
+  align-items:flex-start;
+  gap:10px;
+  padding:12px 14px;
+  border-radius:12px;
+  font-size:13px;
+  line-height:1.5;
+  margin:0 0 16px;
+  border:1px solid transparent;
+}
+.alert svg{flex:0 0 auto;margin-top:1px}
+.alert-error{
+  color:#8b1e16;
+  border-color:#f3cdc9;
+  background:#fff1f0;
+}
+.alert-error svg{color:#b42318}
+.alert-success{
+  color:#0f7a52;
+  border-color:#b7e2cd;
+  background:#e3f5ed;
+}
+.alert-success svg{color:#0f7a52}
+.alert-warning{
+  color:#a76410;
+  border-color:#f3d6a3;
+  background:#fff7e8;
+}
+.alert-warning svg{color:#b97311}
+
+/* --- Buttons ---------------------------------------------- */
+.btn{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  gap:6px;
+  padding:9px 14px;
+  font-size:13px;
+  font-weight:500;
+  border-radius:10px;
+  border:1px solid transparent;
+  background:var(--surface);
+  color:var(--ink);
+  cursor:pointer;
+  text-decoration:none;
+  transition:background .15s ease, color .15s ease, border-color .15s ease, box-shadow .15s ease, transform .08s ease;
+  white-space:nowrap;
+}
+.btn:active{transform:translateY(1px)}
+.btn:disabled,
+.btn[disabled]{
+  opacity:.55;
+  cursor:not-allowed;
+}
+.btn-primary{
+  background:var(--brand);
+  color:#fff;
+  border-color:var(--brand);
+  box-shadow:0 1px 2px rgba(11,107,94,.18);
+}
+.btn-primary:hover:not(:disabled){
+  background:var(--brand-dark);
+  border-color:var(--brand-dark);
+}
+.btn-secondary{
+  background:var(--surface);
+  color:var(--brand);
+  border-color:#cfe0dc;
+}
+.btn-secondary:hover:not(:disabled){
+  background:var(--brand-soft);
+  border-color:var(--brand);
+}
+.btn-ghost{
+  background:transparent;
+  color:var(--muted);
+  border-color:transparent;
+}
+.btn-ghost:hover:not(:disabled){
+  background:var(--soft);
+  color:var(--ink);
+}
+.btn-success{
+  background:#0f7a52;
+  color:#fff;
+  border-color:#0f7a52;
+}
+.btn-success:hover:not(:disabled){background:#0c6244}
+.btn-danger{
+  background:#b42318;
+  color:#fff;
+  border-color:#b42318;
+}
+.btn-danger:hover:not(:disabled){background:#8b1e16}
+.btn-warning{
+  background:#b97311;
+  color:#fff;
+  border-color:#b97311;
+}
+.btn-warning:hover:not(:disabled){background:#94600d}
+.btn-row{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  flex-wrap:wrap;
+}
+.hr-btn-sm{
+  padding:6px 10px;
+  font-size:12px;
+  border-radius:8px;
+}
+
+/* --- Drawer (slide-over panel) ---------------------------- */
+.drawer-backdrop{
+  position:fixed;
+  inset:0;
+  background:rgba(15,34,30,.42);
+  backdrop-filter:blur(2px);
+  display:flex;
+  justify-content:flex-end;
+  z-index:1000;
+  animation:drawerFade .18s ease;
+}
+@keyframes drawerFade{
+  from{opacity:0}
+  to{opacity:1}
+}
+.hr-drawer{
+  width:min(440px,92vw);
+  height:100vh;
+  overflow-y:auto;
+  background:var(--surface);
+  box-shadow:-12px 0 40px rgba(15,34,30,.18);
+  display:flex;
+  flex-direction:column;
+  animation:drawerSlide .22s ease;
+}
+@keyframes drawerSlide{
+  from{transform:translateX(24px);opacity:.4}
+  to{transform:translateX(0);opacity:1}
+}
+.hr-drawer-head{
+  position:sticky;
+  top:0;
+  display:flex;
+  align-items:center;
+  justify-content:space-between;
+  gap:12px;
+  padding:18px 22px;
+  border-bottom:1px solid var(--line);
+  background:var(--surface);
+  z-index:1;
+}
+.hr-drawer-head h3{
+  margin:0;
+  font-size:17px;
+  font-weight:600;
+  letter-spacing:-0.01em;
+  color:var(--ink);
+}
+.hr-drawer-body{
+  padding:22px;
+  display:flex;
+  flex-direction:column;
+  gap:14px;
+}
+.hr-drawer-body label.form-label,
+.hr-drawer-body .form-label{
+  display:block;
+  margin:0 0 6px;
+  font-size:12px;
+  font-weight:600;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+  color:var(--muted);
+}
+.hr-drawer-body input,
+.hr-drawer-body select,
+.hr-drawer-body textarea{
+  width:100%;
+  padding:9px 12px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  font-size:13px;
+  color:var(--ink);
+  background:var(--surface);
+  transition:border-color .15s ease, box-shadow .15s ease;
+}
+.hr-drawer-body input:focus,
+.hr-drawer-body select:focus,
+.hr-drawer-body textarea:focus{
+  outline:none;
+  border-color:var(--brand);
+  box-shadow:0 0 0 3px var(--brand-soft);
+}
+.hr-drawer-body textarea{resize:vertical;min-height:72px}
+.hr-form-row{
+  display:grid;
+  grid-template-columns:1fr 1fr;
+  gap:12px;
+}
+.hr-drawer-body > .btn:last-child{
+  margin-top:6px;
+  align-self:flex-start;
+}
+
+/* --- Detail list (dl) used inside drawers ------------------ */
+.detail-list{
+  margin:0;
+  display:grid;
+  grid-template-columns:130px 1fr;
+  gap:8px 14px;
+  font-size:13px;
+}
+.detail-list dt{
+  color:var(--muted);
+  font-weight:500;
+}
+.detail-list dd{
+  margin:0;
+  color:var(--ink);
+  font-weight:500;
+  word-break:break-word;
+}
+.detail-list + h4{
+  margin:18px 0 8px;
+  font-size:13px;
+  font-weight:600;
+  letter-spacing:.04em;
+  text-transform:uppercase;
+  color:var(--muted);
+}
+
+/* --- HR detail grid (payroll consolidation summary) -------- */
+.hr-detail-grid{
+  margin:0;
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(140px,1fr));
+  gap:14px;
+}
+.hr-detail-grid > div{
+  padding:12px 14px;
+  border:1px solid var(--line);
+  border-radius:10px;
+  background:var(--soft);
+}
+.hr-detail-grid dt{
+  font-size:11px;
+  font-weight:600;
+  letter-spacing:.05em;
+  text-transform:uppercase;
+  color:var(--muted);
+  margin:0 0 4px;
+}
+.hr-detail-grid dd{
+  margin:0;
+  font-size:18px;
+  font-weight:600;
+  color:var(--ink);
+}
+
+/* --- Responsive tweaks ------------------------------------ */
+@media (max-width:720px){
+  .page-head{
+    align-items:flex-start;
+    flex-direction:column;
+  }
+  .hr-form-row{
+    grid-template-columns:1fr;
+  }
+  .hr-truncate{
+    max-width:160px;
+  }
+  .detail-list{
+    grid-template-columns:1fr;
+    gap:4px 0;
+  }
+  .detail-list dd{
+    margin-bottom:8px;
+  }
+}
+
