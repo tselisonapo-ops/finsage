@@ -1364,3 +1364,178 @@ export const opsApi = {
     ),
 
 };
+
+// ============================================================
+// HR API  —  /api/companies/{id}/customer-portal/hr/...
+//
+// NOTE on URL prefix: the HR endpoints live on the customer_portal
+// blueprint today (the routes were originally scaffolded there). They
+// are guarded by `require_auth + require_ops_access` (internal OPS
+// users), NOT by `require_customer_portal_auth` — HR is an internal
+// function, not a customer-facing one. The blueprint's url_prefix is
+// `/api/companies/<int:company_id>/customer-portal`, so the HR routes
+// resolve to `/api/companies/{id}/customer-portal/hr/...`. When the
+// routes are later moved to the OPS blueprint, only `hrBase()` below
+// needs to change.
+// ============================================================
+
+const hrBase = (companyId) =>
+  `/api/companies/${encodeURIComponent(companyId)}/customer-portal/hr`;
+
+export const hrApi = {
+  // ── Employee directory ───────────────────────────────────────────
+  listEmployees: (companyId, { q, department_id, status, limit } = {}) => {
+    const params = new URLSearchParams();
+    if (q) params.set("q", q);
+    if (department_id) params.set("department_id", department_id);
+    if (status) params.set("status", status);
+    if (limit) params.set("limit", limit);
+    const qs = params.toString();
+    return request(`${hrBase(companyId)}/employees${qs ? "?" + qs : ""}`);
+  },
+
+  getEmployee: (companyId, employeeId) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}`),
+
+  // ── Self-service ─────────────────────────────────────────────────
+  selfService: (companyId) =>
+    request(`${hrBase(companyId)}/self-service`),
+
+  // ── Leave requests ───────────────────────────────────────────────
+  listLeaveRequests: (companyId, { employee_id, status } = {}) => {
+    const params = new URLSearchParams();
+    if (employee_id) params.set("employee_id", employee_id);
+    if (status) params.set("status", status);
+    const qs = params.toString();
+    return request(`${hrBase(companyId)}/leave-requests${qs ? "?" + qs : ""}`);
+  },
+
+  createLeaveRequest: (companyId, payload) =>
+    request(`${hrBase(companyId)}/leave-requests`, { method: "POST", body: payload }),
+
+  submitLeaveRequest: (companyId, leaveId, payload = {}) =>
+    request(`${hrBase(companyId)}/leave-requests/${encodeURIComponent(leaveId)}/submit`, {
+      method: "POST",
+      body: payload,
+    }),
+
+  decideLeaveRequest: (companyId, leaveId, payload) =>
+    request(`${hrBase(companyId)}/leave-requests/${encodeURIComponent(leaveId)}/decision`, {
+      method: "POST",
+      body: payload,
+    }),
+
+  // ── Attendance ───────────────────────────────────────────────────
+  clock: (companyId, payload) =>
+    request(`${hrBase(companyId)}/attendance/clock`, { method: "POST", body: payload }),
+
+  listClockEvents: (companyId, { employee_id, from, to, limit } = {}) => {
+    const params = new URLSearchParams();
+    if (employee_id) params.set("employee_id", employee_id);
+    if (from) params.set("from", from);
+    if (to) params.set("to", to);
+    if (limit) params.set("limit", limit);
+    const qs = params.toString();
+    return request(`${hrBase(companyId)}/attendance/clock-events${qs ? "?" + qs : ""}`);
+  },
+
+  createAttendanceCorrection: (companyId, payload) =>
+    request(`${hrBase(companyId)}/attendance/corrections`, { method: "POST", body: payload }),
+
+  decideAttendanceCorrection: (companyId, correctionId, payload) =>
+    request(
+      `${hrBase(companyId)}/attendance/corrections/${encodeURIComponent(correctionId)}/decision`,
+      { method: "POST", body: payload }
+    ),
+
+  // ── Payroll runs (with attendance consolidation) ─────────────────
+  listPayrollRuns: (companyId, { status } = {}) => {
+    const params = new URLSearchParams();
+    if (status) params.set("status", status);
+    const qs = params.toString();
+    return request(`${hrBase(companyId)}/payroll-runs${qs ? "?" + qs : ""}`);
+  },
+
+  createPayrollRun: (companyId, payload) =>
+    request(`${hrBase(companyId)}/payroll-runs`, { method: "POST", body: payload }),
+
+  getPayrollRun: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}`),
+
+  consolidatePayrollRun: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/consolidate`, {
+      method: "POST",
+      body: {},
+    }),
+
+  calculatePayrollRun: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/calculate`, {
+      method: "POST",
+      body: {},
+    }),
+
+  submitPayrollRun: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/submit`, {
+      method: "POST",
+      body: {},
+    }),
+
+  approvePayrollRun: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/approve`, {
+      method: "POST",
+      body: {},
+    }),
+
+  postPayrollRun: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/post`, {
+      method: "POST",
+      body: {},
+    }),
+};
+
+// ============================================================
+// CUSTOMER PORTAL ADMIN API  —  used by internal OPS users to
+// manage customer-portal invitations and users.
+// ============================================================
+
+const cpBase = (companyId) =>
+  `/api/companies/${encodeURIComponent(companyId)}/customer-portal`;
+
+export const customerPortalAdminApi = {
+  createInvite: (companyId, payload) =>
+    request(`${cpBase(companyId)}/invite`, { method: "POST", body: payload }),
+
+  getInvite: (companyId, token) =>
+    request(`${cpBase(companyId)}/invite/${encodeURIComponent(token)}`),
+
+  acceptInvite: (companyId, token, payload) =>
+    request(`${cpBase(companyId)}/invite/${encodeURIComponent(token)}/accept`, {
+      method: "POST",
+      body: payload,
+    }),
+
+  listUsers: (companyId, { customer_id } = {}) => {
+    const params = new URLSearchParams();
+    if (customer_id) params.set("customer_id", customer_id);
+    const qs = params.toString();
+    return request(`${cpBase(companyId)}/users${qs ? "?" + qs : ""}`);
+  },
+
+  suspendUser: (companyId, portalUserId) =>
+    request(`${cpBase(companyId)}/users/${encodeURIComponent(portalUserId)}/suspend`, {
+      method: "POST",
+      body: {},
+    }),
+
+  reactivateUser: (companyId, portalUserId) =>
+    request(`${cpBase(companyId)}/users/${encodeURIComponent(portalUserId)}/reactivate`, {
+      method: "POST",
+      body: {},
+    }),
+
+  updatePermissions: (companyId, portalUserId, permissions) =>
+    request(`${cpBase(companyId)}/users/${encodeURIComponent(portalUserId)}/permissions`, {
+      method: "PATCH",
+      body: { permissions },
+    }),
+};

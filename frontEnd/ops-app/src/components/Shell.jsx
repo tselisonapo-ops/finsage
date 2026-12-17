@@ -23,6 +23,10 @@ import {
   Warehouse,
   ArrowLeftRight,
   MessageSquare,
+  Briefcase,
+  CalendarClock,
+  Clock,
+  FileSignature,
 } from "lucide-react";
 
 import { useState } from "react";
@@ -67,6 +71,23 @@ export default function Shell({
     active === "stocktake";
 
   const [warehouseOpen, setWarehouseOpen] = useState(true);
+
+  // ============================================================
+  // HR STATE
+  // ============================================================
+
+  const hrActive =
+    active === "hr" ||
+    active === "hr-dashboard" ||
+    active === "hr-directory" ||
+    active === "hr-leave" ||
+    active === "hr-attendance" ||
+    active === "hr-self-service" ||
+    active === "hr-payroll";
+
+  const [hrOpen, setHrOpen] = useState(Boolean(hrActive));
+  // Auto-expand HR section when an HR page is active so the user can see
+  // which sub-item they're on.
 
   // ============================================================
   // MAIN WORKSPACE ITEMS
@@ -182,6 +203,141 @@ export default function Shell({
               </button>
             )
           )}
+
+          {/* ====================================================
+              HR
+          ==================================================== */}
+
+          <div
+            className={`nav-section ${
+              hrOpen ? "open" : ""
+            }`}
+          >
+            <button
+              type="button"
+              title={
+                sidebarCollapsed
+                  ? "HR"
+                  : undefined
+              }
+              className={`nav-item nav-parent ${
+                hrActive ? "active" : ""
+              }`}
+              onClick={() => {
+                if (sidebarCollapsed) {
+                  nav("/hr");
+                  return;
+                }
+
+                setHrOpen(open => !open);
+              }}
+            >
+              <Briefcase size={18} />
+
+              {!sidebarCollapsed && (
+                <>
+                  <span>HR</span>
+
+                  <ChevronDown
+                    size={15}
+                    className={`nav-chevron ${
+                      hrOpen ? "open" : ""
+                    }`}
+                  />
+                </>
+              )}
+            </button>
+
+            <div
+              className={`nav-collapse ${
+                hrOpen && !sidebarCollapsed
+                  ? "open"
+                  : ""
+              }`}
+            >
+              <div className="nav-children">
+
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "hr-dashboard" || active === "hr"
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => nav("/hr")}
+                >
+                  <LayoutDashboard size={15} />
+                  <span>HR Overview</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "hr-directory"
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => nav("/hr/directory")}
+                >
+                  <Users size={15} />
+                  <span>Employees</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "hr-leave"
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => nav("/hr/leave")}
+                >
+                  <FileText size={15} />
+                  <span>Leave Requests</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "hr-attendance"
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => nav("/hr/attendance")}
+                >
+                  <Clock size={15} />
+                  <span>Attendance</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "hr-self-service"
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => nav("/hr/self-service")}
+                >
+                  <CalendarClock size={15} />
+                  <span>My Self-Service</span>
+                </button>
+
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "hr-payroll"
+                      ? "active"
+                      : ""
+                  }`}
+                  onClick={() => nav("/hr/payroll")}
+                >
+                  <FileSignature size={15} />
+                  <span>Payroll Runs</span>
+                </button>
+
+              </div>
+            </div>
+          </div>
 
           {/* ====================================================
               FINANCE

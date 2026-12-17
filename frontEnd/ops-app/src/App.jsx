@@ -47,6 +47,13 @@ import StockMovementsPage from "./pages/StockMovementsPage";
 import StocktakePage from "./pages/StocktakePage";
 import WarehousePage from "./pages/WarehousePage";
 
+import HRDashboardPage from "./pages/HRDashboardPage";
+import HRDirectoryPage from "./pages/HRDirectoryPage";
+import HRLeaveRequestsPage from "./pages/HRLeaveRequestsPage";
+import HRAttendancePage from "./pages/HRAttendancePage";
+import HRSelfServicePage from "./pages/HRSelfServicePage";
+import HRPayrollRunsPage from "./pages/HRPayrollRunsPage";
+
 function Protected({children}){
   if(!getToken()||!getCompanyId()) return <Navigate to="/signin" replace/>;
   return children;
@@ -128,6 +135,23 @@ export default function App(){
 
         {/* Stocktake / Cycle Counting */}
         <Route path="/inventory/stocktake" element={<Protected><StocktakePage companyId={getCompanyId()}/></Protected>}/>
+
+        {/* ============================================================
+         * HR MODULE ROUTES
+         *
+         * Every HR page wraps itself in <Shell session={...} active="...">
+         * so the sidenav is preserved when these routes are opened.
+         * The `Protected` wrapper only checks token + company id; it does
+         * NOT render a sidenav. The sidenav comes from <Shell> inside
+         * each page component.
+         * ============================================================ */}
+
+        <Route path="/hr" element={<Protected><HRDashboardPage/></Protected>}/>
+        <Route path="/hr/directory" element={<Protected><HRDirectoryPage/></Protected>}/>
+        <Route path="/hr/leave" element={<Protected><HRLeaveRequestsPage/></Protected>}/>
+        <Route path="/hr/attendance" element={<Protected><HRAttendancePage/></Protected>}/>
+        <Route path="/hr/self-service" element={<Protected><HRSelfServicePage/></Protected>}/>
+        <Route path="/hr/payroll" element={<Protected><HRPayrollRunsPage/></Protected>}/>
 
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>

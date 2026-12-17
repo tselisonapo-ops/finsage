@@ -1,4 +1,4 @@
-print("[BOOT] api_server.py import started")
+﻿print("[BOOT] api_server.py import started")
 
 # ────────────────────────────────────────────────────────────────
 # Load environment FIRST (before ANY BackEnd.Services imports)
@@ -220,6 +220,7 @@ from .ar_reports_bp import ar_reports_bp
 from .vat_utils import vat_utils_bp
 from BackEnd.Services.management_packs import bp_companies_management_packs
 from BackEnd.Services.routes.vendor_routes import ap_bp
+from BackEnd.Services.routes.customer_portal_routes import customers_bp as customer_portal_bp
 from BackEnd.Services.quotation_routes import quotes_bp
 from BackEnd.Services.routes.bank_routes import bank_bp
 from BackEnd.Services.ap_reports_bp import ap_reports_bp
@@ -985,6 +986,7 @@ app.register_blueprint(consolidation_bp)
 app.register_blueprint(payroll_tax_filing_bp)
 app.register_blueprint(control_auth_bp)
 app.register_blueprint(customers_bp)
+app.register_blueprint(customer_portal_bp)  # Tenant customer portal
 app.register_blueprint(settings_bp)
 app.register_blueprint(tickets_bp)
 app.register_blueprint(dashboard_bp)
