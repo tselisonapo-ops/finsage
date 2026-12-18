@@ -1,0 +1,402 @@
+/* ============================================================
+   Operations settings sections (General Operations, Budget
+   Controls, Procurement) — extends SettingsPage.css.
+   Brand tokens follow the FinSage Nexus palette.
+   ============================================================ */
+
+.ops-settings{
+  display:flex;
+  flex-direction:column;
+  gap:18px;
+}
+
+/* ---------- toggle rows ---------- */
+
+.settings-toggle-row{
+  display:flex;
+  align-items:flex-start;
+  gap:12px;
+  padding:12px 14px;
+  border:1px solid #e4e9e7;
+  border-radius:10px;
+  background:#f7f9f8;
+  cursor:pointer;
+  transition:border-color .15s ease, background .15s ease;
+}
+
+.settings-toggle-row:hover{
+  border-color:#0b6b5e;
+  background:#fff;
+}
+
+.settings-toggle-row input[type="checkbox"],
+.settings-toggle-row input[type="radio"]{
+  width:18px;
+  height:18px;
+  margin-top:2px;
+  accent-color:#0b6b5e;
+  cursor:pointer;
+  flex-shrink:0;
+}
+
+.settings-toggle-text{
+  display:flex;
+  flex-direction:column;
+  gap:2px;
+  flex:1;
+}
+
+.settings-toggle-text strong{
+  font-size:14px;
+  color:#14201d;
+}
+
+.settings-toggle-text small{
+  font-size:12.5px;
+  color:#697773;
+  line-height:1.45;
+}
+
+.settings-toggle-stack{
+  display:flex;
+  flex-direction:column;
+  gap:10px;
+  margin-top:14px;
+}
+
+.settings-toggle-nested{
+  margin-left:30px;
+  background:#fff;
+}
+
+/* ---------- governance mode cards ---------- */
+
+.settings-mode-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(220px,1fr));
+  gap:12px;
+  margin-top:14px;
+}
+
+.settings-mode-card{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:14px;
+  border:1.5px solid #e4e9e7;
+  border-radius:12px;
+  background:#f7f9f8;
+  cursor:pointer;
+  transition:border-color .15s ease, box-shadow .15s ease;
+}
+
+.settings-mode-card:hover{
+  border-color:#0b6b5e;
+}
+
+.settings-mode-card.selected{
+  border-color:#0b6b5e;
+  background:#fff;
+  box-shadow:0 0 0 3px rgba(11,107,94,.12);
+}
+
+.settings-mode-card input{
+  position:absolute;
+  opacity:0;
+  pointer-events:none;
+}
+
+.settings-mode-card strong{
+  font-size:14px;
+  color:#0b6b5e;
+}
+
+.settings-mode-card small{
+  font-size:12.5px;
+  color:#697773;
+  line-height:1.5;
+}
+
+/* ---------- chips ---------- */
+
+.settings-chip{
+  display:inline-flex;
+  align-items:center;
+  padding:3px 10px;
+  border-radius:999px;
+  font-size:11.5px;
+  font-weight:600;
+  letter-spacing:.02em;
+  text-transform:uppercase;
+  white-space:nowrap;
+}
+
+.settings-chip.chip-on{
+  background:rgba(11,107,94,.12);
+  color:#0b6b5e;
+}
+
+.settings-chip.chip-off{
+  background:rgba(20,32,29,.08);
+  color:#697773;
+}
+
+.settings-chip.chip-pending{
+  background:rgba(217,119,6,.14);
+  color:#b45309;
+}
+
+.settings-chip.chip-mode-none{
+  background:rgba(20,32,29,.08);
+  color:#697773;
+}
+
+.settings-chip.chip-mode-warn{
+  background:rgba(217,119,6,.14);
+  color:#b45309;
+}
+
+.settings-chip.chip-mode-block{
+  background:rgba(185,28,28,.12);
+  color:#b91c1c;
+}
+
+.settings-chip.chip-mode-escalate{
+  background:rgba(29,78,216,.12);
+  color:#1d4ed8;
+}
+
+/* ---------- status grid (read-only) ---------- */
+
+.settings-status-grid{
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(180px,1fr));
+  gap:12px;
+  margin-top:14px;
+}
+
+.settings-status-item{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  padding:12px 14px;
+  border:1px solid #e4e9e7;
+  border-radius:10px;
+  background:#f7f9f8;
+}
+
+.settings-status-item>span:first-child{
+  font-size:11.5px;
+  font-weight:600;
+  letter-spacing:.05em;
+  text-transform:uppercase;
+  color:#697773;
+}
+
+.settings-status-item strong{
+  font-size:14px;
+  color:#14201d;
+}
+
+.settings-status-item .settings-chip{
+  align-self:flex-start;
+}
+
+/* ---------- rules table ---------- */
+
+.settings-table-wrap{
+  margin-top:14px;
+  overflow-x:auto;
+  border:1px solid #e4e9e7;
+  border-radius:10px;
+}
+
+.settings-table{
+  width:100%;
+  border-collapse:collapse;
+  font-size:13px;
+  min-width:860px;
+}
+
+.settings-table thead th{
+  position:sticky;
+  top:0;
+  background:#f7f9f8;
+  text-align:left;
+  padding:10px 12px;
+  font-size:11.5px;
+  font-weight:700;
+  letter-spacing:.05em;
+  text-transform:uppercase;
+  color:#697773;
+  border-bottom:1px solid #e4e9e7;
+  white-space:nowrap;
+}
+
+.settings-table tbody td{
+  padding:10px 12px;
+  border-bottom:1px solid #eef2f0;
+  vertical-align:top;
+  color:#14201d;
+}
+
+.settings-table tbody tr:last-child td{
+  border-bottom:none;
+}
+
+.settings-table tbody tr.row-muted td{
+  opacity:.55;
+}
+
+.settings-table td strong{
+  display:block;
+}
+
+.settings-table-sub{
+  display:block;
+  margin-top:3px;
+  font-size:11.5px;
+  color:#697773;
+}
+
+.settings-table-actions{
+  display:flex;
+  gap:6px;
+  flex-wrap:wrap;
+}
+
+.settings-table-actions button{
+  padding:5px 10px;
+  font-size:12px;
+  border:1px solid #e4e9e7;
+  border-radius:8px;
+  background:#fff;
+  color:#14201d;
+  cursor:pointer;
+  transition:border-color .15s ease, color .15s ease;
+}
+
+.settings-table-actions button:hover{
+  border-color:#0b6b5e;
+  color:#0b6b5e;
+}
+
+.settings-table-actions button.danger{
+  color:#b91c1c;
+}
+
+.settings-table-actions button.danger:hover{
+  border-color:#b91c1c;
+}
+
+.settings-table-actions button:disabled{
+  opacity:.5;
+  cursor:not-allowed;
+}
+
+/* ---------- editor / subcards ---------- */
+
+.settings-editor{
+  border-color:#0b6b5e;
+}
+
+.settings-subcard{
+  margin-top:16px;
+  padding:14px;
+  border:1px dashed #e4e9e7;
+  border-radius:10px;
+  background:#fbfcfb;
+}
+
+.settings-subcard h4{
+  margin:0 0 10px;
+  font-size:13px;
+  font-weight:700;
+  color:#14201d;
+}
+
+.settings-test-row{
+  display:flex;
+  gap:10px;
+  align-items:center;
+}
+
+.settings-test-row input{
+  flex:1;
+  max-width:340px;
+  padding:9px 12px;
+  border:1px solid #e4e9e7;
+  border-radius:8px;
+  font-size:13px;
+}
+
+.settings-test-row input:focus{
+  outline:none;
+  border-color:#0b6b5e;
+}
+
+/* ---------- textarea ---------- */
+
+.settings-field textarea{
+  width:100%;
+  padding:10px 12px;
+  border:1px solid #e4e9e7;
+  border-radius:8px;
+  font:inherit;
+  font-size:13px;
+  color:#14201d;
+  resize:vertical;
+  background:#fff;
+}
+
+.settings-field textarea:focus{
+  outline:none;
+  border-color:#0b6b5e;
+  box-shadow:0 0 0 3px rgba(11,107,94,.1);
+}
+
+/* ---------- empty state ---------- */
+
+.settings-empty{
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  align-items:flex-start;
+  padding:18px;
+  border:1px dashed #e4e9e7;
+  border-radius:10px;
+  background:#f7f9f8;
+}
+
+.settings-empty strong{
+  font-size:14px;
+  color:#14201d;
+}
+
+.settings-empty span{
+  font-size:13px;
+  color:#697773;
+  line-height:1.5;
+}
+
+/* ---------- responsive ---------- */
+
+@media (max-width:760px){
+  .settings-mode-grid,
+  .settings-status-grid{
+    grid-template-columns:1fr;
+  }
+
+  .settings-toggle-nested{
+    margin-left:0;
+  }
+
+  .settings-test-row{
+    flex-direction:column;
+    align-items:stretch;
+  }
+
+  .settings-test-row input{
+    max-width:none;
+  }
+}
