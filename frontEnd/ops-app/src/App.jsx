@@ -46,6 +46,7 @@ import InventoryDashboardPage from "./pages/InventoryDashboardPage";
 import StockMovementsPage from "./pages/StockMovementsPage";
 import StocktakePage from "./pages/StocktakePage";
 import WarehousePage from "./pages/WarehousePage";
+import WarehousesPage from "./pages/Warehouses";
 
 import HRDashboardPage from "./pages/HRDashboardPage";
 import HRDirectoryPage from "./pages/HRDirectoryPage";
@@ -128,6 +129,9 @@ export default function App(){
 
         {/* Warehouse / Inventory Main Shell - Inventory Dashboard */}
         <Route path="/inventory" element={<Protected><WarehousePage/></Protected>}/>
+
+        {/* Warehouses (sites, zones, storage locations) */}
+        <Route path="/inventory/warehouses" element={<Protected><WarehousesPage/></Protected>}/>
         
         {/* Stock Movements (Transaction Journal) */}
         <Route path="/inventory/movements" element={<Protected><StockMovementsPage companyId={getCompanyId()}/></Protected>}/>

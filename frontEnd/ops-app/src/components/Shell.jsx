@@ -67,6 +67,7 @@ export default function Shell({
   const warehouseActive =
     active === "inventory" ||
     active === "inventory-dashboard" ||
+    active === "warehouses" ||
     active === "stock-movements" ||
     active === "stocktake";
 
@@ -615,6 +616,18 @@ export default function Shell({
                 >
                   <LayoutDashboard size={15} />
                   <span>Inventory Dashboard</span>
+                </button>
+
+                {/* WAREHOUSES (sites, zones, locations) */}
+                <button
+                  type="button"
+                  className={`nav-sub-item ${
+                    active === "warehouses" ? "active" : ""
+                  }`}
+                  onClick={() => nav("/inventory/warehouses")}
+                >
+                  <Warehouse size={15} />
+                  <span>Warehouses</span>
                 </button>
 
                 {/* STOCK MOVEMENTS */}
