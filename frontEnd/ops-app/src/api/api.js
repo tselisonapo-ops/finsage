@@ -27,6 +27,57 @@ export function clearSession() {
   localStorage.removeItem(COMPANY_KEY);
 }
 
+// ============================================================
+// COMPANY CURRENCY + MONEY FORMATTING
+// -----------------------------------------------------------
+// The company JSON that comes back with the Nexus session
+// (`GET /api/companies/{id}/ops/session`) carries the company's
+// reporting currency in the `currency` field. All pages must read
+// the currency from that company JSON instead of hard-coding a
+// currency code (ZAR / USD / ...).
+// ============================================================
+
+const FALLBACK_CURRENCY = "ZAR";
+
+/**
+ * Resolve the company's currency from the session company JSON.
+ * Priority: explicit override -> session.company.currency ->
+ * session.currency -> fallback ZAR.
+ */
+export function getCompanyCurrency(session, override) {
+  const candidate =
+    (override || "").trim() ||
+    (session?.company?.currency || "").trim() ||
+    (session?.currency || "").trim();
+
+  return (candidate || FALLBACK_CURRENCY).toUpperCase();
+}
+
+/**
+ * Format a monetary value using the given currency (read from the
+ * company JSON by the caller). Falls back to a plain formatted
+ * number prefixed with the currency code when the code is not a
+ * valid ISO 4217 currency.
+ */
+export function formatMoney(value, currency = FALLBACK_CURRENCY) {
+  const amount = Number(value || 0);
+  const code = (currency || FALLBACK_CURRENCY).toUpperCase();
+
+  try {
+    return new Intl.NumberFormat("en-ZA", {
+      style: "currency",
+      currency: code,
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    }).format(amount);
+  } catch (_) {
+    return `${code} ${amount.toLocaleString(undefined, {
+      minimumFractionDigits: 2,
+      maximumFractionDigits: 2,
+    })}`;
+  }
+}
+
 export function getFinSageAppUrl() {
   const configured = (import.meta.env.VITE_FINSAGE_APP_URL || "").trim();
   if (configured) return configured;
@@ -161,6 +212,14 @@ export const authApi = {
       auth: false,
       body: payload,
     }),
+
+  // Look up an invitation by its email-link token (public endpoint;
+  // same data the standalone accept-invite.html page uses).
+  inviteInfo: (token) =>
+    request(
+      `/api/auth/invite-info?token=${encodeURIComponent(token || "")}`,
+      { auth: false, skipPathStore: true }
+    ),
 };
 
 // ============================================================

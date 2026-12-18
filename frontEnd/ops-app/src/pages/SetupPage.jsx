@@ -597,7 +597,7 @@ export default function SetupPage(){
         product_access:{
           finsage:["OWNER","ADMIN","CFO","FINANCE_MANAGER","ACCOUNTANT"]
             .includes(selectedRole),
-          nexus:true,
+          "FinSage Nexus":true,
           finpos:false
         }
       });

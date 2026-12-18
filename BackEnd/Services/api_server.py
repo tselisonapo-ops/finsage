@@ -1,4 +1,4 @@
-﻿print("[BOOT] api_server.py import started")
+print("[BOOT] api_server.py import started")
 
 # ────────────────────────────────────────────────────────────────
 # Load environment FIRST (before ANY BackEnd.Services imports)
@@ -261,7 +261,6 @@ from BackEnd.Services.routes.data_migration_routes import data_migration_bp
 from BackEnd.Services.routes.ias41_routes import ias41_bp
 from BackEnd.Services.routes.corporate_structure import corporate_structure_bp
 from BackEnd.Services.routes.ops_routes import ops_bp
-from BackEnd.Services.routes.hr_routes import hr_duties_bp
 from BackEnd.Services.routes.payroll_disclosure_routes import (
     payroll_disclosure_bp,
 )
@@ -983,7 +982,6 @@ app.register_blueprint(payroll_disclosure_bp)
 app.register_blueprint(bp_ias41_disclosure)
 app.register_blueprint(corporate_structure_bp)
 app.register_blueprint(ops_bp)
-app.register_blueprint(hr_duties_bp)
 app.register_blueprint(consolidation_bp)
 app.register_blueprint(payroll_tax_filing_bp)
 app.register_blueprint(control_auth_bp)
@@ -2031,19 +2029,23 @@ def _invite_is_expired(rec):
 
 def _invite_state_error(rec):
     """
-    Return (message, status_code) if invite is unusable, else None.
+    Return (message, status_code, code) if invite is unusable, else None.
+
+    The machine-readable `code` lets the accept-invite page show precise
+    copy per failure state (missing / not found / revoked / used /
+    expired) instead of a generic "token is incorrect" style error.
     """
     if not rec:
-        return ("Invalid or expired invitation link.", 404)
+        return ("Invalid or expired invitation link.", 404, "INVITE_NOT_FOUND")
 
     if rec.get("revoked_at"):
-        return ("This invitation link was revoked.", 400)
+        return ("This invitation link was revoked.", 400, "INVITE_REVOKED")
 
     if rec.get("accepted_at") or rec.get("accepted"):
-        return ("This invitation link has already been used.", 400)
+        return ("This invitation link has already been used.", 400, "INVITE_USED")
 
     if _invite_is_expired(rec):
-        return ("This invitation link has expired.", 400)
+        return ("This invitation link has expired.", 400, "INVITE_EXPIRED")
 
     return None
 
@@ -6465,8 +6467,8 @@ def api_invite_info():
 
     state_error = _invite_state_error(rec)
     if state_error:
-        msg, code = state_error
-        return jsonify({"error": msg}), code
+        msg, code, invite_code = state_error
+        return jsonify({"error": msg, "code": invite_code}), code
 
     ROLE_LABELS = {
         "clerk": "Accounts Clerk",
@@ -6498,6 +6500,21 @@ def api_invite_info():
     if access_scope not in ("core", "assignment"):
         access_scope = "core"
 
+    # OPS / Nexus context on the invite record (set by the Nexus invite
+    # flow via set_company_invite_ops_context). Surfaced to the accept
+    # page so the invitee sees the ops role and which product the
+    # invite belongs to before creating credentials.
+    product_access = rec.get("product_access") or {}
+    if not isinstance(product_access, dict):
+        product_access = {}
+
+    ops_role_code = (rec.get("ops_role_code") or "").strip().upper() or None
+    is_nexus_invite = (
+        bool(product_access.get("FinSage Nexus"))
+        or bool(product_access.get("nexus"))
+        or bool(ops_role_code)
+    )
+
     return jsonify({
         "email": (rec.get("email") or "").strip().lower(),
         "role": role_raw,
@@ -6505,6 +6522,8 @@ def api_invite_info():
         "accessScope": access_scope,
         "companyName": rec.get("company_name") or rec.get("companyName") or "",
         "companyId": rec.get("company_id"),
+        "opsRoleCode": ops_role_code,
+        "product": "ops" if is_nexus_invite else "fin",
         "expiresAt": _as_utc_aware(rec.get("expires_at")).isoformat() if rec.get("expires_at") else None,
     }), 200
 
@@ -6658,7 +6677,26 @@ def api_create_invite():
         product_access=product_access,
     )
 
-    invite_link = f"{FRONTEND_BASE}/app/accept-invite?token={token}"
+    # ─────────────────────────────────────────────────────────
+    # Email link target.
+    # Invites that carry FinSage Nexus (OPS) context — an ops role
+    # code or Nexus product access — MUST open the Nexus (ops) app's
+    # accept-invite page. The generic /app/accept-invite page belongs
+    # to the main FinSage accounting app, which cannot accept a
+    # Nexus-context token; clicking such a link from the email inbox
+    # produced "token is incorrect for ops app" errors.
+    # ─────────────────────────────────────────────────────────
+    nexus_invite=(
+        bool(product_access.get("FinSage Nexus"))
+        or bool(product_access.get("nexus"))
+        or bool(ops_role_code)
+    )
+
+    if nexus_invite:
+        invite_link=f"{FRONTEND_BASE}/ops/accept-invite?token={token}"
+    else:
+        invite_link=f"{FRONTEND_BASE}/app/accept-invite?token={token}"
+
     access_scope_label = "internal access" if access_scope == "core" else "assignment access"
 
     subject = f"You've been invited to {company_name} on FinSage"
@@ -6727,7 +6765,10 @@ def api_accept_invite():
     confirm_pw = data.get("confirmPassword") or ""
 
     if not token:
-        return jsonify({"error": "Missing invitation token."}), 400
+        return jsonify({
+            "error": "Missing invitation token.",
+            "code": "INVITE_TOKEN_MISSING",
+        }), 400
 
     rec = db_service.get_company_invite_by_token(token)
 
@@ -6738,8 +6779,8 @@ def api_accept_invite():
 
     state_error = _invite_state_error(rec)
     if state_error:
-        msg, code = state_error
-        return jsonify({"error": msg}), code
+        msg, code, invite_code = state_error
+        return jsonify({"error": msg, "code": invite_code}), code
 
     email = (rec.get("email") or "").strip().lower()
     user_role = (rec.get("role") or "other").strip().lower()
