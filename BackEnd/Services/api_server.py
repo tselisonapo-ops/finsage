@@ -273,7 +273,7 @@ from BackEnd.Services.routes.payroll_tax_filing_routes import payroll_tax_filing
 # ═══ REMITTANCE IMPORT EXTENSION ═══
 from BackEnd.Services.makro_posting.blueprint import makro_bp
 from BackEnd.Services.marketplace import marketplace_bp
-
+from BackEnd.Services.routes.ops_budget_rule_routes import budget_rule_ops_bp
 from BackEnd.Services.control.auth import control_auth_bp
 from BackEnd.Services.control.customers import customers_bp 
 from BackEnd.Services.control.settings import settings_bp
@@ -1003,7 +1003,7 @@ app.register_blueprint(subscriptions_bp)
 # ═══ REMITTANCE IMPORT EXTENSION ═══
 app.register_blueprint(makro_bp)
 app.register_blueprint(marketplace_bp)
-
+app.register_blueprint(budget_rule_ops_bp)
 register_practice(app, db_service)              # delegation uplift + client metering
 register_entitlement_gate(app, db_service)      # stash app.extensions["entitlements"]
 register_audit_ridealong(app, db_service)
