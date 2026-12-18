@@ -1,9 +1,16 @@
 
-import {useState} from "react";
+import {useEffect,useState} from "react";
 import {useNavigate} from "react-router-dom";
 import CompanyEmailSettings from "../components/settings/CompanyEmailSettings";
 import "./SettingsPage.css";
+import "./../components/settings/SettingsSections.css";
+
 import CompanyProfileSettings from "../components/settings/CompanyProfileSettings";
+import OperationsSettings from "../components/settings/OperationsSettings";
+import BudgetControlsSettings from "../components/settings/BudgetControlsSettings";
+import ProcurementSettings from "../components/settings/ProcurementSettings";
+import {getCompanyId,opsApi} from "../api/api";
+import Shell from "../components/Shell";
 
 const sections=[
   {
@@ -74,8 +81,18 @@ const sectionMeta={
 
 export default function SettingsPage(){
   const navigate=useNavigate();
+  const companyId=getCompanyId();
   const [section,setSection]=useState("email");
   const meta=sectionMeta[section];
+
+  // Session context for the app sidenav (<Shell>) so settings
+  // render inside the standard workspace layout.
+  const [session,setSession]=useState(null);
+
+  useEffect(()=>{
+    if(!companyId) return;
+    opsApi.session(companyId).then(setSession).catch(()=>{});
+  },[companyId]);
 
   function selectItem(item){
     if(item.route){
@@ -87,6 +104,7 @@ export default function SettingsPage(){
   }
 
   return (
+    <Shell session={session} active="settings">
     <div className="settings-page">
 
       <header className="settings-topbar">
@@ -158,7 +176,19 @@ export default function SettingsPage(){
             <CompanyEmailSettings/>
           )}
 
-          {!["profile","email"].includes(section)&&(
+          {section==="operations"&&(
+            <OperationsSettings/>
+          )}
+
+          {section==="budget"&&(
+            <BudgetControlsSettings/>
+          )}
+
+          {section==="procurement"&&(
+            <ProcurementSettings/>
+          )}
+
+          {section==="branding"&&(
             <ComingSoonSection
               title={meta.title}
               description={meta.description}
@@ -170,6 +200,7 @@ export default function SettingsPage(){
       </div>
 
     </div>
+    </Shell>
   );
 }
 

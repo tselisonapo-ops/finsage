@@ -1,6 +1,7 @@
 import {useEffect,useMemo,useState} from "react";
 import {useNavigate} from "react-router-dom";
-import {getCompanyId,getToken} from "../api/api";
+import {getCompanyId,getToken,opsApi} from "../api/api";
+import Shell from "../components/Shell";
 import "./GovernancePage.css";
 
 const emptyStep=()=>({
@@ -43,6 +44,11 @@ export default function GovernancePage(){
   const [error,setError]=useState("");
   const [message,setMessage]=useState("");
 
+  // Session context for the app sidenav (<Shell>). Loaded in
+  // parallel so the page renders inside the standard workspace
+  // layout instead of covering the whole screen.
+  const [session,setSession]=useState(null);
+
   const apiBase=import.meta.env.VITE_API_BASE_URL || "";
 
   const headers=useMemo(()=>({
@@ -53,6 +59,11 @@ export default function GovernancePage(){
   useEffect(()=>{
     loadPage();
   },[]);
+
+  useEffect(()=>{
+    if(!companyId) return;
+    opsApi.session(companyId).then(setSession).catch(()=>{});
+  },[companyId]);
 
   async function loadPage(){
     setLoading(true);
@@ -296,15 +307,18 @@ export default function GovernancePage(){
 
   if(loading){
     return (
-      <div className="governance-page">
-        <div className="governance-loading">
-          Loading governance configuration…
+      <Shell session={session} active="governance">
+        <div className="governance-page">
+          <div className="governance-loading">
+            Loading governance configuration…
+          </div>
         </div>
-      </div>
+      </Shell>
     );
   }
 
   return (
+    <Shell session={session} active="governance">
     <div className="governance-page">
 
       <header className="governance-header">
@@ -674,6 +688,7 @@ export default function GovernancePage(){
       </div>
 
     </div>
+    </Shell>
   );
 }
 
