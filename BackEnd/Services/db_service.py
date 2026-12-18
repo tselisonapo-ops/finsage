@@ -241518,7 +241518,166 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             (company_id,user_id),
         ) or []
 
+        if rows:
+            return [r["code"] for r in rows]
+
+        # Auto-provisioned access: FinSage Accounting users and FinSage
+        # Practitioner Suite users without explicit ops roles still get
+        # permissions (mapped accounting role, or read-only VIEWER until
+        # departments/roles are assigned). See _ops_auto_access_fallback
+        # for the exact precedence rules.
+        fallback=self._ops_auto_access_fallback(company_id,user_id)
+        if not fallback:
+            return []
+
+        role_for_perms="VIEWER" if fallback["read_only"] else fallback["role_code"]
+        return self._ops_role_permission_codes(company_id,role_for_perms)
+
+    # ============================================================
+    # AUTO-PROVISIONED OPS ACCESS — FinSage Accounting / Practitioner
+    # ============================================================
+    #
+    # FinSage Nexus was owner-only at signin: every other user was
+    # rejected because company_users.product_access->>'FinSage Nexus'
+    # stays FALSE unless an admin (or the invite flow) enables it.
+    # Product decision: FinSage Accounting users may enter Nexus even
+    # without departments/roles, and FinSage Practitioner Suite users
+    # may enter read-only. Precedence, evaluated LIVE on every check
+    # (nothing is persisted, so role/department changes take effect
+    # immediately and admin-assigned ops roles always win):
+    #
+    #   1. Owner                          -> full permissions (unchanged)
+    #   2. Explicit ops_user_roles        -> those permissions (unchanged)
+    #   3. FinSage Accounting user:
+    #        - ERP role maps to an OPS role (_OPS_ROLE_MAP) AND the user
+    #          has a primary department assignment -> mapped role perms
+    #        - otherwise (no department / no mappable role)
+    #                                          -> VIEWER (read-only) perms
+    #   4. Practitioner Suite user (users.user_type='Practitioner')
+    #      without explicit ops roles    -> VIEWER (read-only) perms
+    #
+    # NOTE: company_users.ops_is_active=FALSE no longer fully locks a
+    # user out — it downgrades them to this auto-provisioned level
+    # (full lock-out remains is_active=FALSE on company_users).
+    # ============================================================
+
+    _OPS_ROLE_MAP = {
+        # company_users.role (ERP / FinSage Accounting role)
+        # -> FinSage Nexus ops_roles.code
+        "owner": "CFO",
+        "super_admin": "CFO",
+        "admin": "CFO",
+        "administrator": "CFO",
+        "superadmin": "CFO",
+        "cfo": "CFO",
+        "finance manager": "FINANCE_MANAGER",
+        "finance_manager": "FINANCE_MANAGER",
+        "manager": "FINANCE_MANAGER",
+        "director": "FINANCE_MANAGER",
+        "accountant": "ACCOUNTANT",
+        "financial accountant": "ACCOUNTANT",
+        "bookkeeper": "ACCOUNTANT",
+        "senior accountant": "ACCOUNTANT",
+        "senior": "ACCOUNTANT",
+        "junior accountant": "ACCOUNTANT",
+        "junior": "ACCOUNTANT",
+        "accounts clerk": "PAYMENT_PREPARER",
+        "clerk": "PAYMENT_PREPARER",
+        "finance assistant": "PAYMENT_PREPARER",
+        "assistant": "PAYMENT_PREPARER",
+        "credit controller": "FINANCE_REVIEWER",
+        "read-only": "VIEWER",
+        "readonly": "VIEWER",
+        "viewer": "VIEWER",
+    }
+
+    @staticmethod
+    def _normalize_erp_role(raw) -> str:
+        """Match the signin page's role normalization: drop "(...)"
+        qualifiers and "/..." suffixes, lower-case, collapse spaces."""
+        r=str(raw or "").lower().strip()
+        r=re.sub(r"\(.*?\)","",r)
+        r=r.split("/")[0]
+        return re.sub(r"\s+"," ",r).strip()
+
+    def _ops_role_permission_codes(self,company_id:int,role_code:str):
+        """Permission codes seeded on an OPS role (e.g. VIEWER)."""
+        schema=self.company_schema(company_id)
+        rows=self.fetch_all(
+            f"""
+            SELECT DISTINCT p.code
+            FROM {schema}.ops_roles r
+            JOIN {schema}.ops_role_permissions rp ON rp.role_id=r.id
+            JOIN {schema}.ops_permissions p ON p.id=rp.permission_id
+            WHERE r.code=%s
+            AND r.is_active=TRUE
+            ORDER BY p.code;
+            """,
+            (str(role_code),),
+        ) or []
         return [r["code"] for r in rows]
+
+    def _ops_auto_access_fallback(
+        self, company_id:int, user_id:int
+    ) -> Optional[Dict[str, Any]]:
+        """
+        Effective auto-provisioned OPS role for a user WITHOUT explicit
+        ops_user_roles rows. Returns None when no fallback applies
+        (legacy strict behaviour is preserved). Shape:
+            {"role_code": str, "read_only": bool, "source": str}
+        """
+        row=self.fetch_one(
+            """
+            SELECT cu.role AS erp_role,
+                   u.user_type,
+                   a.department_id
+            FROM public.company_users cu
+            JOIN public.users u ON u.id=cu.user_id
+            LEFT JOIN public.company_user_assignments a
+              ON a.company_id=cu.company_id
+             AND a.company_user_id=cu.id
+             AND a.is_primary=TRUE
+             AND a.is_active=TRUE
+            WHERE cu.company_id=%s
+              AND cu.user_id=%s
+              AND cu.is_active=TRUE
+            LIMIT 1;
+            """,
+            (int(company_id),int(user_id)),
+        )
+        if not row:
+            return None
+
+        user_type=str(row.get("user_type") or "").strip().lower()
+        erp_role=self._normalize_erp_role(row.get("erp_role"))
+        has_department=bool(row.get("department_id"))
+
+        if user_type=="practitioner":
+            # Practitioner Suite users have no business in Nexus until
+            # an admin assigns them real ops roles (rule 4) — read-only.
+            return {
+                "role_code":"VIEWER",
+                "read_only":True,
+                "source":"practitioner_readonly",
+            }
+
+        mapped=self._OPS_ROLE_MAP.get(erp_role)
+        if mapped and mapped!="VIEWER" and has_department:
+            # Accounting role + department assignment -> mapped role
+            # (rule 3, fully mapped).
+            return {
+                "role_code":mapped,
+                "read_only":False,
+                "source":"accounting_role_map",
+            }
+
+        # No mappable role, or not yet allocated to a department:
+        # read-only until departments/roles are assigned.
+        return {
+            "role_code":"VIEWER",
+            "read_only":True,
+            "source":"accounting_readonly",
+        }
 
     def user_has_finsage_accounting_access(self, company_id: int, user_id: int) -> bool:
         company_id = int(company_id)
@@ -241576,7 +241735,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         company_id=int(company_id)
         user_id=int(user_id)
 
-        return bool(self.fetch_val(
+        explicit=self.fetch_val(
             """
             SELECT 1
             FROM public.company_users cu
@@ -241594,7 +241753,16 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             LIMIT 1;
             """,
             (company_id,user_id),
-        ))
+        )
+        if explicit:
+            return True
+
+        # Auto-provisioned access: FinSage Accounting users (mapped role
+        # or read-only) and FinSage Practitioner Suite users (read-only)
+        # may enter FinSage Nexus without ops_is_active / the Nexus
+        # product flag. get_ops_user_permissions applies the read-only
+        # rules, so this gate alone never grants write access.
+        return bool(self._ops_auto_access_fallback(company_id,user_id))
 
 
     # ============================================================
@@ -242066,6 +242234,16 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         ) or []
 
         member["ops_roles"]=roles
+        if not roles:
+            # Surface the auto-provisioned role (FinSage Accounting /
+            # Practitioner Suite users) so the SPA can explain why the
+            # session is read-only. Unknown keys are ignored by the SPA.
+            try:
+                member["auto_access"]=self._ops_auto_access_fallback(
+                    company_id,user_id)
+            except Exception as auto_err:
+                print(f"[OPS][AUTO-ACCESS-WARN] company={company_id} user={user_id}: {auto_err}")
+                member["auto_access"]=None
         member["permissions"]=self.get_ops_user_permissions(company_id,user_id)
         member["settings"]=self.get_ops_settings(company_id)
         member["is_owner"]=int(member.get("owner_user_id") or 0)==user_id
