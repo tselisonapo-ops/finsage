@@ -39092,6 +39092,84 @@ class DatabaseService:
             ADD COLUMN IF NOT EXISTS proration_factor NUMERIC(12,8)
                 NOT NULL DEFAULT 1;
 
+        -- -----------------------------------------------------------
+        -- HR attendance & audit support (used by ops_hr_service).
+        -- These tables back clock in/out capture, attendance correction
+        -- requests and the HR audit trail; all guarded so existing
+        -- deployments are unaffected.
+        -- -----------------------------------------------------------
+
+        CREATE TABLE IF NOT EXISTS {schema}.hr_events (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            event_type TEXT NOT NULL,
+            module TEXT NOT NULL DEFAULT 'hr',
+            entity_type TEXT,
+            entity_id TEXT,
+            entity_ref TEXT,
+            action TEXT,
+            actor_user_id BIGINT,
+            before_json JSONB,
+            after_json JSONB,
+            metadata JSONB,
+            ip_address INET,
+            user_agent TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS {schema}_hr_events_company_idx
+            ON {schema}.hr_events(company_id, created_at DESC);
+
+        CREATE TABLE IF NOT EXISTS {schema}.hr_clock_events (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            employee_id INT NOT NULL,
+            event_type TEXT NOT NULL,
+            source TEXT NOT NULL DEFAULT 'manual',
+            latitude DOUBLE PRECISION,
+            longitude DOUBLE PRECISION,
+            gps_accuracy_m DOUBLE PRECISION,
+            device_id TEXT,
+            ip_address INET,
+            user_agent TEXT,
+            notes TEXT,
+            event_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        );
+
+        CREATE INDEX IF NOT EXISTS {schema}_hr_clock_company_idx
+            ON {schema}.hr_clock_events(company_id, employee_id, event_at DESC);
+
+        CREATE TABLE IF NOT EXISTS {schema}.hr_attendance_corrections (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL,
+            employee_id INT NOT NULL,
+            correction_date DATE NOT NULL,
+            original_event_id BIGINT,
+            requested_clock_in TIMESTAMPTZ,
+            requested_clock_out TIMESTAMPTZ,
+            reason TEXT,
+            status TEXT NOT NULL DEFAULT 'pending',
+            requested_by_user_id BIGINT,
+            reviewed_by_user_id BIGINT,
+            reviewed_at TIMESTAMPTZ,
+            review_note TEXT,
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+            CONSTRAINT {schema}_hr_att_corr_uniq
+                UNIQUE (company_id, employee_id, correction_date)
+        );
+
+        ALTER TABLE {schema}.payroll_leave_requests
+            ADD COLUMN IF NOT EXISTS supporting_documents JSONB,
+            ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS submission_note TEXT,
+            ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT,
+            ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS approval_note TEXT,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+
         CREATE TABLE IF NOT EXISTS {schema}.payroll_attendance_inputs (
             id BIGSERIAL PRIMARY KEY,
             company_id INT NOT NULL,

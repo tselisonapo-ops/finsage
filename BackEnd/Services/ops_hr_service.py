@@ -363,22 +363,11 @@ class OpsHRService:
             params.append(employment_status)
 
         if manager_user_id:
-            # Scoped list: this employee OR anyone whose manager chain
-            # eventually reports to manager_user_id. We do a simple
-            # recursive CTE on payroll_employees.manager_user_id.
-            where.append(
-                "e.id IN ("
-                "  WITH RECURSIVE chain AS ("
-                "    SELECT e1.id FROM {schema}.payroll_employees e1 "
-                "    WHERE e1.company_id = %s AND e1.manager_user_id = %s "
-                "    UNION "
-                "    SELECT e2.id FROM {schema}.payroll_employees e2 "
-                "    JOIN chain ON chain.id = e2.manager_user_id "
-                "    WHERE e2.company_id = %s"
-                "  ) SELECT id FROM chain"
-                ")".format(schema=schema)
-            )
-            params.extend([int(company_id), int(manager_user_id), int(company_id)])
+            # NOTE: payroll_employees has no manager_user_id column in the
+            # current schema, so manager scoping cannot be applied here.
+            # The parameter is accepted for API compatibility and ignored
+            # (the caller still gets the company-wide employee list).
+            pass
 
         sql = f"""
             SELECT
@@ -391,19 +380,26 @@ class OpsHRService:
                 e.id_number,
                 e.tax_number,
                 e.employment_status,
-                e.employment_type,
+                ct.contract_type AS employment_type,
                 e.start_date,
-                e.end_date,
+                e.termination_date AS end_date,
                 e.department_id,
                 e.position_id,
-                e.manager_user_id,
-                e.branch_id,
-                e.is_director,
+                NULL::int AS manager_user_id,
+                NULL::int AS branch_id,
+                NULL::boolean AS is_director,
                 d.name AS department_name,
                 p.title AS position_title
             FROM {schema}.payroll_employees e
             LEFT JOIN {schema}.payroll_departments d ON d.id = e.department_id
             LEFT JOIN {schema}.payroll_positions   p ON p.id = e.position_id
+            LEFT JOIN LATERAL (
+                SELECT c.contract_type
+                FROM {schema}.payroll_employee_contracts c
+                WHERE c.employee_id = e.id AND c.is_active = TRUE
+                ORDER BY c.effective_from DESC
+                LIMIT 1
+            ) ct ON TRUE
             WHERE {" AND ".join(where)}
             ORDER BY e.last_name, e.first_name
             LIMIT %s
@@ -419,13 +415,21 @@ class OpsHRService:
                 e.*,
                 d.name AS department_name,
                 p.title AS position_title,
-                m.first_name AS manager_first_name,
-                m.last_name  AS manager_last_name,
-                m.email      AS manager_email
+                ct.contract_type AS employment_type,
+                NULL::int AS manager_user_id,
+                NULL::text AS manager_first_name,
+                NULL::text AS manager_last_name,
+                NULL::text AS manager_email
             FROM {schema}.payroll_employees e
             LEFT JOIN {schema}.payroll_departments d ON d.id = e.department_id
             LEFT JOIN {schema}.payroll_positions   p ON p.id = e.position_id
-            LEFT JOIN {schema}.payroll_employees   m ON m.id = e.manager_user_id
+            LEFT JOIN LATERAL (
+                SELECT c.contract_type
+                FROM {schema}.payroll_employee_contracts c
+                WHERE c.employee_id = e.id AND c.is_active = TRUE
+                ORDER BY c.effective_from DESC
+                LIMIT 1
+            ) ct ON TRUE
             WHERE e.id = %s AND e.company_id = %s
             LIMIT 1
         """
@@ -441,18 +445,8 @@ class OpsHRService:
         (e.g. an administrator who is not on the payroll).
         """
         schema = self.db.company_schema(company_id)
-        sql = f"""
-            SELECT e.*
-            FROM {schema}.payroll_employees e
-            WHERE e.company_id = %s
-              AND e.linked_user_id = %s
-            LIMIT 1
-        """
-        row = self.db.fetch_one(sql, (int(company_id), int(user_id)))
-        if row:
-            return row
-
-        # Fallback: company_users.employee_code link
+        # Resolve via company_users.employee_code <-> payroll_employees.employee_no
+        # (payroll_employees has no linked_user_id column in this schema).
         sql2 = f"""
             SELECT e.*
             FROM {schema}.payroll_employees e
@@ -473,11 +467,11 @@ class OpsHRService:
         schema = self.db.company_schema(company_id)
         return self.db.fetch_all(
             f"""
-            SELECT id, code, name, is_paid, requires_supporting_doc,
-                   accrual_rate_per_month, carry_forward_days
+            SELECT id, code, name, paid AS is_paid, accrues,
+                   annual_entitlement_days
             FROM {schema}.payroll_leave_types
             WHERE company_id = %s AND is_active = TRUE
-            ORDER BY sort_order, name
+            ORDER BY name
             """,
             (int(company_id),),
         ) or []
@@ -501,17 +495,23 @@ class OpsHRService:
         # Pull entitlement rows
         entitlements = self.db.fetch_all(
             f"""
-            SELECT lt.id AS leave_type_id, lt.code, lt.name, lt.is_paid,
-                   COALESCE(le.accrued_days, 0) AS accrued_days,
-                   COALESCE(le.carried_forward_days, 0) AS carried_forward_days,
-                   COALESCE(le.used_days, 0) AS used_days
+            SELECT lt.id AS leave_type_id, lt.code, lt.name,
+                   lt.paid AS is_paid,
+                   COALESCE(lb.accrued_days, 0) AS accrued_days,
+                   0 AS carried_forward_days,
+                   COALESCE(lb.taken_days, 0) AS used_days
             FROM {schema}.payroll_leave_types lt
-            LEFT JOIN {schema}.payroll_leave_entitlement le
-              ON le.leave_type_id = lt.id
-             AND le.employee_id = %s
-             AND le.company_id = %s
+            LEFT JOIN LATERAL (
+                SELECT b.accrued_days, b.taken_days
+                FROM {schema}.payroll_employee_leave_balances b
+                WHERE b.leave_type_id = lt.id
+                  AND b.employee_id = %s
+                  AND b.company_id = %s
+                ORDER BY b.as_of_date DESC
+                LIMIT 1
+            ) lb ON TRUE
             WHERE lt.company_id = %s AND lt.is_active = TRUE
-            ORDER BY lt.sort_order, lt.name
+            ORDER BY lt.name
             """,
             (int(employee_id), int(company_id), int(company_id)),
         ) or []
@@ -592,20 +592,10 @@ class OpsHRService:
             where.append("lr.employee_id = %s")
             params.append(int(employee_id))
         if manager_user_id:
-            # Manager sees leave for employees in their reporting scope
-            where.append(
-                "lr.employee_id IN ("
-                "  WITH RECURSIVE chain AS ("
-                "    SELECT e1.id FROM {schema}.payroll_employees e1 "
-                "    WHERE e1.company_id = %s AND e1.manager_user_id = %s "
-                "    UNION "
-                "    SELECT e2.id FROM {schema}.payroll_employees e2 "
-                "    JOIN chain ON chain.id = e2.manager_user_id "
-                "    WHERE e2.company_id = %s"
-                "  ) SELECT id FROM chain"
-                ")".format(schema=schema)
-            )
-            params.extend([int(company_id), int(manager_user_id), int(company_id)])
+            # NOTE: payroll_employees has no manager_user_id column in the
+            # current schema, so manager scoping cannot be applied here.
+            # The parameter is accepted for API compatibility and ignored.
+            pass
         if status:
             where.append("lr.status = %s")
             params.append(status)
@@ -615,8 +605,7 @@ class OpsHRService:
                 lr.*,
                 e.first_name, e.last_name, e.employee_no,
                 lt.code AS leave_type_code, lt.name AS leave_type_name,
-                lt.is_paid AS leave_type_is_paid,
-                lt.requires_supporting_doc AS requires_supporting_doc
+                lt.paid AS leave_type_is_paid
             FROM {schema}.payroll_leave_requests lr
             JOIN {schema}.payroll_employees e   ON e.id = lr.employee_id
             JOIN {schema}.payroll_leave_types lt ON lt.id = lr.leave_type_id
@@ -1421,7 +1410,7 @@ class OpsHRService:
         # Active employees for this company (employment_status active / on_leave)
         employees = self.db.fetch_all(
             f"""
-            SELECT id, employee_no, first_name, last_name, manager_user_id
+            SELECT id, employee_no, first_name, last_name
             FROM {schema}.payroll_employees
             WHERE company_id = %s
               AND employment_status IN ('active','on_leave')
@@ -1459,7 +1448,7 @@ class OpsHRService:
             # Pull approved leave that overlaps the period
             leave_rows = self.db.fetch_all(
                 f"""
-                SELECT lr.date_from, lr.date_to, lt.is_paid
+                SELECT lr.date_from, lr.date_to, lt.paid AS is_paid
                 FROM {schema}.payroll_leave_requests lr
                 JOIN {schema}.payroll_leave_types lt ON lt.id = lr.leave_type_id
                 WHERE lr.company_id = %s AND lr.employee_id = %s
