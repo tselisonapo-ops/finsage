@@ -2,7 +2,7 @@
 import {useState, useEffect} from "react";
 import {ArrowLeft,Eye,EyeOff,LockKeyhole,Sparkles} from "lucide-react";
 import {useNavigate, useLocation} from "react-router-dom";
-import {authApi,opsApi,setSession} from "../api/api";
+import {authApi,opsApi,setSession,toRouterPath} from "../api/api";
 
 export default function SignInPage(){
   const nav=useNavigate();
@@ -18,8 +18,11 @@ export default function SignInPage(){
     const params = new URLSearchParams(location.search);
     const nextParam = params.get("next");
     if (nextParam) {
-      // Store the intended destination for redirect after signin
-      localStorage.setItem("ops:intended_destination", nextParam);
+      // Store the intended destination for redirect after signin.
+      // toRouterPath strips a stale "/ops"/"/app" mount prefix (older
+      // builds stored the full pathname), keeping the value relative
+      // to the router basename.
+      localStorage.setItem("ops:intended_destination", toRouterPath(nextParam));
     }
   }, [location.search]);
 
@@ -49,7 +52,9 @@ export default function SignInPage(){
       const intendedDest = localStorage.getItem("ops:intended_destination");
       if (intendedDest) {
         localStorage.removeItem("ops:intended_destination");
-        nav(intendedDest, {replace:true});
+        // nav() is basename-aware ("/ops" in prod) — the destination must
+        // be router-relative, hence toRouterPath.
+        nav(toRouterPath(intendedDest), {replace:true});
         return;
       }
 

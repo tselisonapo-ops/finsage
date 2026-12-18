@@ -9,6 +9,9 @@ export const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "")
 
 export const TOKEN_KEY = "finsphere_token";
 export const COMPANY_KEY = "finsphere_company_id";
+// Timestamp of when the current access token was minted (set by
+// setSession/refresh). Drives the proactive-refresh timer.
+export const ISSUED_AT_KEY = "finsphere_token_issued_at";
 
 // ============================================================
 // SESSION HELPERS
@@ -18,13 +21,17 @@ export const getToken = () => localStorage.getItem(TOKEN_KEY) || "";
 export const getCompanyId = () => Number(localStorage.getItem(COMPANY_KEY) || 0) || null;
 
 export function setSession(token, companyId) {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
+  if (token) {
+    localStorage.setItem(TOKEN_KEY, token);
+    localStorage.setItem(ISSUED_AT_KEY, String(Date.now()));
+  }
   if (companyId) localStorage.setItem(COMPANY_KEY, String(companyId));
 }
 
 export function clearSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(COMPANY_KEY);
+  localStorage.removeItem(ISSUED_AT_KEY);
 }
 
 // ============================================================
@@ -89,8 +96,28 @@ export function getFinSageAppUrl() {
 // LAST PATH HELPERS (for token expiration redirect)
 // ============================================================
 
+/**
+ * Strip the deployment mount prefix so a URL path becomes router-relative.
+ *
+ * In production the SPA is mounted at basename "/ops" (see App.jsx:
+ * `basename = import.meta.env.PROD ? "/ops" : "/"`), and the legacy FinSage
+ * ERP shell lives under "/app". nav()/`<Navigate>` re-add the basename, so
+ * anything we pass to them (or store for a later redirect) must NOT contain
+ * the prefix — "/ops/warehouse" would otherwise become "/ops/ops/warehouse"
+ * and fall through to the catch-all route.
+ *
+ * "/ops/warehouse?x=1" -> "/warehouse?x=1",  "/ops" -> "/",
+ * "/warehouse" -> "/warehouse" (unchanged).
+ */
+export function toRouterPath(path) {
+  const m = (path || "").match(/^\/(ops|app)(?=\/|\?|#|$)/);
+  if (!m) return path || "/";
+  const rest = path.slice(m[0].length);
+  return rest.startsWith("/") ? rest : `/${rest}`;
+}
+
 export function storeLastPath() {
-  const path = window.location.pathname + window.location.search;
+  const path = toRouterPath(window.location.pathname + window.location.search);
   // Don't store auth pages as last path
   if (!/\/signin/.test(path) && !/\/setup/.test(path)) {
     try {
@@ -108,10 +135,136 @@ export function getLastPath() {
 }
 
 // ============================================================
+// ACCESS-TOKEN REFRESH
+// ------------------------------------------------------------
+// The backend mints a short-lived (~15 min) access JWT at signin and
+// also sets an HTTP-only refresh cookie (`fs_refresh_token`). POST
+// /api/auth/refresh exchanges that cookie for a fresh access JWT and
+// ROTATES the cookie on every call (old refresh token revoked).
+//
+// Three touchpoints keep a session alive without interrupting the
+// user:
+//   1. Maintenance timer — refresh once the access token is older
+//      than ~9 min; checked every 60s and whenever the tab becomes
+//      visible again (background tabs throttle timers, so a machine
+//      that slept through the interval catches up on return).
+//   2. A 401 from any authenticated call triggers one refresh and
+//      one retry of the original request.
+//   3. If the refresh itself fails (cookie missing/expired/revoked),
+//      the user is bounced to this app's signin page.
+//
+// Failure of a PROACTIVE (timer) refresh is deliberately silent: a
+// session created before this build has no refresh cookie at all,
+// yet its access token may still be valid — killing it early would
+// sign the user out for nothing. The 401 path handles those.
+// ============================================================
+
+const REFRESH_ENDPOINT = "/api/auth/refresh";
+const REFRESH_AFTER_MS = 9 * 60 * 1000; // refresh tokens older than ~9 min
+
+let refreshInFlight = null;
+let maintenanceStarted = false;
+
+function getTokenIssuedAt() {
+  try {
+    return Number(localStorage.getItem(ISSUED_AT_KEY) || 0) || 0;
+  } catch (_) {
+    return 0;
+  }
+}
+
+async function doRefresh() {
+  let res;
+  try {
+    res = await fetch(`${API_BASE}${REFRESH_ENDPOINT}`, {
+      method: "POST",
+      credentials: "include", // send the HTTP-only refresh cookie
+      headers: { "Content-Type": "application/json" },
+    });
+  } catch (_) {
+    return null; // network error: keep the current token
+  }
+
+  if (!res.ok) return null; // 401: cookie missing, expired or revoked
+
+  let data = {};
+  try { data = await res.json(); } catch (_) {}
+  if (!data.token) return null;
+
+  // Swap in the fresh access token. COMPANY_KEY is intentionally left
+  // alone: /api/auth/refresh re-derives the company from the user's
+  // PRIMARY membership, while this SPA keeps operating on the company
+  // it signed in to — company ids travel in every request URL and the
+  // backend authorises on those, so the signed-in context must win.
+  localStorage.setItem(TOKEN_KEY, data.token);
+  localStorage.setItem(ISSUED_AT_KEY, String(Date.now()));
+  return data;
+}
+
+/**
+ * Exchange the refresh cookie for a fresh access JWT.
+ * Single-flight: concurrent callers share one request — important
+ * because the backend rotates the cookie, so two parallel refreshes
+ * (e.g. several requests 401-ing at once) would invalidate each other.
+ */
+export function refreshSession() {
+  if (!getToken()) return Promise.resolve(null);
+  if (!refreshInFlight) {
+    refreshInFlight = doRefresh().finally(() => {
+      refreshInFlight = null;
+    });
+  }
+  return refreshInFlight;
+}
+
+function redirectToSignin() {
+  // Store intended destination before redirecting
+  const lastPath = getLastPath();
+  try {
+    localStorage.setItem("ops:intended_destination", lastPath);
+  } catch (_) {}
+
+  // Redirect to THIS app's signin page. In production the SPA is served
+  // under "/ops" (https://finsage.finspheresolutions.com/ops/...), so the
+  // signin route is "/ops/signin"; in dev (basename "/") it is "/signin".
+  const p = window.location.pathname;
+  const base = (p === "/ops" || p.indexOf("/ops/") === 0) ? "/ops"
+             : (p === "/app" || p.indexOf("/app/") === 0) ? "/app"
+             : "";
+  window.location.replace(`${base}/signin?next=${encodeURIComponent(lastPath)}`);
+}
+
+function maintainSession() {
+  if (!getToken()) return;
+  const issuedAt = getTokenIssuedAt();
+  // Sessions signed in before this build have no issued-at stamp (and no
+  // refresh cookie) — leave them to the 401 path instead of churn.
+  if (!issuedAt) return;
+  if (Date.now() - issuedAt < REFRESH_AFTER_MS) return;
+  refreshSession().catch(() => {}); // silent: see block comment above
+}
+
+export function startSessionMaintenance() {
+  if (maintenanceStarted) return;
+  maintenanceStarted = true;
+
+  setInterval(maintainSession, 60 * 1000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") maintainSession();
+  });
+  // One pass shortly after load, covering a tab reopened after sleep.
+  setTimeout(maintainSession, 1500);
+}
+
+// Auto-start: this module is imported by the app entry, so maintenance
+// runs for every mount. It no-ops while signed out (no token).
+startSessionMaintenance();
+
+// ============================================================
 // CORE HTTP CLIENT
 // ============================================================
 
-async function request(path, { method = "GET", body, auth = true, skipPathStore = false } = {}) {
+async function request(path, { method = "GET", body, auth = true, skipPathStore = false, _retried = false } = {}) {
   // Store last path before making request (for token expiration redirect)
   if (!skipPathStore) {
     storeLastPath();
@@ -126,25 +279,46 @@ async function request(path, { method = "GET", body, auth = true, skipPathStore 
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    credentials: "include", // needed cross-origin so the refresh cookie flows
   });
 
   let data = {};
   try { data = await res.json(); } catch { }
 
-  // Handle 401 Unauthorized - token may be expired
-  if (res.status === 401) {
-    // Store intended destination before redirecting
-    const lastPath = getLastPath();
-    try {
-      localStorage.setItem("ops:intended_destination", lastPath);
-    } catch (_) {}
+  // Handle 401 Unauthorized - the access token may simply have expired.
+  if (res.status === 401 && auth) {
+    // A retry that 401s again means the session is truly unrecoverable.
+    if (_retried) {
+      redirectToSignin();
+      return Promise.reject(new Error("SESSION_EXPIRED"));
+    }
 
-    const base = (window.location.pathname === "/app" ||
-                window.location.pathname.indexOf("/app/") === 0) ? "/app" : "";
-    window.location.replace(`${base}/signin?next=${encodeURIComponent(lastPath)}`);
+    const tokenAtStart = token;
+    let refreshed = null;
+    try {
+      refreshed = await refreshSession();
+    } catch (_) {
+      refreshed = null;
+    }
+
+    // Refresh succeeded here, OR another tab refreshed for us while this
+    // request was in flight (token in localStorage changed — the backend
+    // rotates the refresh cookie, so a parallel refresh from a second tab
+    // can make ours come back 401).
+    if (refreshed || (getToken() && getToken() !== tokenAtStart)) {
+      return request(path, { method, body, auth, skipPathStore: true, _retried: true });
+    }
+
+    // No valid session could be recovered -> bounce to signin.
+    redirectToSignin();
     return Promise.reject(new Error("SESSION_EXPIRED"));
   }
 
+  // Public endpoints (signin, invite-info, ...): a 401 is a normal
+  // application outcome ("Invalid credentials", unknown invite token, ...).
+  // Surface it to the caller instead of redirecting the whole page —
+  // the old behaviour reloaded the signin page on a wrong password,
+  // swallowing the error message.
   if (!res.ok) {
     const err = new Error(data.error || data.message || `Request failed (${res.status})`);
     err.status = res.status;
