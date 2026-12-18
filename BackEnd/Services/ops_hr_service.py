@@ -1637,6 +1637,151 @@ class OpsHRService:
     # EMPLOYEE SELF-SERVICE DASHBOARD
     # ============================================================
 
+    def _is_company_owner(self, company_id: int, user_id: int) -> bool:
+        """
+        True if this user owns the company. Two signals are accepted
+        because firm-provisioned workspaces may only carry the
+        membership-level marker:
+          - public.company_users.role = 'owner' (seeded from
+            companies.owner_user_id by db_service, kept in sync on
+            conflict updates)
+          - public.companies.owner_user_id = this user
+        """
+        row = self.db.fetch_one(
+            """
+            SELECT 1
+            FROM public.company_users cu
+            LEFT JOIN public.companies c ON c.id = cu.company_id
+            WHERE cu.company_id = %s
+              AND cu.user_id = %s
+              AND COALESCE(cu.is_active, TRUE) = TRUE
+              AND (cu.role = 'owner' OR c.owner_user_id = %s)
+            LIMIT 1
+            """,
+            (int(company_id), int(user_id), int(user_id)),
+        )
+        return bool(row)
+
+    @_requires_hr_schema
+    def owner_self_service_overview(
+        self, company_id: int, user_id: int
+    ) -> Dict[str, Any]:
+        """
+        Company-wide self-service workspace for the company owner /
+        super user, who is normally NOT an employee on the payroll and
+        therefore can never satisfy the employee-linkage resolution.
+
+        Response keys mirror employee_self_service_dashboard on purpose
+        so the existing HRSelfServicePage renders it without changes:
+          - leave_entitlement.entitlements: per-LEAVE-TYPE totals across
+            all employees (latest balance row per employee, summed;
+            pending days counted from submitted requests)
+          - recent_leave_requests: submitted (awaiting decision)
+            requests across the company, newest first
+          - today_clock_events: every clock event captured today
+          - recent_attendance: latest approved attendance inputs
+        `employee` is None (the owner has no employee record) and
+        `owner_overview` carries summary counters the UI can surface.
+        """
+        company_id = int(company_id)
+        schema = self.db.company_schema(company_id)
+        today = date.today()
+
+        entitlements = self.db.fetch_all(
+            f"""
+            SELECT lt.id AS leave_type_id, lt.code, lt.name,
+                   lt.paid AS is_paid,
+                   COALESCE(SUM(latest.accrued_days), 0) AS accrued_days,
+                   COALESCE(SUM(latest.taken_days), 0) AS used_days,
+                   COALESCE(SUM(pend.pending_days), 0) AS pending_days,
+                   COUNT(latest.employee_id) AS employees_with_balance
+            FROM {schema}.payroll_leave_types lt
+            LEFT JOIN LATERAL (
+                SELECT DISTINCT ON (b.employee_id)
+                       b.employee_id, b.accrued_days, b.taken_days
+                FROM {schema}.payroll_employee_leave_balances b
+                WHERE b.leave_type_id = lt.id
+                  AND b.company_id = %s
+                ORDER BY b.employee_id, b.as_of_date DESC
+            ) latest ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT COALESCE(SUM(lr.days), 0) AS pending_days
+                FROM {schema}.payroll_leave_requests lr
+                WHERE lr.leave_type_id = lt.id
+                  AND lr.company_id = %s
+                  AND lr.status = 'submitted'
+            ) pend ON TRUE
+            WHERE lt.company_id = %s AND lt.is_active = TRUE
+            GROUP BY lt.id, lt.code, lt.name, lt.paid
+            ORDER BY lt.name
+            """,
+            (company_id, company_id, company_id),
+        ) or []
+
+        # Same row shape as get_leave_entitlement so the page's
+        # entitlement table renders identical columns.
+        out: List[Dict[str, Any]] = []
+        for ent in entitlements:
+            accrued = _money(ent.get("accrued_days"))
+            used = _money(ent.get("used_days"))
+            pending = _money(ent.get("pending_days"))
+            out.append({
+                "leave_type_id": ent.get("leave_type_id"),
+                "code": ent.get("code"),
+                "name": ent.get("name"),
+                "is_paid": bool(ent.get("is_paid")),
+                "accrued_days": round(accrued, 2),
+                "carried_forward_days": 0.0,
+                "opening_balance": round(accrued, 2),
+                "taken_days": round(used, 2),
+                "pending_days": round(pending, 2),
+                "used_days": round(used, 2),
+                "closing_balance": round(accrued - used, 2),
+                "employees_with_balance": int(ent.get("employees_with_balance") or 0),
+            })
+
+        return {
+            "ok": True,
+            "mode": "owner",
+            "employee": None,
+            "leave_entitlement": {"entitlements": out},
+            "recent_leave_requests": self.list_leave_requests(
+                company_id, status="submitted", limit=10
+            ),
+            "today_clock_events": self.list_clock_events(
+                company_id, date_from=today, date_to=today, limit=10
+            ),
+            "recent_attendance": self.list_attendance_inputs(
+                company_id, limit=10
+            ),
+            "owner_overview": self.db.fetch_one(
+                f"""
+                SELECT
+                  (SELECT COUNT(*) FROM {schema}.payroll_employees
+                    WHERE company_id = %s
+                      AND employment_status = 'active') AS active_employees,
+                  (SELECT COUNT(*) FROM {schema}.payroll_leave_requests
+                    WHERE company_id = %s
+                      AND status = 'submitted') AS pending_leave_requests,
+                  (SELECT COUNT(DISTINCT lr.employee_id)
+                     FROM {schema}.payroll_leave_requests lr
+                    WHERE lr.company_id = %s AND lr.status = 'approved'
+                      AND lr.date_from <= %s AND lr.date_to >= %s
+                  ) AS on_leave_today,
+                  (SELECT COUNT(DISTINCT ce.employee_id)
+                     FROM {schema}.hr_clock_events ce
+                    WHERE ce.company_id = %s
+                      AND ce.event_at >= %s::timestamptz
+                      AND ce.event_at <= %s::timestamptz
+                  ) AS clocked_in_today
+                """,
+                (
+                    company_id, company_id, company_id,
+                    today, today, company_id, today, today,
+                ),
+            ) or {},
+        }
+
     @_requires_hr_schema
     def employee_self_service_dashboard(
         self, company_id: int, user_id: int
@@ -1649,9 +1794,22 @@ class OpsHRService:
           - today's clock status
           - recent attendance
           - latest payslip (if payroll access granted)
+
+        Company owners / super users who are not on the payroll get the
+        company-wide owner overview instead (see
+        owner_self_service_overview) rather than the linkage error.
         """
         emp = self.get_employee_by_user_id(company_id, user_id)
         if not emp:
+            # The company owner / super user is normally not on the
+            # payroll, so employee linkage can never resolve for them.
+            # Do NOT block them behind it — serve the company-wide owner
+            # overview instead (same response shape, so the existing
+            # self-service page renders it). Staff who are neither
+            # owners nor linked to an employee record still get the
+            # actionable linkage error below.
+            if self._is_company_owner(company_id, user_id):
+                return self.owner_self_service_overview(company_id, user_id)
             return {
                 "ok": False,
                 "error": (
@@ -1683,6 +1841,7 @@ class OpsHRService:
         # we surface the flag so the frontend can choose what to render.
         return {
             "ok": True,
+            "mode": "self",
             "employee": {
                 "id": employee_id,
                 "employee_no": emp.get("employee_no"),
