@@ -101,40 +101,6 @@ def _working_days(start: date, end: date) -> int:
         cur += timedelta(days=1)
     return days
 
-
-# ============================================================
-# Duty-split value sets
-# Exactly the values allowed by the CHECK constraints on the
-# canonical tables owned by db_service (payroll_employees,
-# payroll_employee_bank_accounts, payroll_employee_tax_profiles
-# and payroll_employee_pay_setups).
-# ============================================================
-
-EMPLOYMENT_STATUSES = ("active", "inactive", "terminated", "suspended")
-BANK_ACCOUNT_TYPES = ("current", "savings", "transmission", "business")
-PAY_BASES = ("monthly", "hourly", "daily", "quantity", "commission_only")
-TAX_TREATMENTS = ("standard", "manual", "exempt")
-RESIDENCY_STATUSES = ("resident", "non_resident")
-
-# HR Office owns these master-record fields. Payroll-owned data
-# (pay setups, tax profiles, bank accounts) is maintained through the
-# Payroll Administrator duties further down.
-EMPLOYEE_EDITABLE_FIELDS = (
-    "first_name",
-    "last_name",
-    "email",
-    "phone",
-    "id_number",
-    "passport_number",
-    "tax_number",
-    "department_id",
-    "position_id",
-    "start_date",
-    "termination_date",
-    "employment_status",
-)
-
-
 def _requires_hr_schema(method):
     """
     Ensure the company's HR schema is ready before executing
@@ -277,33 +243,6 @@ class OpsHRService:
 
         CREATE INDEX IF NOT EXISTS hr_events_entity_idx
             ON {schema}.hr_events(company_id, entity_type, entity_id);
-
-        -- ----------------------------------------------------------------
-        -- Extend payroll_leave_requests with HR-workflow audit columns.
-        --
-        -- The base table (created by db_service) only has: id, company_id,
-        -- employee_id, leave_type_id, date_from, date_to, days, status,
-        -- reason, created_at. The HR flow needs supporting-document
-        -- storage plus submit/approve audit fields. All additions are
-        -- ADD COLUMN IF NOT EXISTS, so this is idempotent and safe to
-        -- run alongside db_service's own payroll schema migration.
-        -- ----------------------------------------------------------------
-        ALTER TABLE {schema}.payroll_leave_requests
-            ADD COLUMN IF NOT EXISTS supporting_documents JSONB
-                NOT NULL DEFAULT '[]'::jsonb,
-            ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ,
-            ADD COLUMN IF NOT EXISTS submission_note TEXT,
-            ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT,
-            ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ,
-            ADD COLUMN IF NOT EXISTS approval_note TEXT,
-            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ
-                NOT NULL DEFAULT now();
-
-        CREATE INDEX IF NOT EXISTS hr_leave_requests_status_idx
-            ON {schema}.payroll_leave_requests(company_id, status, created_at DESC);
-
-        CREATE INDEX IF NOT EXISTS hr_leave_requests_employee_idx
-            ON {schema}.payroll_leave_requests(company_id, employee_id, created_at DESC);
         """
 
         # Execute as one batch; safe (IF NOT EXISTS).
@@ -344,7 +283,6 @@ class OpsHRService:
         company_id: int,
         *,
         event_type: str,
-        module: str = "hr",
         entity_type: Optional[str] = None,
         entity_id: Optional[str] = None,
         entity_ref: Optional[str] = None,
@@ -363,12 +301,11 @@ class OpsHRService:
                 (company_id, event_type, module, entity_type, entity_id,
                  entity_ref, action, actor_user_id, before_json, after_json,
                  metadata, ip_address, user_agent)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::inet, %s);
+            VALUES (%s, %s, 'hr', %s, %s, %s, %s, %s, %s, %s, %s, %s::inet, %s);
             """,
             (
                 int(company_id),
                 event_type,
-                _safe_str(module) or "hr",
                 entity_type,
                 str(entity_id) if entity_id is not None else None,
                 entity_ref,
@@ -399,14 +336,10 @@ class OpsHRService:
         """
         List employees for HR administration.
 
-        NOTE on manager scoping:
-            The base payroll_employees table (owned by db_service) does
-            NOT carry a manager_user_id column, so a recursive reporting
-            chain cannot be resolved from payroll_employees alone. The
-            `manager_user_id` parameter is accepted for API compatibility
-            but is currently a no-op. Wire manager scoping back in once
-            payroll_employees grows a manager_user_id column (or once the
-            HR module maintains its own reporting-hierarchy table).
+        Manager scoping: when `manager_user_id` is supplied, only employees
+        whose `manager_user_id` chain matches are returned. This implements
+        the "managers see only employees within their reporting scope"
+        requirement.
         """
         schema = self.db.company_schema(company_id)
         where = ["e.company_id = %s"]
@@ -429,7 +362,23 @@ class OpsHRService:
             where.append("e.employment_status = %s")
             params.append(employment_status)
 
-        # manager_user_id intentionally ignored — see docstring above.
+        if manager_user_id:
+            # Scoped list: this employee OR anyone whose manager chain
+            # eventually reports to manager_user_id. We do a simple
+            # recursive CTE on payroll_employees.manager_user_id.
+            where.append(
+                "e.id IN ("
+                "  WITH RECURSIVE chain AS ("
+                "    SELECT e1.id FROM {schema}.payroll_employees e1 "
+                "    WHERE e1.company_id = %s AND e1.manager_user_id = %s "
+                "    UNION "
+                "    SELECT e2.id FROM {schema}.payroll_employees e2 "
+                "    JOIN chain ON chain.id = e2.manager_user_id "
+                "    WHERE e2.company_id = %s"
+                "  ) SELECT id FROM chain"
+                ")".format(schema=schema)
+            )
+            params.extend([int(company_id), int(manager_user_id), int(company_id)])
 
         sql = f"""
             SELECT
@@ -440,14 +389,16 @@ class OpsHRService:
                 e.email,
                 e.phone,
                 e.id_number,
-                e.passport_number,
                 e.tax_number,
                 e.employment_status,
-                e.is_archived,
+                e.employment_type,
                 e.start_date,
-                e.termination_date AS end_date,
+                e.end_date,
                 e.department_id,
                 e.position_id,
+                e.manager_user_id,
+                e.branch_id,
+                e.is_director,
                 d.name AS department_name,
                 p.title AS position_title
             FROM {schema}.payroll_employees e
@@ -467,12 +418,14 @@ class OpsHRService:
             SELECT
                 e.*,
                 d.name AS department_name,
-                d.code AS department_code,
                 p.title AS position_title,
-                p.code AS position_code
+                m.first_name AS manager_first_name,
+                m.last_name  AS manager_last_name,
+                m.email      AS manager_email
             FROM {schema}.payroll_employees e
             LEFT JOIN {schema}.payroll_departments d ON d.id = e.department_id
             LEFT JOIN {schema}.payroll_positions   p ON p.id = e.position_id
+            LEFT JOIN {schema}.payroll_employees   m ON m.id = e.manager_user_id
             WHERE e.id = %s AND e.company_id = %s
             LIMIT 1
         """
@@ -486,21 +439,21 @@ class OpsHRService:
         Resolve an OPS user account to its employee record.
         Returns None if the user is not linked to an employee record
         (e.g. an administrator who is not on the payroll).
-
-        Resolution order:
-          1. company_users.employee_code  -> payroll_employees.employee_no
-          2. users.email                  -> payroll_employees.email
-
-        (The previous implementation queried a `linked_user_id` column on
-        payroll_employees, which does not exist on the canonical schema
-        owned by db_service — that caused
-        `psycopg2.errors.UndefinedColumn: column e.linked_user_id does
-        not exist` on every /hr/leave-requests GET.)
         """
         schema = self.db.company_schema(company_id)
+        sql = f"""
+            SELECT e.*
+            FROM {schema}.payroll_employees e
+            WHERE e.company_id = %s
+              AND e.linked_user_id = %s
+            LIMIT 1
+        """
+        row = self.db.fetch_one(sql, (int(company_id), int(user_id)))
+        if row:
+            return row
 
-        # 1. company_users.employee_code  -> payroll_employees.employee_no
-        sql1 = f"""
+        # Fallback: company_users.employee_code link
+        sql2 = f"""
             SELECT e.*
             FROM {schema}.payroll_employees e
             JOIN public.company_users cu
@@ -510,489 +463,24 @@ class OpsHRService:
               AND cu.user_id = %s
             LIMIT 1
         """
-        row = self.db.fetch_one(sql1, (int(company_id), int(user_id)))
-        if row:
-            return row
-
-        # 2. users.email -> payroll_employees.email (best-effort fallback)
-        sql2 = f"""
-            SELECT e.*
-            FROM {schema}.payroll_employees e
-            JOIN public.users u ON LOWER(u.email) = LOWER(e.email)
-            WHERE e.company_id = %s
-              AND u.id = %s
-              AND e.email IS NOT NULL
-              AND btrim(e.email) <> ''
-            LIMIT 1
-        """
         return self.db.fetch_one(sql2, (int(company_id), int(user_id)))
-
-    # ============================================================
-    # HR OFFICE DUTY — EMPLOYEE MAINTENANCE
-    # Add / edit / archive / restore the employee master record.
-    # Persistence is delegated to the existing db_service functions so
-    # every insert matches the payroll_employees table exactly:
-    #   * required NOT NULL: first_name, last_name, start_date
-    #   * employee_no generated by db_service.payroll_generate_employee_no
-    #   * id_number unique per company (duplicate -> ValueError)
-    #   * position must be an active position of the selected department
-    #   * employment_status CHECK: active/inactive/terminated/suspended
-    # ============================================================
-    @_requires_hr_schema
-    def list_setup_options(self, company_id: int) -> Dict[str, Any]:
-        """
-        Departments / positions and the allowed enum values for the HR
-        employee forms and the Payroll Administrator pay-setup forms.
-        """
-        return {
-            "departments": self.db.list_company_departments(company_id) or [],
-            "positions": self.db.list_company_positions(company_id) or [],
-            "employment_statuses": list(EMPLOYMENT_STATUSES),
-            "pay_bases": list(PAY_BASES),
-            "tax_treatments": list(TAX_TREATMENTS),
-            "residency_statuses": list(RESIDENCY_STATUSES),
-            "bank_account_types": list(BANK_ACCOUNT_TYPES),
-        }
-
-    @_requires_hr_schema
-    def create_employee(
-        self,
-        company_id: int,
-        data: Dict[str, Any],
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Add a new employee (HR Office duty).
-
-        Validates the fields the canonical payroll_employees table
-        requires, then delegates the insert to
-        db_service.payroll_employee_create (single source of truth for
-        the master record).
-        """
-        first_name = _safe_str(data.get("first_name"))
-        last_name = _safe_str(data.get("last_name"))
-        start_date = _safe_date(data.get("start_date"))
-
-        missing = [
-            label
-            for label, value in (
-                ("first_name", first_name),
-                ("last_name", last_name),
-                ("start_date", start_date),
-            )
-            if not value
-        ]
-        if missing:
-            raise ValueError(
-                "Missing required field(s): " + ", ".join(missing)
-                + " — the employee table requires first_name, last_name "
-                "and start_date."
-            )
-
-        employment_status = _safe_str(data.get("employment_status")) or "active"
-        if employment_status not in EMPLOYMENT_STATUSES:
-            raise ValueError(
-                "employment_status must be one of: "
-                + ", ".join(EMPLOYMENT_STATUSES)
-            )
-
-        termination_date = _safe_date(data.get("termination_date"))
-        if termination_date and termination_date < start_date:
-            raise ValueError("termination_date cannot be before start_date")
-
-        payload: Dict[str, Any] = {
-            "first_name": first_name,
-            "last_name": last_name,
-            "email": _safe_str(data.get("email")) or None,
-            "phone": _safe_str(data.get("phone")) or None,
-            "id_number": _safe_str(data.get("id_number")) or None,
-            "passport_number": _safe_str(data.get("passport_number")) or None,
-            "tax_number": _safe_str(data.get("tax_number")) or None,
-            "department_id": _safe_int(data.get("department_id")),
-            "position_id": _safe_int(data.get("position_id")),
-            "start_date": start_date,
-            "employment_status": employment_status,
-        }
-
-        employee = self.db.payroll_employee_create(company_id, payload)
-
-        self._hr_event(
-            company_id,
-            event_type="employee.created",
-            entity_type="employee",
-            entity_id=str(employee.get("id")),
-            entity_ref=employee.get("employee_no"),
-            action="create",
-            actor_user_id=actor_user_id,
-            after_json=dict(employee),
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(employee)
-
-    @_requires_hr_schema
-    def update_employee(
-        self,
-        company_id: int,
-        employee_id: int,
-        data: Dict[str, Any],
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Edit an employee's master record (HR Office duty).
-
-        Only the HR-owned fields above are accepted; payroll-owned data
-        (pay setups, tax profiles, bank accounts) belongs to the
-        Payroll Administrator duties. Delegates to
-        db_service.payroll_employee_update.
-        """
-        before = self.get_employee(company_id, employee_id)
-        if not before:
-            raise ValueError("Employee not found")
-
-        payload = {
-            key: data[key]
-            for key in EMPLOYEE_EDITABLE_FIELDS
-            if key in data
-        }
-        if not payload:
-            raise ValueError("No editable fields supplied")
-
-        if "employment_status" in payload:
-            employment_status = _safe_str(payload["employment_status"])
-            if employment_status not in EMPLOYMENT_STATUSES:
-                raise ValueError(
-                    "employment_status must be one of: "
-                    + ", ".join(EMPLOYMENT_STATUSES)
-                )
-            payload["employment_status"] = employment_status
-
-        if "start_date" in payload:
-            start_date = _safe_date(payload["start_date"])
-            if not start_date:
-                raise ValueError(
-                    "start_date must be a valid date (YYYY-MM-DD)"
-                )
-            payload["start_date"] = start_date
-
-        if "termination_date" in payload:
-            payload["termination_date"] = _safe_date(payload["termination_date"])
-
-        start = payload.get("start_date") or before.get("start_date")
-        end = payload.get("termination_date") or before.get("termination_date")
-        if start and end and end < start:
-            raise ValueError("termination_date cannot be before start_date")
-
-        updated = self.db.payroll_employee_update(company_id, employee_id, payload)
-
-        self._hr_event(
-            company_id,
-            event_type="employee.updated",
-            entity_type="employee",
-            entity_id=str(employee_id),
-            entity_ref=before.get("employee_no"),
-            action="update",
-            actor_user_id=actor_user_id,
-            before_json=dict(before),
-            after_json=dict(updated) if updated else {},
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(updated) if updated else dict(before)
-
-    @_requires_hr_schema
-    def archive_employee(
-        self,
-        company_id: int,
-        employee_id: int,
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Archive an employee (HR Office duty). Delegates to
-        db_service.payroll_employee_archive (sets is_archived and
-        deactivates an active employment_status).
-        """
-        employee = self.db.payroll_employee_archive(
-            company_id,
-            employee_id,
-            archived_by=actor_user_id,
-        )
-
-        self._hr_event(
-            company_id,
-            event_type="employee.archived",
-            entity_type="employee",
-            entity_id=str(employee_id),
-            entity_ref=employee.get("employee_no"),
-            action="archive",
-            actor_user_id=actor_user_id,
-            after_json=dict(employee),
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(employee)
-
-    @_requires_hr_schema
-    def restore_employee(
-        self,
-        company_id: int,
-        employee_id: int,
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Restore an archived employee (HR Office duty). Delegates to
-        db_service.payroll_employee_restore.
-        """
-        employee = self.db.payroll_employee_restore(company_id, employee_id)
-
-        self._hr_event(
-            company_id,
-            event_type="employee.restored",
-            entity_type="employee",
-            entity_id=str(employee_id),
-            entity_ref=employee.get("employee_no"),
-            action="restore",
-            actor_user_id=actor_user_id,
-            after_json=dict(employee),
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(employee)
-
-    # ============================================================
-    # PAYROLL ADMINISTRATOR DUTY — EMPLOYEE PAY SETUP
-    # Pay setups, tax profiles and bank accounts are payroll data on
-    # employees created by the HR Office. Delegates to the existing
-    # db_service functions; OPS never recomputes payroll itself.
-    # ============================================================
-    @_requires_hr_schema
-    def save_pay_setup(
-        self,
-        company_id: int,
-        employee_id: int,
-        data: Dict[str, Any],
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Create/update an employee's pay setup (Payroll Administrator
-        duty). Delegates to db_service.payroll_employee_pay_setup_upsert
-        (validates pay_basis, tax_treatment, proration_method).
-        """
-        employee = self.get_employee(company_id, employee_id)
-        if not employee:
-            raise ValueError("Employee not found")
-
-        if not _safe_date(data.get("effective_from")):
-            raise ValueError("effective_from is required for a pay setup")
-
-        setup = self.db.payroll_employee_pay_setup_upsert(
-            company_id,
-            employee_id,
-            data,
-        )
-
-        self._hr_event(
-            company_id,
-            module="payroll",
-            event_type="employee.pay_setup.saved",
-            entity_type="employee",
-            entity_id=str(employee_id),
-            entity_ref=employee.get("employee_no"),
-            action="update",
-            actor_user_id=actor_user_id,
-            after_json=dict(setup) if setup else {},
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(setup) if setup else {}
-
-    @_requires_hr_schema
-    def save_tax_profile(
-        self,
-        company_id: int,
-        employee_id: int,
-        data: Dict[str, Any],
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Create/update an employee's tax profile (Payroll Administrator
-        duty). Delegates to db_service.payroll_tax_profile_create,
-        which upserts the latest profile for the employee.
-        """
-        employee = self.get_employee(company_id, employee_id)
-        if not employee:
-            raise ValueError("Employee not found")
-
-        if not _safe_date(data.get("effective_from")):
-            raise ValueError("effective_from is required for a tax profile")
-
-        residency_status = _safe_str(data.get("residency_status")) or "resident"
-        if residency_status not in RESIDENCY_STATUSES:
-            raise ValueError(
-                "residency_status must be one of: "
-                + ", ".join(RESIDENCY_STATUSES)
-            )
-
-        profile = self.db.payroll_tax_profile_create(
-            company_id,
-            employee_id,
-            {**data, "residency_status": residency_status},
-        )
-
-        self._hr_event(
-            company_id,
-            module="payroll",
-            event_type="employee.tax_profile.saved",
-            entity_type="employee",
-            entity_id=str(employee_id),
-            entity_ref=employee.get("employee_no"),
-            action="update",
-            actor_user_id=actor_user_id,
-            after_json=dict(profile) if profile else {},
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(profile) if profile else {}
-
-    @_requires_hr_schema
-    def save_bank_account(
-        self,
-        company_id: int,
-        employee_id: int,
-        data: Dict[str, Any],
-        *,
-        actor_user_id: Optional[int] = None,
-        ip_address: Optional[str] = None,
-        user_agent: Optional[str] = None,
-    ) -> Dict[str, Any]:
-        """
-        Create/update an employee's primary bank account (Payroll
-        Administrator duty). Delegates to
-        db_service.payroll_bank_account_create, which upserts the
-        employee's primary account.
-        """
-        employee = self.get_employee(company_id, employee_id)
-        if not employee:
-            raise ValueError("Employee not found")
-
-        missing = [
-            label
-            for label in ("bank_name", "account_name", "account_number")
-            if not _safe_str(data.get(label))
-        ]
-        if missing:
-            raise ValueError(
-                "Missing required field(s): " + ", ".join(missing)
-                + " — the bank account table requires bank_name, "
-                "account_name and account_number."
-            )
-
-        account_type = _safe_str(data.get("account_type")) or None
-        if account_type and account_type not in BANK_ACCOUNT_TYPES:
-            raise ValueError(
-                "account_type must be one of: "
-                + ", ".join(BANK_ACCOUNT_TYPES)
-            )
-
-        payload: Dict[str, Any] = {
-            "bank_name": _safe_str(data.get("bank_name")),
-            "account_name": _safe_str(data.get("account_name")),
-            "account_number": _safe_str(data.get("account_number")),
-            "branch_code": _safe_str(data.get("branch_code")) or None,
-            "account_type": account_type,
-            "is_primary": bool(data.get("is_primary", True)),
-        }
-
-        account = self.db.payroll_bank_account_create(
-            company_id,
-            employee_id,
-            payload,
-        )
-
-        self._hr_event(
-            company_id,
-            module="payroll",
-            event_type="employee.bank_account.saved",
-            entity_type="employee",
-            entity_id=str(employee_id),
-            entity_ref=employee.get("employee_no"),
-            action="update",
-            actor_user_id=actor_user_id,
-            after_json=dict(account) if account else {},
-            ip_address=ip_address,
-            user_agent=user_agent,
-        )
-
-        return dict(account) if account else {}
 
     # ============================================================
     # LEAVE POLICY & ENTITLEMENT  (reuses payroll_leave_*)
     # ============================================================
     @_requires_hr_schema
     def list_leave_types(self, company_id: int) -> List[Dict[str, Any]]:
-        """
-        List the company's active leave types.
-
-        The canonical payroll_leave_types table (owned by db_service)
-        exposes: id, company_id, code, name, paid, accrues,
-        annual_entitlement_days, is_active, created_at. We project those
-        onto the legacy HR-front-end shape (is_paid / accrual_rate_per_month
-        / carry_forward_days / requires_supporting_doc / sort_order) so
-        existing pages keep rendering without a frontend rewrite.
-        """
         schema = self.db.company_schema(company_id)
-        rows = self.db.fetch_all(
+        return self.db.fetch_all(
             f"""
-            SELECT id, code, name, paid, accrues,
-                   annual_entitlement_days, is_active
+            SELECT id, code, name, is_paid, requires_supporting_doc,
+                   accrual_rate_per_month, carry_forward_days
             FROM {schema}.payroll_leave_types
             WHERE company_id = %s AND is_active = TRUE
-            ORDER BY code, name
+            ORDER BY sort_order, name
             """,
             (int(company_id),),
         ) or []
-
-        # Normalise to the HR front-end's expected shape.
-        out: List[Dict[str, Any]] = []
-        for idx, r in enumerate(rows):
-            annual = _money(r.get("annual_entitlement_days") or 0)
-            out.append({
-                "id": r["id"],
-                "code": r["code"],
-                "name": r["name"],
-                "is_paid": bool(r.get("paid")),
-                "requires_supporting_doc": False,
-                # Approximate a per-month accrual rate from the annual
-                # entitlement so the front-end can show a sensible number.
-                "accrual_rate_per_month": round(annual / 12.0, 4),
-                "carry_forward_days": 0.0,
-                "sort_order": idx,
-            })
-        return out
 
     @_requires_hr_schema
     def get_leave_entitlement(
@@ -1001,33 +489,37 @@ class OpsHRService:
         """
         Return the employee's leave entitlement summary.
 
-        db_service does not maintain a per-employee `payroll_leave_entitlement`
-        table today, so entitlement is derived from:
-          - payroll_leave_types.annual_entitlement_days   (accrued baseline)
-          - payroll_leave_requests (status='approved')    (taken)
-          - payroll_leave_requests (status='submitted')   (pending)
-
-        The output shape matches the original contract so HR front-end
-        pages and the self-service dashboard keep working unchanged.
+        Combines:
+          - accrued entitlement from payroll_leave_entitlement
+          - days taken (approved leave requests) this leave year
+          - days pending (submitted but not yet approved)
+          - closing balance
         """
         schema = self.db.company_schema(company_id)
         as_of_date = as_of or date.today()
 
-        leave_types = self.db.fetch_all(
+        # Pull entitlement rows
+        entitlements = self.db.fetch_all(
             f"""
-            SELECT id, code, name, paid, annual_entitlement_days
-            FROM {schema}.payroll_leave_types
-            WHERE company_id = %s AND is_active = TRUE
-            ORDER BY code, name
+            SELECT lt.id AS leave_type_id, lt.code, lt.name, lt.is_paid,
+                   COALESCE(le.accrued_days, 0) AS accrued_days,
+                   COALESCE(le.carried_forward_days, 0) AS carried_forward_days,
+                   COALESCE(le.used_days, 0) AS used_days
+            FROM {schema}.payroll_leave_types lt
+            LEFT JOIN {schema}.payroll_leave_entitlement le
+              ON le.leave_type_id = lt.id
+             AND le.employee_id = %s
+             AND le.company_id = %s
+            WHERE lt.company_id = %s AND lt.is_active = TRUE
+            ORDER BY lt.sort_order, lt.name
             """,
-            (int(company_id),),
+            (int(employee_id), int(company_id), int(company_id)),
         ) or []
 
-        out: List[Dict[str, Any]] = []
-        for lt in leave_types:
-            lt_id = int(lt["id"])
-            annual = _money(lt.get("annual_entitlement_days") or 0)
-
+        # Per-leave-type movement this leave year
+        out = []
+        for ent in entitlements:
+            lt_id = ent["leave_type_id"]
             taken = self.db.fetch_one(
                 f"""
                 SELECT COALESCE(SUM(days), 0) AS days
@@ -1052,22 +544,18 @@ class OpsHRService:
 
             taken_days = _money(taken.get("days") or 0)
             pending_days = _money(pending.get("days") or 0)
-
-            # Baseline entitlement = annual entitlement (no carry-forward
-            # yet — once a payroll_leave_entitlement table is introduced,
-            # accruals + carried-forward can be layered in here).
-            accrued = annual
-            carried = 0.0
-            used = taken_days
+            accrued = _money(ent.get("accrued_days") or 0)
+            carried = _money(ent.get("carried_forward_days") or 0)
+            used = _money(ent.get("used_days") or 0)
 
             opening = accrued + carried
             closing = opening - taken_days
 
             out.append({
                 "leave_type_id": lt_id,
-                "code": lt["code"],
-                "name": lt["name"],
-                "is_paid": bool(lt.get("paid")),
+                "code": ent["code"],
+                "name": ent["name"],
+                "is_paid": bool(ent["is_paid"]),
                 "accrued_days": round(accrued, 2),
                 "carried_forward_days": round(carried, 2),
                 "opening_balance": round(opening, 2),
@@ -1103,10 +591,21 @@ class OpsHRService:
         if employee_id:
             where.append("lr.employee_id = %s")
             params.append(int(employee_id))
-        # manager_user_id intentionally ignored — payroll_employees does
-        # not carry a manager_user_id column. See list_employees() for
-        # the rationale. Filtering by manager scope will be re-enabled
-        # once a reporting-hierarchy table lands.
+        if manager_user_id:
+            # Manager sees leave for employees in their reporting scope
+            where.append(
+                "lr.employee_id IN ("
+                "  WITH RECURSIVE chain AS ("
+                "    SELECT e1.id FROM {schema}.payroll_employees e1 "
+                "    WHERE e1.company_id = %s AND e1.manager_user_id = %s "
+                "    UNION "
+                "    SELECT e2.id FROM {schema}.payroll_employees e2 "
+                "    JOIN chain ON chain.id = e2.manager_user_id "
+                "    WHERE e2.company_id = %s"
+                "  ) SELECT id FROM chain"
+                ")".format(schema=schema)
+            )
+            params.extend([int(company_id), int(manager_user_id), int(company_id)])
         if status:
             where.append("lr.status = %s")
             params.append(status)
@@ -1116,8 +615,8 @@ class OpsHRService:
                 lr.*,
                 e.first_name, e.last_name, e.employee_no,
                 lt.code AS leave_type_code, lt.name AS leave_type_name,
-                lt.paid AS leave_type_is_paid,
-                FALSE AS requires_supporting_doc
+                lt.is_paid AS leave_type_is_paid,
+                lt.requires_supporting_doc AS requires_supporting_doc
             FROM {schema}.payroll_leave_requests lr
             JOIN {schema}.payroll_employees e   ON e.id = lr.employee_id
             JOIN {schema}.payroll_leave_types lt ON lt.id = lr.leave_type_id
@@ -1437,24 +936,17 @@ class OpsHRService:
         limit: int = 200,
     ) -> List[Dict[str, Any]]:
         schema = self.db.company_schema(company_id)
-        # Qualify every column with `ce.` — hr_clock_events and
-        # payroll_employees BOTH carry a company_id column, so an
-        # unqualified `company_id = %s` is ambiguous and Postgres
-        # rejects it. (This is the root cause of the
-        # `psycopg2.errors.AmbiguousColumn: column reference
-        # "company_id" is ambiguous` traceback on
-        # GET /hr/attendance/clock-events.)
-        where = ["ce.company_id = %s"]
+        where = ["company_id = %s"]
         params: List[Any] = [int(company_id)]
 
         if employee_id:
-            where.append("ce.employee_id = %s")
+            where.append("employee_id = %s")
             params.append(int(employee_id))
         if date_from:
-            where.append("ce.event_at >= %s::timestamptz")
+            where.append("event_at >= %s::timestamptz")
             params.append(str(date_from))
         if date_to:
-            where.append("ce.event_at <= %s::timestamptz")
+            where.append("event_at <= %s::timestamptz")
             params.append(str(date_to))
 
         sql = f"""
@@ -1488,23 +980,20 @@ class OpsHRService:
         them into payroll_attendance_inputs.
         """
         schema = self.db.company_schema(company_id)
-        # Qualify every column with `ai.` — payroll_attendance_inputs
-        # and payroll_employees BOTH carry company_id, so an
-        # unqualified reference would be ambiguous.
-        where = ["ai.company_id = %s"]
+        where = ["company_id = %s"]
         params: List[Any] = [int(company_id)]
 
         if payroll_run_id:
-            where.append("ai.payroll_run_id = %s")
+            where.append("payroll_run_id = %s")
             params.append(int(payroll_run_id))
         if employee_id:
-            where.append("ai.employee_id = %s")
+            where.append("employee_id = %s")
             params.append(int(employee_id))
         if date_from:
-            where.append("ai.attendance_date >= %s")
+            where.append("attendance_date >= %s")
             params.append(str(date_from))
         if date_to:
-            where.append("ai.attendance_date <= %s")
+            where.append("attendance_date <= %s")
             params.append(str(date_to))
 
         sql = f"""
@@ -1651,30 +1140,12 @@ class OpsHRService:
         status: Optional[str] = None,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        """
-        Thin wrapper around db_service.payroll_runs_list.
-
-        db_service.payroll_runs_list() exposes only
-        (company_id, *, include_superseded) — it does NOT accept status
-        or limit kwargs, so we filter in Python afterwards. (This is
-        what fixes the
-        `TypeError: DatabaseService.payroll_runs_list() got an
-        unexpected keyword argument 'status'` traceback on
-        GET /hr/payroll-runs.)
-        """
-        runs = self.db.payroll_runs_list(company_id) or []
-
-        if status:
-            wanted = str(status).strip().lower()
-            runs = [
-                r for r in runs
-                if str(r.get("status") or "").strip().lower() == wanted
-            ]
-
-        if limit and limit > 0:
-            runs = runs[:int(limit)]
-
-        return runs
+        """Thin wrapper around db_service.payroll_runs_list."""
+        return self.db.payroll_runs_list(
+            company_id,
+            status=status,
+            limit=limit,
+        )
 
     @_requires_hr_schema
     def get_payroll_run(self, company_id: int, payroll_run_id: int) -> Dict[str, Any]:
@@ -1692,71 +1163,16 @@ class OpsHRService:
     ) -> Dict[str, Any]:
         """
         OPS-side preparation step. Creates a payroll run header in 'draft'
-        status via db_service.payroll_run_create.
-
-        db_service.payroll_run_create() has the signature
-            payroll_run_create(company_id, pay_calendar_id, *,
-                               allow_replacement=False,
-                               correction_reason=None,
-                               user_id=None)
-        — it does NOT accept period_start/period_end/notes. So we first
-        resolve (or create) a pay_calendar row covering the requested
-        period, then hand its id to db_service. Calculation, submission,
+        status via db_service.payroll_run_create. Calculation, submission,
         approval and posting all stay on db_service.
         """
-        schema = self.db.company_schema(company_id)
-        company_id = int(company_id)
-
-        start = _safe_date(period_start)
-        end = _safe_date(period_end)
-        if not start or not end:
-            raise ValueError("period_start and period_end are required")
-        if end < start:
-            raise ValueError("period_end cannot be before period_start")
-
-        # Resolve (or create) a pay calendar covering this period.
-        # Default to monthly frequency; OPS callers normally operate on
-        # monthly runs. The unique (company_id, period_start, period_end)
-        # index on payroll_pay_calendars makes this idempotent.
-        cal = self.db.fetch_one(
-            f"""
-            SELECT id, period_start, period_end, payment_date, status
-            FROM {schema}.payroll_pay_calendars
-            WHERE company_id = %s
-              AND period_start = %s
-              AND period_end   = %s
-            ORDER BY id DESC
-            LIMIT 1
-            """,
-            (company_id, start, end),
-        )
-
-        if not cal:
-            # Default payment_date = period_end (db_service will
-            # re-compute it from payroll settings if it predates
-            # period_end, which it can't here).
-            cal = self.db.fetch_one(
-                f"""
-                INSERT INTO {schema}.payroll_pay_calendars
-                    (company_id, frequency, period_start, period_end,
-                     payment_date, status)
-                VALUES (%s, 'monthly', %s, %s, %s, 'open')
-                ON CONFLICT (company_id, period_start, period_end)
-                DO UPDATE SET status = 'open'
-                RETURNING id, period_start, period_end, payment_date, status
-                """,
-                (company_id, start, end, end),
-            )
-
-        if not cal:
-            raise RuntimeError("Could not resolve or create a pay calendar")
-
         run = self.db.payroll_run_create(
             company_id,
-            int(cal["id"]),
-            user_id=actor_user_id,
+            period_start=period_start,
+            period_end=period_end,
+            actor_user_id=actor_user_id,
+            notes=notes,
         )
-
         self._hr_event(
             company_id,
             event_type="payroll_run.prepared",
@@ -1912,26 +1328,15 @@ class OpsHRService:
                 "email": emp.get("email"),
                 "phone": emp.get("phone"),
                 "employment_status": emp.get("employment_status"),
-                # payroll_employees does not carry an employment_type
-                # column; surface None so the front-end can render a
-                # blank rather than crash on a missing key.
-                "employment_type": None,
+                "employment_type": emp.get("employment_type"),
                 "start_date": (
                     emp.get("start_date").isoformat()
                     if emp.get("start_date")
                     else None
                 ),
-                "end_date": (
-                    emp.get("termination_date").isoformat()
-                    if emp.get("termination_date")
-                    else None
-                ),
                 "department_id": emp.get("department_id"),
                 "position_id": emp.get("position_id"),
-                # payroll_employees does not carry manager_user_id today;
-                # leave the field absent (None) until a reporting-
-                # hierarchy table is introduced.
-                "manager_user_id": None,
+                "manager_user_id": emp.get("manager_user_id"),
             },
             "leave_entitlement": entitlement,
             "recent_leave_requests": leave_requests,
@@ -2013,18 +1418,13 @@ class OpsHRService:
         if not period_start or not period_end:
             raise ValueError("Payroll run is missing period_start / period_end")
 
-        # Active employees for this company.
-        # payroll_employees.employment_status CHECK constraint (in
-        # db_service) only allows ('active','inactive','terminated',
-        # 'suspended'); 'on_leave' is NOT a valid value, so we filter
-        # by 'active' only. (Filtering for 'on_leave' would silently
-        # return no rows.)
+        # Active employees for this company (employment_status active / on_leave)
         employees = self.db.fetch_all(
             f"""
-            SELECT id, employee_no, first_name, last_name
+            SELECT id, employee_no, first_name, last_name, manager_user_id
             FROM {schema}.payroll_employees
             WHERE company_id = %s
-              AND employment_status = 'active'
+              AND employment_status IN ('active','on_leave')
             ORDER BY id
             """,
             (company_id,),
@@ -2059,7 +1459,7 @@ class OpsHRService:
             # Pull approved leave that overlaps the period
             leave_rows = self.db.fetch_all(
                 f"""
-                SELECT lr.date_from, lr.date_to, lt.paid AS is_paid
+                SELECT lr.date_from, lr.date_to, lt.is_paid
                 FROM {schema}.payroll_leave_requests lr
                 JOIN {schema}.payroll_leave_types lt ON lt.id = lr.leave_type_id
                 WHERE lr.company_id = %s AND lr.employee_id = %s
