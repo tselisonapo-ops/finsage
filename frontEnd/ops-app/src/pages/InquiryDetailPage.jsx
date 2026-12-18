@@ -152,6 +152,8 @@ export default function InquiryDetailPage() {
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null); // "request_quote" | "close"
   const [copied, setCopied] = useState(false);
+  const [converting, setConverting] = useState(false);
+  const [convertError, setConvertError] = useState("");
 
   const load = useCallback(() => {
     setLoading(true);
@@ -166,6 +168,18 @@ export default function InquiryDetailPage() {
   function copyPortalLink() {
     const link = `${window.location.origin}/vendor-portal/inquiry/${inquiryId}`;
     navigator.clipboard.writeText(link).then(() => { setCopied(true); setTimeout(()=>setCopied(false),2000); });
+  }
+
+  async function convertToProcurement() {
+    setConverting(true);
+    setConvertError("");
+    try {
+      const res = await api.convertInquiryToProcurement(cid, inquiry.id, {});
+      nav(`/procurement/${res.case_id}`);
+    } catch(err) {
+      setConvertError(err.message || "Conversion failed");
+      setConverting(false);
+    }
   }
 
   if (loading) return <Shell><div style={{ padding:40, textAlign:"center", color:"#9ca3af" }}>Loading inquiry…</div></Shell>;
@@ -203,6 +217,11 @@ export default function InquiryDetailPage() {
                 <Send size={14}/> Request Quote
               </button>
             )}
+            {inquiry.status === "quote_submitted" && !inquiry.converted_case_id && inquiry.inquiry_type === "vendor" && (
+              <button onClick={convertToProcurement} disabled={converting} style={{ ...btnPrimary, background:"#10b981" }}>
+                <CheckCircle2 size={14}/> {converting ? "Converting…" : "Convert to Procurement"}
+              </button>
+            )}
             {!isClosed && ["quote_submitted","responded","sent"].includes(inquiry.status) && (
               <button onClick={() => setModal("close")} style={{ ...btnSecondary,borderColor:"#fca5a5",color:"#b91c1c" }}>
                 Close Inquiry
@@ -210,6 +229,12 @@ export default function InquiryDetailPage() {
             )}
           </div>
         </div>
+
+        {convertError && (
+          <div style={{ background:"#fef2f2", border:"1px solid #fca5a5", borderRadius:8, padding:"10px 14px", marginBottom:16, color:"#b91c1c", fontSize:13, display:"flex", alignItems:"center", gap:8 }}>
+            <AlertCircle size={15}/> {convertError}
+          </div>
+        )}
 
         {/* Two-column layout */}
         <div style={{ display:"grid",gridTemplateColumns:"1fr 340px",gap:20 }}>
@@ -357,6 +382,20 @@ export default function InquiryDetailPage() {
                 <Copy size={12}/> {copied ? "Copied!" : "Copy Link"}
               </button>
             </Card>
+
+            {/* Converted */}
+            {inquiry.converted_case_id && (
+              <Card title="Converted to Procurement" accent="#10b981">
+                <div style={{ fontSize:12, color:"#6b7280", marginBottom:10, lineHeight:1.5 }}>
+                  This inquiry was converted into a procurement case with an
+                  imported quote and a draft award. Continue with
+                  submit &rarr; approval &rarr; purchase order on the case.
+                </div>
+                <button onClick={() => nav(`/procurement/${inquiry.converted_case_id}`)} style={{ ...btnSecondary, width:"100%", justifyContent:"center", fontSize:12 }}>
+                  <ExternalLink size={12}/> Open Procurement Case
+                </button>
+              </Card>
+            )}
 
             {/* Status flow */}
             <Card title="Status Flow">

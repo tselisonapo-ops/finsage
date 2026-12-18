@@ -261,6 +261,7 @@ from BackEnd.Services.routes.data_migration_routes import data_migration_bp
 from BackEnd.Services.routes.ias41_routes import ias41_bp
 from BackEnd.Services.routes.corporate_structure import corporate_structure_bp
 from BackEnd.Services.routes.ops_routes import ops_bp
+from BackEnd.Services.routes.hr_routes import hr_duties_bp
 from BackEnd.Services.routes.payroll_disclosure_routes import (
     payroll_disclosure_bp,
 )
@@ -982,6 +983,7 @@ app.register_blueprint(payroll_disclosure_bp)
 app.register_blueprint(bp_ias41_disclosure)
 app.register_blueprint(corporate_structure_bp)
 app.register_blueprint(ops_bp)
+app.register_blueprint(hr_duties_bp)
 app.register_blueprint(consolidation_bp)
 app.register_blueprint(payroll_tax_filing_bp)
 app.register_blueprint(control_auth_bp)

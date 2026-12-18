@@ -11,7 +11,7 @@ import {
   RefreshCw,
 } from "lucide-react";
 
-import { getCompanyId, opsApi, hrApi } from "../api/api";
+import { getCompanyId, opsApi, hrApi, hasPermission } from "../api/api";
 import Shell from "../components/Shell";
 
 const STATUS_FLOW = ["draft", "calculated", "submitted", "approved", "posted"];
@@ -26,6 +26,13 @@ export default function HRPayrollRunsPage() {
   const [message, setMessage] = useState("");
   const [busyRunId, setBusyRunId] = useState(null);
   const [consolidation, setConsolidation] = useState(null);
+
+  // Duty split: the single payroll-run feature belongs to the Payroll
+  // Administrator. Viewing needs payroll.runs.view; acting on runs
+  // (create / consolidate / calculate / submit / approve / post)
+  // needs payroll.runs.manage.
+  const canViewPayroll = hasPermission(session, "payroll.runs.view");
+  const canManagePayroll = hasPermission(session, "payroll.runs.manage");
 
   // Create-run drawer
   const [showCreate, setShowCreate] = useState(false);
@@ -139,16 +146,29 @@ export default function HRPayrollRunsPage() {
           <h1>Payroll Runs</h1>
           <p className="muted">
             Prepare a run, consolidate attendance, then calculate → submit →
-            approve → post to GL.
+            approve → post to GL. Payroll Administrator duty.
           </p>
         </div>
-        <button
-          className="btn btn-primary"
-          onClick={() => setShowCreate(true)}
-        >
-          <Plus size={16} /> New Payroll Run
-        </button>
+        {canManagePayroll && (
+          <button
+            className="btn btn-primary"
+            onClick={() => setShowCreate(true)}
+          >
+            <Plus size={16} /> New Payroll Run
+          </button>
+        )}
       </div>
+
+      {session && !canViewPayroll && (
+        <div className="alert alert-error">
+          <TriangleAlert size={16} />
+          <span>
+            Payroll runs are handled by the Payroll Administrator. Ask an
+            administrator to assign you the Payroll Administrator role to
+            work with payroll.
+          </span>
+        </div>
+      )}
 
       {error && (
         <div className="alert alert-error">
@@ -201,58 +221,62 @@ export default function HRPayrollRunsPage() {
                       </td>
                       <td className="hr-truncate">{r.notes || "—"}</td>
                       <td>
-                        <div className="btn-row">
-                          <button
-                            className="btn btn-ghost hr-btn-sm"
-                            disabled={isBusy || isPosted}
-                            onClick={() => runAction(r.id, "consolidate")}
-                            title="Re-run attendance consolidation"
-                          >
-                            <RefreshCw size={14} /> Consolidate
-                          </button>
+                        {canManagePayroll ? (
+                          <div className="btn-row">
+                            <button
+                              className="btn btn-ghost hr-btn-sm"
+                              disabled={isBusy || isPosted}
+                              onClick={() => runAction(r.id, "consolidate")}
+                              title="Re-run attendance consolidation"
+                            >
+                              <RefreshCw size={14} /> Consolidate
+                            </button>
 
-                          {next === "calculate" && (
-                            <button
-                              className="btn btn-secondary hr-btn-sm"
-                              disabled={isBusy}
-                              onClick={() => runAction(r.id, "calculate")}
-                            >
-                              <Calculator size={14} /> Calculate
-                            </button>
-                          )}
-                          {next === "submit" && (
-                            <button
-                              className="btn btn-secondary hr-btn-sm"
-                              disabled={isBusy}
-                              onClick={() => runAction(r.id, "submit")}
-                            >
-                              <Send size={14} /> Submit
-                            </button>
-                          )}
-                          {next === "approve" && (
-                            <button
-                              className="btn btn-warning hr-btn-sm"
-                              disabled={isBusy}
-                              onClick={() => runAction(r.id, "approve")}
-                            >
-                              <CheckSquare size={14} /> Approve
-                            </button>
-                          )}
-                          {next === "post" && (
-                            <button
-                              className="btn btn-success hr-btn-sm"
-                              disabled={isBusy}
-                              onClick={() => runAction(r.id, "post")}
-                            >
-                              <FileCheck2 size={14} /> Post to GL
-                            </button>
-                          )}
-                          {isPosted && (
-                            <span className="muted">
-                              <CheckCircle2 size={14} /> Posted
-                            </span>
-                          )}
-                        </div>
+                            {next === "calculate" && (
+                              <button
+                                className="btn btn-secondary hr-btn-sm"
+                                disabled={isBusy}
+                                onClick={() => runAction(r.id, "calculate")}
+                              >
+                                <Calculator size={14} /> Calculate
+                              </button>
+                            )}
+                            {next === "submit" && (
+                              <button
+                                className="btn btn-secondary hr-btn-sm"
+                                disabled={isBusy}
+                                onClick={() => runAction(r.id, "submit")}
+                              >
+                                <Send size={14} /> Submit
+                              </button>
+                            )}
+                            {next === "approve" && (
+                              <button
+                                className="btn btn-warning hr-btn-sm"
+                                disabled={isBusy}
+                                onClick={() => runAction(r.id, "approve")}
+                              >
+                                <CheckSquare size={14} /> Approve
+                              </button>
+                            )}
+                            {next === "post" && (
+                              <button
+                                className="btn btn-success hr-btn-sm"
+                                disabled={isBusy}
+                                onClick={() => runAction(r.id, "post")}
+                              >
+                                <FileCheck2 size={14} /> Post to GL
+                              </button>
+                            )}
+                            {isPosted && (
+                              <span className="muted">
+                                <CheckCircle2 size={14} /> Posted
+                              </span>
+                            )}
+                          </div>
+                        ) : (
+                          <span className="muted">Payroll Administrator only</span>
+                        )}
                       </td>
                     </tr>
                   );

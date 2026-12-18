@@ -7,7 +7,7 @@ import {
   ChevronRight,
 } from "lucide-react";
 
-import { getCompanyId, opsApi, hrApi } from "../api/api";
+import { getCompanyId, opsApi, hrApi, hasPermission } from "../api/api";
 import Shell from "../components/Shell";
 
 const LEAVE_TYPES_FALLBACK = [
@@ -37,6 +37,9 @@ export default function HRLeaveRequestsPage() {
     end_date: "",
     reason: "",
   });
+
+  // Deciding leave is an HR Office duty.
+  const canDecideLeave = hasPermission(session, "hr.leave.decide");
 
   async function load() {
     setLoading(true);
@@ -224,7 +227,7 @@ export default function HRLeaveRequestsPage() {
                       </span>
                     </td>
                     <td>
-                      {r.status === "submitted" && (
+                      {r.status === "submitted" && canDecideLeave && (
                         <div className="btn-row">
                           <button
                             className="btn btn-success hr-btn-sm"
@@ -239,6 +242,9 @@ export default function HRLeaveRequestsPage() {
                             <XCircle size={14} /> Reject
                           </button>
                         </div>
+                      )}
+                      {r.status === "submitted" && !canDecideLeave && (
+                        <span className="muted">HR Office decides</span>
                       )}
                     </td>
                   </tr>

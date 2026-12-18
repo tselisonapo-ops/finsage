@@ -2734,6 +2734,60 @@ def list_payment_vouchers(company_id):
     except ValueError as e:
         return jsonify({"error":str(e)}),400
 
+
+@ops_bp.post("/payment-vouchers/<int:voucher_id>/approve")
+@require_auth
+@require_ops_permission("payment_voucher.handoff")
+def approve_payment_voucher_route(company_id,voucher_id):
+    """prepared/handed_off -> approved (re-checks bill outstanding)."""
+    try:
+        row=db_service.approve_ops_payment_voucher(
+            company_id,
+            voucher_id,
+            actor_user_id=_uid(),
+        )
+        return jsonify(row),200
+    except ValueError as e:
+        return jsonify({"error":str(e)}),400
+
+
+@ops_bp.post("/payment-vouchers/<int:voucher_id>/release")
+@require_auth
+@require_ops_permission("payment_voucher.handoff")
+def release_payment_voucher_route(company_id,voucher_id):
+    """approved -> released. Pays via the FinSage vendor-payment engine."""
+    body=request.get_json(silent=True) or {}
+    try:
+        row=db_service.release_ops_payment_voucher(
+            company_id,
+            voucher_id,
+            actor_user_id=_uid(),
+            bank_account_id=body.get("bank_account_id"),
+            payment_date=body.get("payment_date"),
+        )
+        return jsonify(row),200
+    except ValueError as e:
+        return jsonify({"error":str(e)}),400
+
+
+@ops_bp.post("/payment-vouchers/<int:voucher_id>/cancel")
+@require_auth
+@require_ops_permission("payment_voucher.create")
+def cancel_payment_voucher_route(company_id,voucher_id):
+    """draft/prepared/handed_off -> cancelled."""
+    body=request.get_json(silent=True) or {}
+    try:
+        row=db_service.cancel_ops_payment_voucher(
+            company_id,
+            voucher_id,
+            actor_user_id=_uid(),
+            reason=(body.get("reason") or "").strip() or None,
+        )
+        return jsonify(row),200
+    except ValueError as e:
+        return jsonify({"error":str(e)}),400
+
+
 @ops_bp.get("/receipts/<int:receipt_id>/lines")
 @require_auth
 @require_ops_permission("procurement.receipts.view")
@@ -5832,6 +5886,25 @@ def close_inquiry_route(company_id, inquiry_id):
     if not result:
         return jsonify({"error": "Cannot close inquiry"}), 400
     return jsonify(result)
+
+
+@ops_bp.route("/inquiries/<int:inquiry_id>/convert", methods=["POST"])
+@require_auth
+@require_ops_permission("procurement.view")
+def convert_inquiry_route(company_id, inquiry_id):
+    """Convert an inquiry with a submitted quote into a PO-ready procurement case."""
+    data = request.get_json(silent=True) or {}
+    try:
+        result = db_service.convert_ops_inquiry_to_procurement(
+            company_id,
+            inquiry_id,
+            actor_user_id=g.user_id or _uid(),
+            request_type_id=data.get("request_type_id"),
+            sourcing_method=data.get("sourcing_method"),
+        )
+        return jsonify(result), 201
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
 
 
 # ── External portal routes (Company B — no JWT) ───────────────────

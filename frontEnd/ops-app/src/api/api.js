@@ -983,6 +983,24 @@ export const opsApi = {
   paymentVoucher: (companyId, voucherId) =>
     request(`${base(companyId)}/payment-vouchers/${encodeURIComponent(voucherId)}`),
 
+  approvePaymentVoucher: (companyId, voucherId) =>
+    request(`${base(companyId)}/payment-vouchers/${encodeURIComponent(voucherId)}/approve`, {
+      method: "POST",
+      body: {},
+    }),
+
+  releasePaymentVoucher: (companyId, voucherId, payload = {}) =>
+    request(`${base(companyId)}/payment-vouchers/${encodeURIComponent(voucherId)}/release`, {
+      method: "POST",
+      body: payload,
+    }),
+
+  cancelPaymentVoucher: (companyId, voucherId, payload = {}) =>
+    request(`${base(companyId)}/payment-vouchers/${encodeURIComponent(voucherId)}/cancel`, {
+      method: "POST",
+      body: payload,
+    }),
+
   // ============================================================
   // FINANCE DASHBOARDS & QUEUES
   // ============================================================
@@ -1363,6 +1381,12 @@ export const opsApi = {
       { method: "POST", body: payload }
     ),
 
+  convertInquiryToProcurement: (companyId, inquiryId, payload = {}) =>
+    request(
+      `${base(companyId)}/inquiries/${encodeURIComponent(inquiryId)}/convert`,
+      { method: "POST", body: payload }
+    ),
+
 };
 
 // ============================================================
@@ -1491,7 +1515,67 @@ export const hrApi = {
       method: "POST",
       body: {},
     }),
+
+  // ── HR Office duty: employee records ─────────────────────────────
+  // Backed by db_service.payroll_employee_create / _update / _archive /
+  // _restore, so records are written exactly as the payroll_employees
+  // table requires (required first_name / last_name / start_date,
+  // generated employee_no, unique id_number).
+  setupOptions: (companyId) =>
+    request(`${hrBase(companyId)}/setup-options`),
+
+  createEmployee: (companyId, payload) =>
+    request(`${hrBase(companyId)}/employees`, { method: "POST", body: payload }),
+
+  updateEmployee: (companyId, employeeId, payload) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}`, {
+      method: "PATCH",
+      body: payload,
+    }),
+
+  archiveEmployee: (companyId, employeeId) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}/archive`, {
+      method: "POST",
+      body: {},
+    }),
+
+  restoreEmployee: (companyId, employeeId) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}/restore`, {
+      method: "POST",
+      body: {},
+    }),
+
+  // ── Payroll Administrator duty: employee pay setup ───────────────
+  savePaySetup: (companyId, employeeId, payload) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}/pay-setup`, {
+      method: "POST",
+      body: payload,
+    }),
+
+  saveTaxProfile: (companyId, employeeId, payload) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}/tax-profile`, {
+      method: "POST",
+      body: payload,
+    }),
+
+  saveBankAccount: (companyId, employeeId, payload) =>
+    request(`${hrBase(companyId)}/employees/${encodeURIComponent(employeeId)}/bank-account`, {
+      method: "POST",
+      body: payload,
+    }),
 };
+
+// Duty-split helper: the ops session context exposes the signed-in
+// user's permission codes (`ops_permissions` via their roles). HR
+// Office duties are gated by hr.*, Payroll Administrator duties by
+// payroll.*.
+export const hasPermission = (session, code) =>
+  Boolean(
+    session?.permissions?.includes?.(code) ||
+      session?.ops_roles?.some?.(
+        r => ["OWNER", "ADMIN"].includes(r?.code || "")
+      )
+  );
 
 // ============================================================
 // CUSTOMER PORTAL ADMIN API  —  used by internal OPS users to

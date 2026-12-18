@@ -31,7 +31,7 @@ import {
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { clearSession } from "../api/api";
+import { clearSession, hasPermission } from "../api/api";
 
 export default function Shell({
   session,
@@ -41,6 +41,19 @@ export default function Shell({
   const nav = useNavigate();
 
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+
+  // ============================================================
+  // DUTY SPLIT — HR Office vs Payroll Administrator
+  // ============================================================
+
+  const canViewEmployees = hasPermission(session, "hr.employees.view");
+  const canViewLeave =
+    hasPermission(session, "hr.leave.view") ||
+    hasPermission(session, "hr.leave.decide");
+  const canViewAttendance =
+    hasPermission(session, "hr.attendance.view") ||
+    hasPermission(session, "hr.attendance.manage");
+  const canViewPayroll = hasPermission(session, "payroll.runs.view");
 
   // ============================================================
   // FINANCE STATE
@@ -271,44 +284,50 @@ export default function Shell({
                   <span>HR Overview</span>
                 </button>
 
-                <button
-                  type="button"
-                  className={`nav-sub-item ${
-                    active === "hr-directory"
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() => nav("/hr/directory")}
-                >
-                  <Users size={15} />
-                  <span>Employees</span>
-                </button>
+                {canViewEmployees && (
+                  <button
+                    type="button"
+                    className={`nav-sub-item ${
+                      active === "hr-directory"
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() => nav("/hr/directory")}
+                  >
+                    <Users size={15} />
+                    <span>Employees</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  className={`nav-sub-item ${
-                    active === "hr-leave"
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() => nav("/hr/leave")}
-                >
-                  <FileText size={15} />
-                  <span>Leave Requests</span>
-                </button>
+                {canViewLeave && (
+                  <button
+                    type="button"
+                    className={`nav-sub-item ${
+                      active === "hr-leave"
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() => nav("/hr/leave")}
+                  >
+                    <FileText size={15} />
+                    <span>Leave Requests</span>
+                  </button>
+                )}
 
-                <button
-                  type="button"
-                  className={`nav-sub-item ${
-                    active === "hr-attendance"
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() => nav("/hr/attendance")}
-                >
-                  <Clock size={15} />
-                  <span>Attendance</span>
-                </button>
+                {canViewAttendance && (
+                  <button
+                    type="button"
+                    className={`nav-sub-item ${
+                      active === "hr-attendance"
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() => nav("/hr/attendance")}
+                  >
+                    <Clock size={15} />
+                    <span>Attendance</span>
+                  </button>
+                )}
 
                 <button
                   type="button"
@@ -323,18 +342,20 @@ export default function Shell({
                   <span>My Self-Service</span>
                 </button>
 
-                <button
-                  type="button"
-                  className={`nav-sub-item ${
-                    active === "hr-payroll"
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() => nav("/hr/payroll")}
-                >
-                  <FileSignature size={15} />
-                  <span>Payroll Runs</span>
-                </button>
+                {canViewPayroll && (
+                  <button
+                    type="button"
+                    className={`nav-sub-item ${
+                      active === "hr-payroll"
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() => nav("/hr/payroll")}
+                  >
+                    <FileSignature size={15} />
+                    <span>Payroll Runs</span>
+                  </button>
+                )}
 
               </div>
             </div>

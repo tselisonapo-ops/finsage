@@ -11,6 +11,12 @@ import {useNavigate} from "react-router-dom";
 import {getCompanyId,opsApi} from "../api/api";
 import FinanceShell from "../components/FinanceShell";
 
+const actionStyle={
+  approve:{fontSize:11,fontWeight:700,padding:"3px 9px",borderRadius:6,cursor:"pointer",border:"1px solid #86efac",background:"#f0fdf4",color:"#15803d",whiteSpace:"nowrap"},
+  release:{fontSize:11,fontWeight:700,padding:"3px 9px",borderRadius:6,cursor:"pointer",border:"1px solid #93c5fd",background:"#eff6ff",color:"#1d4ed8",whiteSpace:"nowrap"},
+  cancel:{fontSize:11,fontWeight:700,padding:"3px 9px",borderRadius:6,cursor:"pointer",border:"1px solid #fca5a5",background:"#fef2f2",color:"#b91c1c",whiteSpace:"nowrap"}
+};
+
 const money=(value,currency="")=>
   `${currency||""} ${Number(value||0).toLocaleString(undefined,{
     minimumFractionDigits:2,
@@ -50,6 +56,30 @@ export default function PaymentVouchersPage(){
 
   const [q,setQ]=useState("");
   const [status,setStatus]=useState("");
+
+  const [busyId,setBusyId]=useState(null);
+  const [actionError,setActionError]=useState("");
+
+  async function act(row,action){
+    setBusyId(row.id);
+    setActionError("");
+
+    try{
+      if(action==="approve"){
+        await opsApi.approvePaymentVoucher(companyId,row.id);
+      }else if(action==="release"){
+        await opsApi.releasePaymentVoucher(companyId,row.id,{});
+      }else if(action==="cancel"){
+        await opsApi.cancelPaymentVoucher(companyId,row.id,{});
+      }
+
+      await load();
+    }catch(e){
+      setActionError(e.message||"Action failed");
+    }finally{
+      setBusyId(null);
+    }
+  }
 
   async function load(){
     setLoading(true);
@@ -144,6 +174,12 @@ export default function PaymentVouchersPage(){
         </div>
       )}
 
+      {actionError&&(
+        <div className="alert error">
+          {actionError}
+        </div>
+      )}
+
       <section className="payment-voucher-summary-grid">
 
         <article>
@@ -221,6 +257,7 @@ export default function PaymentVouchersPage(){
             <option value="">All statuses</option>
             <option value="draft">Draft</option>
             <option value="prepared">Prepared</option>
+            <option value="handed_off">Handed off</option>
             <option value="approved">Approved</option>
             <option value="released">Released</option>
             <option value="cancelled">Cancelled</option>
@@ -258,14 +295,17 @@ export default function PaymentVouchersPage(){
               <span></span>
             </div>
 
-            {rows.map(row=>(
+            {rows.map(row=>{
+              const s=String(row.status||"").toLowerCase();
+              const busy=busyId===row.id;
+              return (
               <button
                 key={row.id}
                 type="button"
                 className="payment-voucher-row"
                 onClick={()=>
                   nav(
-                    `/finance/payables/payment-vouchers/${row.id}`
+                    `/finance/payables/invoices/${row.vendor_invoice_id}`
                   )
                 }
               >
@@ -343,10 +383,42 @@ export default function PaymentVouchersPage(){
                   </span>
                 </div>
 
-                <ChevronRight size={16}/>
+                <div style={{display:"flex",gap:6,alignItems:"center",justifyContent:"flex-end"}}>
+                  {["draft","prepared","handed_off"].includes(s)&&(
+                    <span
+                      style={actionStyle.approve}
+                      title="Approve this voucher for payment"
+                      onClick={e=>{e.stopPropagation();act(row,"approve");}}
+                    >
+                      {busy?"…":"Approve"}
+                    </span>
+                  )}
+
+                  {s==="approved"&&(
+                    <span
+                      style={actionStyle.release}
+                      title="Release payment — pays the vendor through FinSage"
+                      onClick={e=>{e.stopPropagation();act(row,"release");}}
+                    >
+                      {busy?"…":"Release"}
+                    </span>
+                  )}
+
+                  {["draft","prepared","handed_off"].includes(s)&&(
+                    <span
+                      style={actionStyle.cancel}
+                      title="Cancel this voucher"
+                      onClick={e=>{e.stopPropagation();act(row,"cancel");}}
+                    >
+                      {busy?"…":"Cancel"}
+                    </span>
+                  )}
+
+                  <ChevronRight size={16}/>
+                </div>
 
               </button>
-            ))}
+            );})}
 
           </div>
         )}
