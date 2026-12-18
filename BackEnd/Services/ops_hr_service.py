@@ -925,17 +925,19 @@ class OpsHRService:
         limit: int = 200,
     ) -> List[Dict[str, Any]]:
         schema = self.db.company_schema(company_id)
-        where = ["company_id = %s"]
+        # Qualify with the ce alias: the JOIN on payroll_employees (which also
+        # has a company_id column) otherwise makes the reference ambiguous.
+        where = ["ce.company_id = %s"]
         params: List[Any] = [int(company_id)]
 
         if employee_id:
-            where.append("employee_id = %s")
+            where.append("ce.employee_id = %s")
             params.append(int(employee_id))
         if date_from:
-            where.append("event_at >= %s::timestamptz")
+            where.append("ce.event_at >= %s::timestamptz")
             params.append(str(date_from))
         if date_to:
-            where.append("event_at <= %s::timestamptz")
+            where.append("ce.event_at <= %s::timestamptz")
             params.append(str(date_to))
 
         sql = f"""
@@ -969,20 +971,22 @@ class OpsHRService:
         them into payroll_attendance_inputs.
         """
         schema = self.db.company_schema(company_id)
-        where = ["company_id = %s"]
+        # Qualify with the ai alias: the JOIN on payroll_employees (which also
+        # has a company_id column) otherwise makes the reference ambiguous.
+        where = ["ai.company_id = %s"]
         params: List[Any] = [int(company_id)]
 
         if payroll_run_id:
-            where.append("payroll_run_id = %s")
+            where.append("ai.payroll_run_id = %s")
             params.append(int(payroll_run_id))
         if employee_id:
-            where.append("employee_id = %s")
+            where.append("ai.employee_id = %s")
             params.append(int(employee_id))
         if date_from:
-            where.append("attendance_date >= %s")
+            where.append("ai.attendance_date >= %s")
             params.append(str(date_from))
         if date_to:
-            where.append("attendance_date <= %s")
+            where.append("ai.attendance_date <= %s")
             params.append(str(date_to))
 
         sql = f"""
