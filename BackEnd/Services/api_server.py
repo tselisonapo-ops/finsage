@@ -1,4 +1,4 @@
-print("[BOOT] api_server.py import started")
+﻿print("[BOOT] api_server.py import started")
 
 # ────────────────────────────────────────────────────────────────
 # Load environment FIRST (before ANY BackEnd.Services imports)
@@ -269,7 +269,7 @@ from BackEnd.Services.routes.ias41_disclosure_routes import (
 )
 from BackEnd.Services.routes.consolidation_routes import consolidation_bp
 from BackEnd.Services.routes.payroll_tax_filing_routes import payroll_tax_filing_bp
-
+from BackEnd.Services.routes.hr_routes import hr_duties_bp
 # ═══ REMITTANCE IMPORT EXTENSION ═══
 from BackEnd.Services.makro_posting.blueprint import makro_bp
 from BackEnd.Services.marketplace import marketplace_bp
@@ -1008,7 +1008,7 @@ register_practice(app, db_service)              # delegation uplift + client met
 register_entitlement_gate(app, db_service)      # stash app.extensions["entitlements"]
 register_audit_ridealong(app, db_service)
 register_aar_blueprints(app, db_service)        # Audit, Assurance & Reporting routes
-
+app.register_blueprint(hr_duties_bp)
 if offline_sync_bp is not None:
     app.register_blueprint(offline_sync_bp)
 
