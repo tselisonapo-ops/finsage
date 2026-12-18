@@ -4,10 +4,13 @@
 # HR FLOW — single home for all HR routes.
 #
 # The HR endpoints used to live in customer_portal_routes.py as a
-# "transitional shim". They have been MOVED here unchanged (same URL
-# prefix /api/companies/{id}/customer-portal/hr/..., same methods,
-# same response shapes) so the frontend is unaffected, and the
-# customer-portal blueprint no longer contains any HR code.
+# "transitional shim". They have been MOVED here (same methods,
+# same response shapes) and are now mounted on the INTERNAL OPS
+# prefix /api/companies/{id}/ops/hr/... like every other OPS
+# blueprint — HR is an internal function, not a customer-facing one,
+# so it must not sit under the customer-portal namespace. The
+# customer-portal blueprint no longer contains any HR code and the
+# frontend hrBase() points at the ops prefix.
 #
 # Duty split (FinSage Nexus):
 #   - HR OFFICE owns every duty relating to HR:
@@ -42,7 +45,12 @@ from BackEnd.Services.ops_hr_service import hr_service
 hr_duties_bp = Blueprint(
     "hr_duties",
     __name__,
-    url_prefix="/api/companies/<int:company_id>/customer-portal/hr",
+    # Internal OPS prefix, consistent with ops_bp
+    # ("/api/companies/<int:company_id>/ops"). Do NOT mount HR under
+    # the customer-portal namespace — those routes are guarded by
+    # require_auth + require_ops_access (internal OPS users), not by
+    # the customer-portal session auth.
+    url_prefix="/api/companies/<int:company_id>/ops/hr",
 )
 
 

@@ -1623,21 +1623,20 @@ export const opsApi = {
 };
 
 // ============================================================
-// HR API  —  /api/companies/{id}/customer-portal/hr/...
+// HR API  —  /api/companies/{id}/ops/hr/...
 //
-// NOTE on URL prefix: the HR endpoints live on the customer_portal
-// blueprint today (the routes were originally scaffolded there). They
-// are guarded by `require_auth + require_ops_access` (internal OPS
-// users), NOT by `require_customer_portal_auth` — HR is an internal
-// function, not a customer-facing one. The blueprint's url_prefix is
-// `/api/companies/<int:company_id>/customer-portal`, so the HR routes
-// resolve to `/api/companies/{id}/customer-portal/hr/...`. When the
-// routes are later moved to the OPS blueprint, only `hrBase()` below
-// needs to change.
+// NOTE on URL prefix: the HR endpoints live on the dedicated HR
+// blueprint (hr_routes.py) mounted on the INTERNAL OPS prefix
+// `/api/companies/<int:company_id>/ops/hr`, the same prefix the rest
+// of the ops API uses. They are guarded by `require_auth +
+// require_ops_access` (internal OPS users), NOT by
+// `require_customer_portal_auth` — HR is an internal function, not a
+// customer-facing one, so it must not sit under the customer-portal
+// namespace.
 // ============================================================
 
 const hrBase = (companyId) =>
-  `/api/companies/${encodeURIComponent(companyId)}/customer-portal/hr`;
+  `/api/companies/${encodeURIComponent(companyId)}/ops/hr`;
 
 export const hrApi = {
   // ── Employee directory ───────────────────────────────────────────

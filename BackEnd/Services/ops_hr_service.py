@@ -443,21 +443,237 @@ class OpsHRService:
         Resolve an OPS user account to its employee record.
         Returns None if the user is not linked to an employee record
         (e.g. an administrator who is not on the payroll).
+
+        Linkage resolution, in priority order:
+          1. company_users.employee_code == payroll_employees.employee_no
+             (exact, trimmed — the explicit link).
+          2. same match case-insensitively (guards against "EMP001"
+             vs "emp001" typos when the code was set by hand).
+          3. email fallback: public.users.email (the account's login
+             email) == payroll_employees.email. company_users has no
+             email column and its employee_code is a POS-staff field
+             that stays NULL for users created outside the POS flow,
+             so without this fallback ordinary OPS users can never be
+             linked to their employee record.
         """
         schema = self.db.company_schema(company_id)
-        # Resolve via company_users.employee_code <-> payroll_employees.employee_no
-        # (payroll_employees has no linked_user_id column in this schema).
         sql2 = f"""
             SELECT e.*
             FROM {schema}.payroll_employees e
             JOIN public.company_users cu
               ON cu.company_id = e.company_id
-             AND cu.employee_code = e.employee_no
+             AND cu.user_id = %s
+            LEFT JOIN public.users u
+              ON u.id = cu.user_id
             WHERE e.company_id = %s
-              AND cu.user_id = %s
+              AND (
+                    (COALESCE(btrim(cu.employee_code), '') <> ''
+                     AND lower(btrim(cu.employee_code)) = lower(btrim(e.employee_no)))
+                 OR (COALESCE(btrim(u.email), '') <> ''
+                     AND COALESCE(btrim(e.email), '') <> ''
+                     AND lower(btrim(u.email)) = lower(btrim(e.email)))
+                  )
+            ORDER BY CASE
+                WHEN btrim(cu.employee_code) = btrim(e.employee_no) THEN 0
+                WHEN lower(btrim(cu.employee_code)) = lower(btrim(e.employee_no)) THEN 1
+                ELSE 2
+            END, e.id
             LIMIT 1
         """
-        return self.db.fetch_one(sql2, (int(company_id), int(user_id)))
+        return self.db.fetch_one(sql2, (int(user_id), int(company_id)))
+
+    # ------------------------------------------------------------
+    # SETUP OPTIONS
+    # Departments / positions / allowed enum values for the HR
+    # Office add-edit form and the Payroll Administrator pay-setup
+    # forms (consumed by hrApi.setupOptions in the frontend).
+    # ------------------------------------------------------------
+
+    @_requires_hr_schema
+    def list_setup_options(self, company_id: int) -> Dict[str, Any]:
+        return {
+            "departments": self.db.payroll_departments_list(company_id) or [],
+            "positions": self.db.payroll_positions_list(company_id) or [],
+            # Must mirror the payroll_emp_status_ck CHECK constraint.
+            "employment_statuses": [
+                "active", "inactive", "terminated", "suspended",
+            ],
+        }
+
+    # ------------------------------------------------------------
+    # EMPLOYEE WRITES  (HR OFFICE duty)
+    # Persistence is delegated to the db_service payroll_employee_*
+    # helpers (generated employee_no, id_number uniqueness, valid
+    # position / department FKs) exactly as payroll_employees
+    # requires; this layer adds validation, auditing and the
+    # ValueError -> HTTP mapping the routes rely on.
+    # ------------------------------------------------------------
+
+    _EMPLOYMENT_STATUSES = ("active", "inactive", "terminated", "suspended")
+
+    def _require_employee(self, company_id: int, employee_id: int) -> Dict[str, Any]:
+        emp = self.get_employee(company_id, employee_id)
+        if not emp:
+            raise ValueError(f"Employee {employee_id} not found")
+        return emp
+
+    @staticmethod
+    def _validate_status(value: Any, field: str = "employment_status") -> Optional[str]:
+        if value in (None, ""):
+            return None
+        status = str(value).strip().lower()
+        if status not in OpsHRService._EMPLOYMENT_STATUSES:
+            raise ValueError(
+                f"Invalid {field}; must be one of: "
+                + ", ".join(OpsHRService._EMPLOYMENT_STATUSES)
+            )
+        return status
+
+    @_requires_hr_schema
+    def create_employee(
+        self,
+        company_id: int,
+        body: Optional[Dict[str, Any]] = None,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        body = dict(body or {})
+        first_name = str(body.get("first_name") or "").strip()
+        last_name = str(body.get("last_name") or "").strip()
+        if not first_name or not last_name:
+            raise ValueError("first_name and last_name are required")
+
+        start_date = _safe_date(body.get("start_date"))
+        if start_date is None:
+            raise ValueError("start_date is required (YYYY-MM-DD)")
+        body["start_date"] = start_date
+
+        status = self._validate_status(body.get("employment_status"))
+        if status:
+            body["employment_status"] = status
+
+        row = self.db.payroll_employee_create(company_id, body)
+
+        self._hr_event(
+            company_id,
+            event_type="employee.created",
+            entity_type="employee",
+            entity_id=str(row["id"]),
+            entity_ref=str(row.get("employee_no")),
+            action="create",
+            actor_user_id=actor_user_id,
+            after_json=dict(row),
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(row)
+
+    @_requires_hr_schema
+    def update_employee(
+        self,
+        company_id: int,
+        employee_id: int,
+        body: Optional[Dict[str, Any]] = None,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        before = self._require_employee(company_id, employee_id)
+
+        body = dict(body or {})
+        status = self._validate_status(body.get("employment_status"))
+        if status:
+            body["employment_status"] = status
+
+        row = self.db.payroll_employee_update(company_id, int(employee_id), body)
+
+        self._hr_event(
+            company_id,
+            event_type="employee.updated",
+            entity_type="employee",
+            entity_id=str(employee_id),
+            entity_ref=str(before.get("employee_no")),
+            action="update",
+            actor_user_id=actor_user_id,
+            before_json=dict(before),
+            after_json=dict(row) if row else None,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(row)
+
+    @_requires_hr_schema
+    def archive_employee(
+        self,
+        company_id: int,
+        employee_id: int,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        before = self._require_employee(company_id, employee_id)
+
+        row = self.db.payroll_employee_archive(
+            company_id, int(employee_id), archived_by=actor_user_id,
+        )
+
+        self._hr_event(
+            company_id,
+            event_type="employee.archived",
+            entity_type="employee",
+            entity_id=str(employee_id),
+            entity_ref=str(before.get("employee_no")),
+            action="archive",
+            actor_user_id=actor_user_id,
+            before_json=dict(before),
+            after_json=dict(row) if row else None,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(row)
+
+    @_requires_hr_schema
+    def restore_employee(
+        self,
+        company_id: int,
+        employee_id: int,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        before = self._require_employee(company_id, employee_id)
+
+        # db_service.payroll_employee_restore clears the archive
+        # flags only; if the archive flipped an active employee to
+        # 'inactive', bring the status back too so the directory
+        # does not show a restored employee as still inactive.
+        row = self.db.payroll_employee_restore(company_id, int(employee_id))
+        if row and row.get("employment_status") == "inactive" \
+                and before.get("employment_status") == "active":
+            row = self.db.payroll_employee_update(
+                company_id, int(employee_id),
+                {"employment_status": "active"},
+            )
+
+        self._hr_event(
+            company_id,
+            event_type="employee.restored",
+            entity_type="employee",
+            entity_id=str(employee_id),
+            entity_ref=str(before.get("employee_no")),
+            action="restore",
+            actor_user_id=actor_user_id,
+            before_json=dict(before),
+            after_json=dict(row) if row else None,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(row)
 
     # ============================================================
     # LEAVE POLICY & ENTITLEMENT  (reuses payroll_leave_*)
@@ -1133,16 +1349,135 @@ class OpsHRService:
         status: Optional[str] = None,
         limit: int = 50,
     ) -> List[Dict[str, Any]]:
-        """Thin wrapper around db_service.payroll_runs_list."""
-        return self.db.payroll_runs_list(
-            company_id,
-            status=status,
-            limit=limit,
-        )
+        """
+        Thin wrapper around db_service.payroll_runs_list.
+
+        db_service.payroll_runs_list only accepts
+        (company_id, *, include_superseded) — it has no status/limit
+        parameters, so passing them through raised TypeError. Per the
+        "db_service.py IS NOT MODIFIED" convention, status filtering
+        and limiting are applied here instead. The SQL already orders
+        most-recent-first, so slicing after the status filter keeps
+        the newest N matching runs.
+        """
+        rows = self.db.payroll_runs_list(company_id) or []
+        if status:
+            want = str(status).strip().lower()
+            rows = [
+                r for r in rows
+                if str(r.get("status") or "").strip().lower() == want
+            ]
+        return rows[: max(1, int(limit))]
 
     @_requires_hr_schema
     def get_payroll_run(self, company_id: int, payroll_run_id: int) -> Dict[str, Any]:
         return self.db.payroll_run_get(company_id, payroll_run_id)
+
+    # ------------------------------------------------------------
+    # PAYROLL ADMINISTRATOR DUTY — EMPLOYEE PAY SETUP
+    # (pay setup / tax profile / bank account). Guarded at the
+    # routes by payroll.setup.manage. Persistence is delegated to
+    # the db_service payroll_* writers; this layer checks that the
+    # employee exists first (so a bad employee_id is a clean 404
+    # ValueError instead of a raw FK IntegrityError 500) and audits
+    # every change into hr_events.
+    # ------------------------------------------------------------
+
+    @_requires_hr_schema
+    def save_pay_setup(
+        self,
+        company_id: int,
+        employee_id: int,
+        body: Optional[Dict[str, Any]] = None,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        emp = self._require_employee(company_id, employee_id)
+
+        result = self.db.payroll_employee_pay_setup_upsert(
+            company_id, int(employee_id), dict(body or {}),
+        )
+
+        self._hr_event(
+            company_id,
+            event_type="payroll.pay_setup_saved",
+            entity_type="employee",
+            entity_id=str(employee_id),
+            entity_ref=str(emp.get("employee_no")),
+            action="save_pay_setup",
+            actor_user_id=actor_user_id,
+            after_json=dict(result) if result else None,
+            metadata={"pay_basis": (body or {}).get("pay_basis")},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(result) if result else {}
+
+    @_requires_hr_schema
+    def save_tax_profile(
+        self,
+        company_id: int,
+        employee_id: int,
+        body: Optional[Dict[str, Any]] = None,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        emp = self._require_employee(company_id, employee_id)
+
+        result = self.db.payroll_tax_profile_create(
+            company_id, int(employee_id), dict(body or {}),
+        )
+
+        self._hr_event(
+            company_id,
+            event_type="payroll.tax_profile_saved",
+            entity_type="employee",
+            entity_id=str(employee_id),
+            entity_ref=str(emp.get("employee_no")),
+            action="save_tax_profile",
+            actor_user_id=actor_user_id,
+            after_json=dict(result) if result else None,
+            metadata={"residency_status": (body or {}).get("residency_status")},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(result) if result else {}
+
+    @_requires_hr_schema
+    def save_bank_account(
+        self,
+        company_id: int,
+        employee_id: int,
+        body: Optional[Dict[str, Any]] = None,
+        *,
+        actor_user_id: Optional[int] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        emp = self._require_employee(company_id, employee_id)
+
+        result = self.db.payroll_bank_account_create(
+            company_id, int(employee_id), dict(body or {}),
+        )
+
+        self._hr_event(
+            company_id,
+            event_type="payroll.bank_account_saved",
+            entity_type="employee",
+            entity_id=str(employee_id),
+            entity_ref=str(emp.get("employee_no")),
+            action="save_bank_account",
+            actor_user_id=actor_user_id,
+            after_json=dict(result) if result else None,
+            metadata={"bank_name": (body or {}).get("bank_name")},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+        return dict(result) if result else {}
 
     @_requires_hr_schema
     def prepare_payroll_run(
@@ -1158,13 +1493,43 @@ class OpsHRService:
         OPS-side preparation step. Creates a payroll run header in 'draft'
         status via db_service.payroll_run_create. Calculation, submission,
         approval and posting all stay on db_service.
+
+        db_service.payroll_run_create keys a run to a PAY CALENDAR row
+        (period_start / period_end live on payroll_pay_calendars; the run
+        stores pay_calendar_id, not raw dates), so the requested period is
+        resolved to its calendar first. `notes` is not accepted by
+        db_service.payroll_run_create — it is preserved in the hr_events
+        audit trail instead.
         """
+        start = _safe_date(period_start)
+        end = _safe_date(period_end)
+        if start is None or end is None:
+            raise ValueError("period_start and period_end must be YYYY-MM-DD dates")
+        if end < start:
+            raise ValueError("period_end cannot be before period_start")
+
+        schema = self.db.company_schema(company_id)
+        cal = self.db.fetch_one(
+            f"""
+            SELECT id, period_start, period_end, payment_date
+            FROM {schema}.payroll_pay_calendars
+            WHERE company_id = %s
+              AND period_start = %s AND period_end = %s
+            LIMIT 1
+            """,
+            (int(company_id), str(start), str(end)),
+        )
+        if not cal:
+            raise ValueError(
+                "No pay calendar covers the requested period "
+                f"({start.isoformat()} to {end.isoformat()}); create it "
+                "under Payroll settings first"
+            )
+
         run = self.db.payroll_run_create(
             company_id,
-            period_start=period_start,
-            period_end=period_end,
-            actor_user_id=actor_user_id,
-            notes=notes,
+            int(cal["id"]),
+            user_id=actor_user_id,
         )
         self._hr_event(
             company_id,
@@ -1174,6 +1539,7 @@ class OpsHRService:
             action="prepare",
             actor_user_id=actor_user_id,
             after_json={"id": run.get("id"), "status": run.get("status")},
+            metadata={"notes": notes},
         )
         return run
 
@@ -1182,9 +1548,8 @@ class OpsHRService:
         self, company_id: int, payroll_run_id: int, *, actor_user_id: Optional[int] = None
     ) -> Dict[str, Any]:
         """Delegates to db_service.payroll_run_calculate (the authority)."""
-        result = self.db.payroll_run_calculate(
-            company_id, payroll_run_id, actor_user_id=actor_user_id
-        )
+        # db_service.payroll_run_calculate takes no user argument.
+        result = self.db.payroll_run_calculate(company_id, payroll_run_id)
         self._hr_event(
             company_id,
             event_type="payroll_run.calculated",
@@ -1200,7 +1565,7 @@ class OpsHRService:
         self, company_id: int, payroll_run_id: int, *, actor_user_id: Optional[int] = None
     ) -> Dict[str, Any]:
         result = self.db.payroll_run_submit(
-            company_id, payroll_run_id, actor_user_id=actor_user_id
+            company_id, payroll_run_id, user_id=actor_user_id
         )
         self._hr_event(
             company_id,
@@ -1237,7 +1602,7 @@ class OpsHRService:
             )
 
         result = self.db.payroll_run_approve(
-            company_id, payroll_run_id, actor_user_id=actor_user_id
+            company_id, payroll_run_id, user_id=actor_user_id
         )
         self._hr_event(
             company_id,
@@ -1255,7 +1620,7 @@ class OpsHRService:
     ) -> Dict[str, Any]:
         """Delegates to db_service.payroll_run_post — creates the GL journal."""
         result = self.db.payroll_run_post(
-            company_id, payroll_run_id, actor_user_id=actor_user_id
+            company_id, payroll_run_id, user_id=actor_user_id
         )
         self._hr_event(
             company_id,
@@ -1289,7 +1654,12 @@ class OpsHRService:
         if not emp:
             return {
                 "ok": False,
-                "error": "Your user account is not linked to an employee record.",
+                "error": (
+                    "Your user account is not linked to an employee record. "
+                    "An administrator must either set your user's employee_code "
+                    "to your payroll employee number, or make sure the email on "
+                    "your user account matches the email on your employee record."
+                ),
             }
 
         employee_id = int(emp["id"])
