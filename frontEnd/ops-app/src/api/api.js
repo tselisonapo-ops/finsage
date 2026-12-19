@@ -12,13 +12,16 @@ export const COMPANY_KEY = "finsphere_company_id";
 // Timestamp of when the current access token was minted (set by
 // setSession/refresh). Drives the proactive-refresh timer.
 export const ISSUED_AT_KEY = "finsphere_token_issued_at";
-// FinSage Nexus access level for the signed-in user, as resolved by
-// the backend (ops_access.py): "full" (accounting roles / explicit OPS
-// grants) or "self_service" (HR self-service, own Requests and the
-// user account page only). A missing key defaults to "full" so
-// sessions created before this field existed keep working.
 export const ACCESS_LEVEL_KEY = "finsphere_ops_access_level";
 
+export function getAccessLevel() {
+  return localStorage.getItem(ACCESS_LEVEL_KEY) || "full";
+}
+
+export function setAccessLevel(level) {
+  const normalized = level === "self_service" ? "self_service" : "full";
+  localStorage.setItem(ACCESS_LEVEL_KEY, normalized);
+}
 // ============================================================
 // SESSION HELPERS
 // ============================================================
@@ -32,30 +35,6 @@ export function setSession(token, companyId) {
     localStorage.setItem(ISSUED_AT_KEY, String(Date.now()));
   }
   if (companyId) localStorage.setItem(COMPANY_KEY, String(companyId));
-}
-
-// ============================================================
-// ACCESS LEVEL HELPERS (FinSage Nexus)
-// -----------------------------------------------------------
-// The backend resolves every OPS member into either "full" access
-// (FinSage accounting roles: owner, admin, cfo, manager, senior,
-// accountant, clerk, bookkeeper — or an explicit OPS grant) or
-// "self_service" (HR self-service + own Requests + user account
-// page). The level is stored at sign-in and used by the route
-// guards (App.jsx) and the sidenav filter (Shell.jsx).
-// ============================================================
-
-export function setAccessLevel(level) {
-  if (level) localStorage.setItem(ACCESS_LEVEL_KEY, String(level));
-  else localStorage.removeItem(ACCESS_LEVEL_KEY);
-}
-
-export function getAccessLevel() {
-  return localStorage.getItem(ACCESS_LEVEL_KEY) || "full";
-}
-
-export function isSelfServiceSession() {
-  return getAccessLevel() === "self_service";
 }
 
 export function clearSession() {
@@ -1735,6 +1714,27 @@ export const hrApi = {
   // ── Self-service ─────────────────────────────────────────────────
   selfService: (companyId) =>
     request(`${hrBase(companyId)}/self-service`),
+
+  // ── Self-service: leave requester (employee side) ────────────────
+  // The org-wide leave flow stays with the internal HR Office on
+  // /hr/leave; these endpoints power the "Request leave" page inside
+  // My Self-Service. The backend always scopes them to the signed-in
+  // employee — employee_id is never honoured from the client.
+  selfServiceLeaveTypes: (companyId) =>
+    request(`${hrBase(companyId)}/self-service/leave-types`),
+
+  // ── Self-service: payslip archive ────────────────────────────────
+  // Payslips are attached automatically each month when the salary
+  // liability payment (debit salaries payable, credit bank) is posted
+  // in FinSage Accounting. Employees list and download their own.
+  selfServicePayslips: (companyId) =>
+    request(`${hrBase(companyId)}/self-service/payslips`),
+
+  downloadSelfServicePayslip: (companyId, fileId, fileName) =>
+    download(
+      `${hrBase(companyId)}/self-service/payslips/${encodeURIComponent(fileId)}/download`,
+      fileName
+    ),
 
   // ── Leave requests ───────────────────────────────────────────────
   listLeaveRequests: (companyId, { employee_id, status } = {}) => {

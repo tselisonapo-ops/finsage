@@ -1,153 +1,316 @@
 import { useState, useEffect, useCallback } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import {
-  ArrowLeft, Copy, ExternalLink, CheckCircle2, XCircle,
-  Clock, MessageSquare, FileText, Send, AlertCircle,
-  ChevronDown, ChevronUp, Download, Plus, Trash2,
+  ArrowLeft,
+  Copy,
+  ExternalLink,
+  CheckCircle2,
+  XCircle,
+  MessageSquare,
+  FileText,
+  Send,
+  Download,
+  X,
+  TriangleAlert,
 } from "lucide-react";
-import Shell from "../components/Shell";
-import { opsApi as api, getCompanyId } from "../api/api";
 
-const STATUS_META = {
-  draft:           { label: "Draft",           color: "#6b7280", bg: "#f3f4f6" },
-  sent:            { label: "Sent",            color: "#3b82f6", bg: "#eff6ff" },
-  responded:       { label: "Responded",       color: "#8b5cf6", bg: "#f5f3ff" },
-  quote_requested: { label: "Quote Requested", color: "#f59e0b", bg: "#fffbeb" },
-  quote_submitted: { label: "Quote Submitted", color: "#06b6d4", bg: "#ecfeff" },
-  accepted:        { label: "Accepted",        color: "#10b981", bg: "#ecfdf5" },
-  rejected:        { label: "Rejected",        color: "#ef4444", bg: "#fef2f2" },
-  closed:          { label: "Closed",          color: "#6b7280", bg: "#f9fafb" },
+import Shell from "../components/Shell";
+import { opsApi, getCompanyId } from "../api/api";
+
+// ─── Status flow model ───────────────────────────────────────────
+const STATUS_LABELS = {
+  draft: "Draft",
+  sent: "Sent",
+  responded: "Responded",
+  quote_requested: "Quote requested",
+  quote_submitted: "Quote submitted",
+  accepted: "Accepted",
+  rejected: "Rejected",
+  closed: "Closed",
 };
 
-function StatusBadge({ status }) {
-  const m = STATUS_META[status] || { label: status, color: "#6b7280", bg: "#f3f4f6" };
+const STATUS_FLOW = [
+  "sent",
+  "responded",
+  "quote_requested",
+  "quote_submitted",
+  "accepted",
+  "rejected",
+];
+
+function StatusPill({ status }) {
   return (
-    <span style={{
-      background: m.bg, color: m.color, border: `1px solid ${m.color}44`,
-      borderRadius: 6, padding: "3px 10px", fontSize: 12, fontWeight: 700,
-    }}>{m.label}</span>
+    <span className={`status-pill inquiry-${status}`}>
+      {STATUS_LABELS[status] || status.replaceAll("_", " ")}
+    </span>
   );
 }
 
-function InfoRow({ label, value }) {
-  if (!value) return null;
+function InfoList({ rows }) {
+  const visible = rows.filter(
+    ([, value]) =>
+      value !== null && value !== undefined && value !== ""
+  );
+  if (!visible.length) return null;
   return (
-    <div style={{ display:"flex", gap:8, fontSize:14, marginBottom:6 }}>
-      <span style={{ color:"#6b7280", width:170, flexShrink:0 }}>{label}</span>
-      <span style={{ color:"#111827", fontWeight:500 }}>{value}</span>
-    </div>
+    <dl className="inquiry-info">
+      {visible.map(([label, value]) => (
+        <div className="inquiry-info-row" key={label}>
+          <dt>{label}</dt>
+          <dd>{value}</dd>
+        </div>
+      ))}
+    </dl>
   );
 }
 
-// ── Request Quote Modal ──────────────────────────────────────────
-function RequestQuoteModal({ inquiry, onClose, onDone }) {
+function DetailCard({ title, icon, children }) {
+  return (
+    <section className="surface-card">
+      <div className="section-heading">
+        <div>
+          <h2>{title}</h2>
+        </div>
+        {icon}
+      </div>
+      {children}
+    </section>
+  );
+}
+
+// ─── Request quote drawer ────────────────────────────────────────
+function RequestQuoteDrawer({ inquiry, onClose, onDone }) {
   const cid = getCompanyId();
   const [form, setForm] = useState({
     quote_request_notes: "",
     quote_required_by_date: "",
     quote_template_items: inquiry.quote_template_items || [],
   });
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const [newLine, setNewLine] = useState({ description:"", qty:1, unit:"" });
+  const [newLine, setNewLine] = useState({ description: "", qty: 1, unit: "" });
 
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   function addLine() {
     if (!newLine.description) return;
     set("quote_template_items", [...form.quote_template_items, { ...newLine }]);
-    setNewLine({ description:"", qty:1, unit:"" });
+    setNewLine({ description: "", qty: 1, unit: "" });
   }
 
   async function submit(e) {
     e.preventDefault();
-    setLoading(true); setError("");
+    setBusy(true);
+    setError("");
     try {
-      await api.requestInquiryQuote(cid, inquiry.id, form);
+      await opsApi.requestInquiryQuote(cid, inquiry.id, form);
       onDone();
-    } catch(err) {
-      setError(err.message || "Failed");
-    } finally { setLoading(false); }
+    } catch (err) {
+      setError(err.message || "Failed to send quote request");
+      setBusy(false);
+    }
   }
 
   return (
-    <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000 }}>
-      <div style={{ background:"#fff",borderRadius:12,padding:28,width:580,maxHeight:"85vh",overflowY:"auto",boxShadow:"0 20px 60px rgba(0,0,0,0.25)" }}>
-        <h2 style={{ margin:"0 0 18px",fontSize:18,fontWeight:700 }}>Request a Quote</h2>
-        {error && <div style={{ background:"#fef2f2",border:"1px solid #fca5a5",borderRadius:8,padding:"10px 14px",marginBottom:12,color:"#b91c1c",fontSize:13 }}><AlertCircle size={14} style={{marginRight:6}}/>{error}</div>}
-        <form onSubmit={submit} style={{ display:"flex",flexDirection:"column",gap:14 }}>
-          <label style={lbl}>Request Notes / Instructions
-            <textarea value={form.quote_request_notes} onChange={e => set("quote_request_notes",e.target.value)} style={{ ...inp,height:80,resize:"vertical" }} placeholder="Specify what you need priced, delivery terms, etc."/>
-          </label>
-          <label style={lbl}>Quote Required By
-            <input type="date" value={form.quote_required_by_date} onChange={e => set("quote_required_by_date",e.target.value)} style={inp}/>
-          </label>
-
+    <div className="drawer-backdrop" onMouseDown={onClose}>
+      <aside
+        className="request-drawer inquiry-drawer-wide"
+        onMouseDown={e => e.stopPropagation()}
+      >
+        <header className="drawer-header">
           <div>
-            <div style={{ fontSize:13,fontWeight:600,color:"#374151",marginBottom:8 }}>Quote Line Items (optional template)</div>
-            {form.quote_template_items.map((line,i) => (
-              <div key={i} style={{ display:"flex",gap:8,alignItems:"center",marginBottom:6,background:"#f9fafb",borderRadius:6,padding:"6px 10px" }}>
-                <span style={{ flex:1,fontSize:13 }}>{line.description}</span>
-                <span style={{ fontSize:12,color:"#6b7280" }}>Qty: {line.qty}{line.unit?` ${line.unit}`:""}</span>
-                <button type="button" onClick={() => set("quote_template_items",form.quote_template_items.filter((_,idx)=>idx!==i))} style={{ background:"none",border:"none",color:"#ef4444",cursor:"pointer" }}>✕</button>
-              </div>
-            ))}
-            <div style={{ display:"flex",gap:8 }}>
-              <input value={newLine.description} onChange={e=>setNewLine(n=>({...n,description:e.target.value}))} style={{ ...inp,flex:1 }} placeholder="Item description"/>
-              <input type="number" min={0} value={newLine.qty} onChange={e=>setNewLine(n=>({...n,qty:e.target.value}))} style={{ ...inp,width:70 }}/>
-              <input value={newLine.unit} onChange={e=>setNewLine(n=>({...n,unit:e.target.value}))} style={{ ...inp,width:70 }} placeholder="Unit"/>
-              <button type="button" onClick={addLine} style={btnSmall}>+ Add</button>
+            <span className="eyebrow dark">{inquiry.inquiry_no}</span>
+            <h2>Request a quote</h2>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </header>
+
+        {error && (
+          <div className="alert alert-error">
+            <TriangleAlert size={16} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <form className="drawer-form" onSubmit={submit}>
+          <label>Request notes / instructions</label>
+          <textarea
+            rows="4"
+            value={form.quote_request_notes}
+            onChange={e => set("quote_request_notes", e.target.value)}
+            placeholder="Specify what you need priced, delivery terms, etc."
+          />
+
+          <label>Quote required by</label>
+          <input
+            type="date"
+            value={form.quote_required_by_date}
+            onChange={e => set("quote_required_by_date", e.target.value)}
+          />
+
+          <label>Quote line items (optional template)</label>
+
+          {form.quote_template_items.map((line, i) => (
+            <div className="inquiry-template-row" key={i}>
+              <span>{line.description}</span>
+              <small>
+                Qty {line.qty}
+                {line.unit ? ` ${line.unit}` : ""}
+              </small>
+              <button
+                type="button"
+                onClick={() =>
+                  set(
+                    "quote_template_items",
+                    form.quote_template_items.filter(
+                      (_, idx) => idx !== i
+                    )
+                  )
+                }
+                aria-label="Remove line"
+              >
+                <X size={14} />
+              </button>
             </div>
+          ))}
+
+          <div className="inquiry-template-add">
+            <input
+              value={newLine.description}
+              onChange={e =>
+                setNewLine(n => ({ ...n, description: e.target.value }))
+              }
+              placeholder="Item description"
+            />
+            <input
+              type="number"
+              min="0"
+              value={newLine.qty}
+              onChange={e => setNewLine(n => ({ ...n, qty: e.target.value }))}
+              placeholder="Qty"
+            />
+            <input
+              value={newLine.unit}
+              onChange={e => setNewLine(n => ({ ...n, unit: e.target.value }))}
+              placeholder="Unit"
+            />
+            <button type="button" className="ghost-btn" onClick={addLine}>
+              Add
+            </button>
           </div>
 
-          <div style={{ display:"flex",justifyContent:"flex-end",gap:10,marginTop:8 }}>
-            <button type="button" onClick={onClose} style={btnSecondary}>Cancel</button>
-            <button type="submit" disabled={loading} style={btnPrimary}>{loading ? "Sending…" : "Send Quote Request"}</button>
+          <div className="drawer-actions">
+            <button type="button" className="ghost-btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="primary-btn" disabled={busy}>
+              {busy ? "Sending…" : "Send quote request"}
+            </button>
           </div>
         </form>
-      </div>
+      </aside>
     </div>
   );
 }
 
-// ── Close Inquiry Modal ──────────────────────────────────────────
-function CloseModal({ inquiryId, onClose, onDone }) {
+// ─── Close inquiry drawer ────────────────────────────────────────
+function CloseInquiryDrawer({ inquiry, onClose, onDone }) {
   const cid = getCompanyId();
   const [decision, setDecision] = useState("accepted");
-  const [loading, setLoading] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+
   async function submit() {
-    setLoading(true);
-    try { await api.closeInquiry(cid, inquiryId, { decision }); onDone(); }
-    finally { setLoading(false); }
+    setBusy(true);
+    setError("");
+    try {
+      await opsApi.closeInquiry(cid, inquiry.id, { decision });
+      onDone();
+    } catch (err) {
+      setError(err.message || "Could not close the inquiry");
+      setBusy(false);
+    }
   }
+
   return (
-    <div style={{ position:"fixed",inset:0,background:"rgba(0,0,0,0.5)",display:"flex",alignItems:"center",justifyContent:"center",zIndex:1000 }}>
-      <div style={{ background:"#fff",borderRadius:12,padding:28,width:420,boxShadow:"0 20px 60px rgba(0,0,0,0.25)" }}>
-        <h2 style={{ margin:"0 0 18px",fontSize:18,fontWeight:700 }}>Close Inquiry</h2>
-        <div style={{ marginBottom:16 }}>
-          {["accepted","rejected"].map(d => (
-            <label key={d} style={{ display:"flex",alignItems:"center",gap:10,padding:"10px 14px",borderRadius:8,border:`2px solid ${decision===d?"#4f46e5":"#e5e7eb"}`,marginBottom:8,cursor:"pointer" }}>
-              <input type="radio" name="decision" value={d} checked={decision===d} onChange={()=>setDecision(d)} style={{ accentColor:"#4f46e5" }}/>
-              <span style={{ fontWeight:600,color: d==="accepted"?"#10b981":"#ef4444" }}>{d==="accepted"?"✅ Accept":"❌ Reject"}</span>
+    <div className="drawer-backdrop" onMouseDown={onClose}>
+      <aside
+        className="request-drawer inquiry-drawer-narrow"
+        onMouseDown={e => e.stopPropagation()}
+      >
+        <header className="drawer-header">
+          <div>
+            <span className="eyebrow dark">{inquiry.inquiry_no}</span>
+            <h2>Close inquiry</h2>
+          </div>
+          <button type="button" className="icon-btn" onClick={onClose}>
+            <X size={18} />
+          </button>
+        </header>
+
+        {error && (
+          <div className="alert alert-error">
+            <TriangleAlert size={16} />
+            <span>{error}</span>
+          </div>
+        )}
+
+        <div className="inquiry-decision-list">
+          {["accepted", "rejected"].map(d => (
+            <label
+              key={d}
+              className={`inquiry-decision ${
+                decision === d ? "selected" : ""
+              } ${d}`}
+            >
+              <input
+                type="radio"
+                name="decision"
+                value={d}
+                checked={decision === d}
+                onChange={() => setDecision(d)}
+              />
+              {d === "accepted" ? (
+                <CheckCircle2 size={18} />
+              ) : (
+                <XCircle size={18} />
+              )}
+              <strong>
+                {d === "accepted"
+                  ? "Close as accepted"
+                  : "Close as rejected"}
+              </strong>
             </label>
           ))}
         </div>
-        <div style={{ display:"flex",justifyContent:"flex-end",gap:10 }}>
-          <button onClick={onClose} style={btnSecondary}>Cancel</button>
-          <button onClick={submit} disabled={loading} style={{ ...btnPrimary, background: decision==="accepted"?"#10b981":"#ef4444" }}>
-            {loading?"Closing…":`Close as ${decision==="accepted"?"Accepted":"Rejected"}`}
+
+        <div className="drawer-actions">
+          <button type="button" className="ghost-btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="primary-btn"
+            onClick={submit}
+            disabled={busy}
+          >
+            {busy ? "Closing…" : "Close inquiry"}
           </button>
         </div>
-      </div>
+      </aside>
     </div>
   );
 }
 
-// ── Main Page ────────────────────────────────────────────────────
+// ─── Main page ───────────────────────────────────────────────────
 export default function InquiryDetailPage() {
   const { inquiryId } = useParams();
   const cid = getCompanyId();
   const nav = useNavigate();
+
+  const [session, setSession] = useState(null);
   const [inquiry, setInquiry] = useState(null);
   const [loading, setLoading] = useState(true);
   const [modal, setModal] = useState(null); // "request_quote" | "close"
@@ -157,184 +320,308 @@ export default function InquiryDetailPage() {
 
   const load = useCallback(() => {
     setLoading(true);
-    api.getInquiry(cid, inquiryId)
+    opsApi
+      .session(cid)
+      .then(setSession)
+      .catch(() => {});
+    opsApi
+      .getInquiry(cid, inquiryId)
       .then(r => setInquiry(r))
       .catch(() => setInquiry(null))
       .finally(() => setLoading(false));
   }, [cid, inquiryId]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    load();
+  }, [load]);
 
   function copyPortalLink() {
     const link = `${window.location.origin}/vendor-portal/inquiry/${inquiryId}`;
-    navigator.clipboard.writeText(link).then(() => { setCopied(true); setTimeout(()=>setCopied(false),2000); });
+    navigator.clipboard.writeText(link).then(() => {
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    });
   }
 
   async function convertToProcurement() {
     setConverting(true);
     setConvertError("");
     try {
-      const res = await api.convertInquiryToProcurement(cid, inquiry.id, {});
+      const res = await opsApi.convertInquiryToProcurement(
+        cid,
+        inquiry.id,
+        {}
+      );
       nav(`/procurement/${res.case_id}`);
-    } catch(err) {
+    } catch (err) {
       setConvertError(err.message || "Conversion failed");
       setConverting(false);
     }
   }
 
-  if (loading) return <Shell><div style={{ padding:40, textAlign:"center", color:"#9ca3af" }}>Loading inquiry…</div></Shell>;
-  if (!inquiry) return <Shell><div style={{ padding:40, textAlign:"center", color:"#ef4444" }}>Inquiry not found.</div></Shell>;
+  if (loading)
+    return (
+      <Shell session={session} active="inquiries">
+        <div className="loading-screen">Loading inquiry…</div>
+      </Shell>
+    );
 
-  const isClosed = ["accepted","rejected","closed"].includes(inquiry.status);
+  if (!inquiry)
+    return (
+      <Shell session={session} active="inquiries">
+        <div className="beautiful-empty">
+          <MessageSquare />
+          <h3>Inquiry not found</h3>
+          <p>It may have been deleted or the link is out of date.</p>
+        </div>
+      </Shell>
+    );
+
+  const isClosed = ["accepted", "rejected", "closed"].includes(
+    inquiry.status
+  );
   const documents = inquiry.documents || [];
+  const currentIdx = STATUS_FLOW.indexOf(inquiry.status);
 
   return (
-    <Shell>
-      <div style={{ padding:"24px 28px", maxWidth:960, margin:"0 auto" }}>
+    <Shell session={session} active="inquiries">
+      <button
+        type="button"
+        className="inquiry-back-link"
+        onClick={() => nav("/inquiries")}
+      >
+        <ArrowLeft size={16} /> Back to inquiries
+      </button>
 
-        {/* Header */}
-        <button onClick={() => nav("/inquiries")} style={{ background:"none",border:"none",cursor:"pointer",display:"flex",alignItems:"center",gap:6,color:"#6b7280",fontSize:13,marginBottom:16,padding:0 }}>
-          <ArrowLeft size={16}/> Back to Inquiries
-        </button>
-
-        <div style={{ display:"flex",alignItems:"flex-start",justifyContent:"space-between",marginBottom:20,gap:16 }}>
-          <div>
-            <div style={{ display:"flex",alignItems:"center",gap:10,marginBottom:6 }}>
-              <span style={{ fontSize:14,fontWeight:700,color:"#4f46e5" }}>{inquiry.inquiry_no}</span>
-              <StatusBadge status={inquiry.status}/>
-              <span style={{ fontSize:12,color:"#9ca3af",background:"#f3f4f6",borderRadius:5,padding:"2px 8px" }}>
-                {inquiry.inquiry_type === "vendor" ? "🏢 Vendor" : "👤 Customer"}
-              </span>
-            </div>
-            <h1 style={{ margin:0,fontSize:20,fontWeight:700 }}>{inquiry.title}</h1>
-          </div>
-          <div style={{ display:"flex",gap:8,flexShrink:0 }}>
-            <button onClick={copyPortalLink} style={{ ...btnSecondary,fontSize:13 }}>
-              <Copy size={14}/> {copied ? "Copied!" : "Copy Portal Link"}
-            </button>
-            {inquiry.status === "responded" && (
-              <button onClick={() => setModal("request_quote")} style={btnPrimary}>
-                <Send size={14}/> Request Quote
-              </button>
-            )}
-            {inquiry.status === "quote_submitted" && !inquiry.converted_case_id && inquiry.inquiry_type === "vendor" && (
-              <button onClick={convertToProcurement} disabled={converting} style={{ ...btnPrimary, background:"#10b981" }}>
-                <CheckCircle2 size={14}/> {converting ? "Converting…" : "Convert to Procurement"}
-              </button>
-            )}
-            {!isClosed && ["quote_submitted","responded","sent"].includes(inquiry.status) && (
-              <button onClick={() => setModal("close")} style={{ ...btnSecondary,borderColor:"#fca5a5",color:"#b91c1c" }}>
-                Close Inquiry
-              </button>
-            )}
-          </div>
+      <div className="page-header inquiry-detail-head">
+        <div>
+          <span className="eyebrow dark">{inquiry.inquiry_no}</span>
+          <h1>{inquiry.title}</h1>
+          <p>
+            {inquiry.inquiry_type === "vendor"
+              ? "Vendor"
+              : "Customer"}{" "}
+            inquiry · <StatusPill status={inquiry.status} />
+          </p>
         </div>
 
-        {convertError && (
-          <div style={{ background:"#fef2f2", border:"1px solid #fca5a5", borderRadius:8, padding:"10px 14px", marginBottom:16, color:"#b91c1c", fontSize:13, display:"flex", alignItems:"center", gap:8 }}>
-            <AlertCircle size={15}/> {convertError}
-          </div>
-        )}
+        <div className="inquiry-actions">
+          <button
+            type="button"
+            className="ghost-btn"
+            onClick={copyPortalLink}
+          >
+            <Copy size={16} /> {copied ? "Copied!" : "Copy portal link"}
+          </button>
 
-        {/* Two-column layout */}
-        <div style={{ display:"grid",gridTemplateColumns:"1fr 340px",gap:20 }}>
+          {inquiry.status === "responded" && (
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={() => setModal("request_quote")}
+            >
+              <Send size={16} /> Request quote
+            </button>
+          )}
 
-          {/* LEFT: main content */}
-          <div style={{ display:"flex",flexDirection:"column",gap:16 }}>
-
-            {/* Inquiry details */}
-            <Card title="Inquiry Details">
-              <InfoRow label="Description" value={inquiry.description}/>
-              <InfoRow label="Scope of Work" value={inquiry.scope_of_work}/>
-              <InfoRow label="Vendor" value={inquiry.vendor_name}/>
-              <InfoRow label="Customer" value={inquiry.customer_name}/>
-              <InfoRow label="Created" value={inquiry.created_at ? new Date(inquiry.created_at).toLocaleString() : null}/>
-            </Card>
-
-            {/* Response from counterparty */}
-            {inquiry.responded_at && (
-              <Card title="Counterparty Response" accent="#8b5cf6">
-                <InfoRow label="Responded by" value={inquiry.responded_by_name || inquiry.responded_by_email}/>
-                <InfoRow label="Responded at" value={new Date(inquiry.responded_at).toLocaleString()}/>
-                {inquiry.response_lead_time && <InfoRow label="Lead time" value={inquiry.response_lead_time}/>}
-                {inquiry.response_availability && <InfoRow label="Availability" value={inquiry.response_availability}/>}
-                {inquiry.response_text && (
-                  <div style={{ marginTop:10,background:"#f5f3ff",borderRadius:8,padding:12,fontSize:14,color:"#374151",lineHeight:1.6 }}>
-                    {inquiry.response_text}
-                  </div>
-                )}
-              </Card>
+          {inquiry.status === "quote_submitted" &&
+            !inquiry.converted_case_id &&
+            inquiry.inquiry_type === "vendor" && (
+              <button
+                type="button"
+                className="primary-btn"
+                onClick={convertToProcurement}
+                disabled={converting}
+              >
+                <CheckCircle2 size={16} />
+                {converting ? "Converting…" : "Convert to procurement"}
+              </button>
             )}
 
-            {/* Quote requested */}
-            {inquiry.quote_requested_at && (
-              <Card title="Quote Request Details" accent="#f59e0b">
-                <InfoRow label="Requested at" value={new Date(inquiry.quote_requested_at).toLocaleString()}/>
-                {inquiry.quote_required_by_date && <InfoRow label="Required by" value={inquiry.quote_required_by_date}/>}
-                {inquiry.quote_request_notes && (
-                  <div style={{ marginTop:10,background:"#fffbeb",borderRadius:8,padding:12,fontSize:14,color:"#374151",lineHeight:1.6 }}>
-                    {inquiry.quote_request_notes}
-                  </div>
-                )}
-                {/* Template lines */}
-                {(inquiry.quote_template_items||[]).length > 0 && (
-                  <div style={{ marginTop:12 }}>
-                    <div style={{ fontSize:12,fontWeight:600,color:"#6b7280",marginBottom:6 }}>TEMPLATE ITEMS</div>
-                    <table style={{ width:"100%",borderCollapse:"collapse",fontSize:13 }}>
+          {!isClosed &&
+            ["quote_submitted", "responded", "sent"].includes(
+              inquiry.status
+            ) && (
+              <button
+                type="button"
+                className="ghost-btn inquiry-close-btn"
+                onClick={() => setModal("close")}
+              >
+                <XCircle size={16} /> Close inquiry
+              </button>
+            )}
+        </div>
+      </div>
+
+      {convertError && (
+        <div className="alert alert-error">
+          <TriangleAlert size={16} />
+          <span>{convertError}</span>
+        </div>
+      )}
+
+      <div className="inquiry-detail-grid">
+        {/* ── LEFT: main content ── */}
+        <div className="inquiry-detail-main">
+          <DetailCard title="Inquiry details" icon={<MessageSquare />}>
+            <InfoList
+              rows={[
+                ["Description", inquiry.description],
+                ["Scope of work", inquiry.scope_of_work],
+                ["Vendor", inquiry.vendor_name],
+                ["Customer", inquiry.customer_name],
+                [
+                  "Created",
+                  inquiry.created_at
+                    ? new Date(inquiry.created_at).toLocaleString()
+                    : null,
+                ],
+              ]}
+            />
+          </DetailCard>
+
+          {inquiry.responded_at && (
+            <DetailCard
+              title="Counterparty response"
+              icon={<MessageSquare />}
+            >
+              <InfoList
+                rows={[
+                  [
+                    "Responded by",
+                    inquiry.responded_by_name ||
+                      inquiry.responded_by_email,
+                  ],
+                  [
+                    "Responded at",
+                    new Date(inquiry.responded_at).toLocaleString(),
+                  ],
+                  ["Lead time", inquiry.response_lead_time],
+                  ["Availability", inquiry.response_availability],
+                ]}
+              />
+              {inquiry.response_text && (
+                <p className="inquiry-note">
+                  {inquiry.response_text}
+                </p>
+              )}
+            </DetailCard>
+          )}
+
+          {inquiry.quote_requested_at && (
+            <DetailCard title="Quote request details" icon={<Send />}>
+              <InfoList
+                rows={[
+                  [
+                    "Requested at",
+                    new Date(inquiry.quote_requested_at).toLocaleString(),
+                  ],
+                  ["Required by", inquiry.quote_required_by_date],
+                ]}
+              />
+              {inquiry.quote_request_notes && (
+                <p className="inquiry-note">
+                  {inquiry.quote_request_notes}
+                </p>
+              )}
+              {(inquiry.quote_template_items || []).length > 0 && (
+                <div className="inquiry-lines">
+                  <span className="eyebrow dark">TEMPLATE ITEMS</span>
+                  <table className="hr-table">
+                    <thead>
+                      <tr>
+                        <th>Description</th>
+                        <th>Qty</th>
+                        <th>Unit</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {inquiry.quote_template_items.map((line, i) => (
+                        <tr key={i}>
+                          <td>{line.description}</td>
+                          <td>{line.qty}</td>
+                          <td>{line.unit || "—"}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </DetailCard>
+          )}
+
+          {inquiry.quote_submitted_at && (
+            <DetailCard title="Submitted quote" icon={<FileText />}>
+              <InfoList
+                rows={[
+                  ["Reference", inquiry.quote_reference],
+                  [
+                    "Amount",
+                    inquiry.quote_amount
+                      ? `${inquiry.quote_currency || "ZAR"} ${Number(
+                          inquiry.quote_amount
+                        ).toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                        })}`
+                      : null,
+                  ],
+                  ["Valid until", inquiry.quote_valid_until],
+                  ["Payment terms", inquiry.quote_payment_terms],
+                  ["Delivery terms", inquiry.quote_delivery_terms],
+                  [
+                    "Submitted at",
+                    new Date(inquiry.quote_submitted_at).toLocaleString(),
+                  ],
+                ]}
+              />
+              {inquiry.quote_file_url && (
+                <a
+                  className="inquiry-file-link"
+                  href={inquiry.quote_file_url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Download size={15} />
+                  {inquiry.quote_file_name || "Download quote file"}
+                </a>
+              )}
+              {inquiry.quote_details &&
+                Array.isArray(inquiry.quote_details?.lines) &&
+                inquiry.quote_details.lines.length > 0 && (
+                  <div className="inquiry-lines">
+                    <span className="eyebrow dark">QUOTE LINES</span>
+                    <table className="hr-table">
                       <thead>
-                        <tr style={{ background:"#f9fafb" }}>
-                          {["Description","Qty","Unit"].map(h=><th key={h} style={{ padding:"6px 10px",textAlign:"left",fontSize:12,fontWeight:600,color:"#6b7280" }}>{h}</th>)}
+                        <tr>
+                          <th>Description</th>
+                          <th>Qty</th>
+                          <th>Unit price</th>
+                          <th>Total</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {inquiry.quote_template_items.map((line,i)=>(
-                          <tr key={i} style={{ borderTop:"1px solid #f3f4f6" }}>
-                            <td style={{ padding:"6px 10px" }}>{line.description}</td>
-                            <td style={{ padding:"6px 10px" }}>{line.qty}</td>
-                            <td style={{ padding:"6px 10px" }}>{line.unit||"—"}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </Card>
-            )}
-
-            {/* Submitted quote */}
-            {inquiry.quote_submitted_at && (
-              <Card title="Submitted Quote" accent="#06b6d4">
-                <InfoRow label="Reference" value={inquiry.quote_reference}/>
-                <InfoRow label="Amount" value={inquiry.quote_amount ? `${inquiry.quote_currency||"ZAR"} ${Number(inquiry.quote_amount).toLocaleString(undefined,{minimumFractionDigits:2})}` : null}/>
-                <InfoRow label="Valid until" value={inquiry.quote_valid_until}/>
-                <InfoRow label="Payment terms" value={inquiry.quote_payment_terms}/>
-                <InfoRow label="Delivery terms" value={inquiry.quote_delivery_terms}/>
-                <InfoRow label="Submitted at" value={new Date(inquiry.quote_submitted_at).toLocaleString()}/>
-                {inquiry.quote_file_url && (
-                  <a href={inquiry.quote_file_url} target="_blank" rel="noreferrer"
-                    style={{ display:"flex",alignItems:"center",gap:6,color:"#4f46e5",fontSize:13,marginTop:8,textDecoration:"none" }}>
-                    <Download size={14}/> {inquiry.quote_file_name || "Download Quote File"}
-                  </a>
-                )}
-                {/* Quote line details */}
-                {inquiry.quote_details && Object.keys(inquiry.quote_details).length > 0 && Array.isArray(inquiry.quote_details.lines) && (
-                  <div style={{ marginTop:12 }}>
-                    <div style={{ fontSize:12,fontWeight:600,color:"#6b7280",marginBottom:6 }}>QUOTE LINES</div>
-                    <table style={{ width:"100%",borderCollapse:"collapse",fontSize:13 }}>
-                      <thead>
-                        <tr style={{ background:"#f9fafb" }}>
-                          {["Description","Qty","Unit Price","Total"].map(h=><th key={h} style={{ padding:"6px 10px",textAlign:"left",fontSize:12,fontWeight:600,color:"#6b7280" }}>{h}</th>)}
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {inquiry.quote_details.lines.map((line,i)=>{
-                          const total = (Number(line.qty||0) * Number(line.unit_price||0));
+                        {inquiry.quote_details.lines.map((line, i) => {
+                          const total =
+                            Number(line.qty || 0) *
+                            Number(line.unit_price || 0);
                           return (
-                            <tr key={i} style={{ borderTop:"1px solid #f3f4f6" }}>
-                              <td style={{ padding:"6px 10px" }}>{line.description}</td>
-                              <td style={{ padding:"6px 10px" }}>{line.qty}</td>
-                              <td style={{ padding:"6px 10px" }}>{Number(line.unit_price||0).toLocaleString(undefined,{minimumFractionDigits:2})}</td>
-                              <td style={{ padding:"6px 10px",fontWeight:600 }}>{total.toLocaleString(undefined,{minimumFractionDigits:2})}</td>
+                            <tr key={i}>
+                              <td>{line.description}</td>
+                              <td>{line.qty}</td>
+                              <td>
+                                {Number(
+                                  line.unit_price || 0
+                                ).toLocaleString(undefined, {
+                                  minimumFractionDigits: 2,
+                                })}
+                              </td>
+                              <td>
+                                <strong>
+                                  {total.toLocaleString(undefined, {
+                                    minimumFractionDigits: 2,
+                                  })}
+                                </strong>
+                              </td>
                             </tr>
                           );
                         })}
@@ -342,113 +629,136 @@ export default function InquiryDetailPage() {
                     </table>
                   </div>
                 )}
-              </Card>
-            )}
+            </DetailCard>
+          )}
 
-            {/* Documents */}
-            {documents.length > 0 && (
-              <Card title="Documents">
+          {documents.length > 0 && (
+            <DetailCard title="Documents" icon={<FileText />}>
+              <div className="inquiry-doc-list">
                 {documents.map(doc => (
-                  <div key={doc.id} style={{ display:"flex",alignItems:"center",gap:10,padding:"8px 0",borderBottom:"1px solid #f3f4f6" }}>
-                    <FileText size={16} style={{ color:"#6b7280",flexShrink:0 }}/>
-                    <div style={{ flex:1 }}>
-                      <div style={{ fontSize:13,fontWeight:500 }}>{doc.file_name}</div>
-                      <div style={{ fontSize:11,color:"#9ca3af" }}>{doc.uploaded_by_party} · {doc.document_type}</div>
+                  <div className="inquiry-doc-row" key={doc.id}>
+                    <FileText size={16} />
+                    <div>
+                      <strong>{doc.file_name}</strong>
+                      <small>
+                        {doc.uploaded_by_party} · {doc.document_type}
+                      </small>
                     </div>
-                    <a href={doc.file_url} target="_blank" rel="noreferrer" style={{ color:"#4f46e5",fontSize:12 }}>Download</a>
+                    <a
+                      href={doc.file_url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      Download
+                    </a>
                   </div>
                 ))}
-              </Card>
-            )}
-          </div>
-
-          {/* RIGHT: sidebar */}
-          <div style={{ display:"flex",flexDirection:"column",gap:14 }}>
-
-            {/* Recipient */}
-            <Card title="Counterparty">
-              <InfoRow label="Name" value={inquiry.recipient_name}/>
-              <InfoRow label="Email" value={inquiry.recipient_email}/>
-              <InfoRow label="Phone" value={inquiry.recipient_phone}/>
-            </Card>
-
-            {/* Portal link */}
-            <Card title="Portal Link">
-              <div style={{ fontSize:12,color:"#6b7280",marginBottom:8 }}>Share this link with the counterparty to respond to the inquiry:</div>
-              <div style={{ background:"#f3f4f6",borderRadius:6,padding:"8px 10px",fontSize:11,wordBreak:"break-all",marginBottom:8 }}>
-                {window.location.origin}/vendor-portal/inquiry/{inquiryId}
               </div>
-              <button onClick={copyPortalLink} style={{ ...btnSecondary,width:"100%",justifyContent:"center",fontSize:12 }}>
-                <Copy size={12}/> {copied ? "Copied!" : "Copy Link"}
+            </DetailCard>
+          )}
+        </div>
+
+        {/* ── RIGHT: sidebar ── */}
+        <div className="inquiry-side">
+          <DetailCard title="Counterparty" icon={<MessageSquare />}>
+            <InfoList
+              rows={[
+                ["Name", inquiry.recipient_name],
+                ["Email", inquiry.recipient_email],
+                ["Phone", inquiry.recipient_phone],
+              ]}
+            />
+          </DetailCard>
+
+          <DetailCard title="Portal link" icon={<ExternalLink />}>
+            <p className="inquiry-side-hint">
+              Share this link with the counterparty to respond to the
+              inquiry.
+            </p>
+            <code className="inquiry-portal-code">
+              {window.location.origin}/vendor-portal/inquiry/{inquiryId}
+            </code>
+            <button
+              type="button"
+              className="ghost-btn inquiry-copy-btn"
+              onClick={copyPortalLink}
+            >
+              <Copy size={14} /> {copied ? "Copied!" : "Copy link"}
+            </button>
+          </DetailCard>
+
+          {inquiry.converted_case_id && (
+            <DetailCard
+              title="Converted to procurement"
+              icon={<CheckCircle2 />}
+            >
+              <p className="inquiry-side-hint">
+                This inquiry was converted into a procurement case with an
+                imported quote and a draft award. Continue with submit,
+                approval and the purchase order on the case.
+              </p>
+              <button
+                type="button"
+                className="primary-btn inquiry-copy-btn"
+                onClick={() => nav(`/procurement/${inquiry.converted_case_id}`)}
+              >
+                <ExternalLink size={15} /> Open procurement case
               </button>
-            </Card>
+            </DetailCard>
+          )}
 
-            {/* Converted */}
-            {inquiry.converted_case_id && (
-              <Card title="Converted to Procurement" accent="#10b981">
-                <div style={{ fontSize:12, color:"#6b7280", marginBottom:10, lineHeight:1.5 }}>
-                  This inquiry was converted into a procurement case with an
-                  imported quote and a draft award. Continue with
-                  submit &rarr; approval &rarr; purchase order on the case.
-                </div>
-                <button onClick={() => nav(`/procurement/${inquiry.converted_case_id}`)} style={{ ...btnSecondary, width:"100%", justifyContent:"center", fontSize:12 }}>
-                  <ExternalLink size={12}/> Open Procurement Case
-                </button>
-              </Card>
-            )}
-
-            {/* Status flow */}
-            <Card title="Status Flow">
-              {Object.entries(STATUS_META).filter(([s])=>s!=="draft"&&s!=="closed").map(([s,m]) => {
+          <DetailCard title="Status flow" icon={<MessageSquare />}>
+            <div className="inquiry-flow">
+              {STATUS_FLOW.map((s, stepIdx) => {
                 const isCurrent = inquiry.status === s;
-                const statuses = ["sent","responded","quote_requested","quote_submitted","accepted","rejected"];
-                const currentIdx = statuses.indexOf(inquiry.status);
-                const stepIdx = statuses.indexOf(s);
-                const isPast = stepIdx < currentIdx;
+                const isPast =
+                  currentIdx > stepIdx &&
+                  currentIdx !== -1;
                 return (
-                  <div key={s} style={{ display:"flex",alignItems:"center",gap:8,padding:"4px 0" }}>
-                    <div style={{ width:8,height:8,borderRadius:"50%",background: isCurrent ? m.color : isPast ? "#10b981" : "#e5e7eb",flexShrink:0 }}/>
-                    <span style={{ fontSize:12,color: isCurrent ? m.color : isPast ? "#6b7280" : "#9ca3af",fontWeight: isCurrent ? 700 : 400 }}>{m.label}</span>
-                    {isCurrent && <span style={{ fontSize:10,color:m.color }}>← current</span>}
+                  <div
+                    key={s}
+                    className={`inquiry-flow-row ${
+                      isCurrent ? "current" : isPast ? "past" : ""
+                    }`}
+                  >
+                    <span className="inquiry-flow-dot" />
+                    {STATUS_LABELS[s]}
+                    {isCurrent && <em>current</em>}
                   </div>
                 );
               })}
-            </Card>
-          </div>
+              {isClosed && (
+                <div className="inquiry-flow-row current">
+                  <span className="inquiry-flow-dot" />
+                  {STATUS_LABELS[inquiry.status] || inquiry.status}
+                  <em>closed</em>
+                </div>
+              )}
+            </div>
+          </DetailCard>
         </div>
       </div>
 
       {modal === "request_quote" && (
-        <RequestQuoteModal
+        <RequestQuoteDrawer
           inquiry={inquiry}
           onClose={() => setModal(null)}
-          onDone={() => { setModal(null); load(); }}
+          onDone={() => {
+            setModal(null);
+            load();
+          }}
         />
       )}
       {modal === "close" && (
-        <CloseModal
-          inquiryId={inquiry.id}
+        <CloseInquiryDrawer
+          inquiry={inquiry}
           onClose={() => setModal(null)}
-          onDone={() => { setModal(null); load(); }}
+          onDone={() => {
+            setModal(null);
+            load();
+          }}
         />
       )}
     </Shell>
   );
 }
-
-function Card({ title, children, accent="#4f46e5" }) {
-  return (
-    <div style={{ background:"#fff",borderRadius:12,border:"1px solid #e5e7eb",overflow:"hidden" }}>
-      <div style={{ padding:"12px 16px",borderBottom:"1px solid #f3f4f6",fontWeight:700,fontSize:14,color:"#111827",borderLeft:`3px solid ${accent}` }}>
-        {title}
-      </div>
-      <div style={{ padding:"14px 16px" }}>{children}</div>
-    </div>
-  );
-}
-
-const lbl = { display:"flex",flexDirection:"column",gap:4,fontSize:13,fontWeight:500,color:"#374151" };
-const inp = { padding:"8px 10px",borderRadius:7,border:"1px solid #d1d5db",fontSize:13,outline:"none",width:"100%",boxSizing:"border-box",fontFamily:"inherit" };
-const btnPrimary = { display:"flex",alignItems:"center",gap:6,background:"#4f46e5",color:"#fff",border:"none",borderRadius:8,padding:"9px 18px",cursor:"pointer",fontSize:14,fontWeight:600 };
-const btnSecondary = { display:"flex",alignItems:"center",gap:6,background:"#fff",color:"#374151",border:"1px solid #d1d5db",borderRadius:8,padding:"9px 18px",cursor:"pointer",fontSize:14,fontWeight:600 };
-const btnSmall = { background:"#4f46e5",color:"#fff",border:"none",borderRadius:6,padding:"0 14px",cursor:"pointer",fontSize:13 };

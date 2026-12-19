@@ -187243,6 +187243,335 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             employee_id,
         )
 
+    # ============================================================
+    # PAYSLIP FILE ARCHIVE (FinSage Nexus self-service downloads)
+    #
+    # Payslips used to exist only as e-mail attachments: every time a
+    # payroll liability payment was posted the bulk mailer rendered a
+    # PDF per employee and sent it. Nothing was persisted, so an
+    # employee could not re-download last month's payslip from the OPS
+    # self-service page.
+    #
+    # The archive below renders each employee payslip ONCE per payroll
+    # run, writes the PDF under static/generated/payroll/payslips/
+    # (same storage pattern as ops_documents) and records the file in
+    # {schema}.payroll_payslip_files. The archive is appended to every
+    # month when the salary liability payment (debit salaries payable,
+    # credit bank) is posted — see payroll_liability_payment_post().
+    # ============================================================
+
+    def payroll_payslip_files_ensure_schema(
+        self,
+        company_id:int,
+    )->None:
+        """Create the payslip archive table + index (idempotent)."""
+        schema=self.company_schema(int(company_id))
+
+        self.execute_ddl(f"""
+            CREATE TABLE IF NOT EXISTS {schema}.payroll_payslip_files (
+                id BIGSERIAL PRIMARY KEY,
+                company_id BIGINT NOT NULL,
+                payroll_run_id BIGINT NOT NULL,
+                employee_id BIGINT NOT NULL,
+                user_id BIGINT NULL,
+                period_start DATE NULL,
+                period_end DATE NULL,
+                file_name TEXT NOT NULL,
+                mime_type TEXT NOT NULL DEFAULT 'application/pdf',
+                file_size BIGINT NULL,
+                checksum_sha256 TEXT NULL,
+                storage_path TEXT NOT NULL,
+                source VARCHAR(40) NOT NULL DEFAULT 'manual',
+                created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+                CONSTRAINT uq_payroll_payslip_files_run_employee
+                    UNIQUE (company_id, payroll_run_id, employee_id)
+            );
+        """)
+
+        self.execute_ddl(f"""
+            CREATE INDEX IF NOT EXISTS idx_payroll_payslip_files_employee
+            ON {schema}.payroll_payslip_files (
+                company_id, employee_id, period_start DESC
+            );
+        """)
+
+    def payroll_payslip_attach_for_run(
+        self,
+        company_id:int,
+        payroll_run_id:int,
+        *,
+        actor_user_id=None,
+        source:str="payroll_liability_payment",
+        app_root=None,
+    )->dict:
+        """
+        Render + persist one payslip PDF per employee on the run.
+
+        Idempotent per (payroll_run_id, employee_id): employees that
+        already have an archived payslip for the run are skipped, so
+        partial liability payments never duplicate files.
+
+        Rendering failures are recorded per employee but never abort the
+        whole archive run — a missing payslip template must not roll a
+        posted payment back.
+        """
+        from BackEnd.Services.utils.payslip_template import render_payslip_pdf
+
+        import logging as _logging
+
+        company_id=int(company_id)
+        payroll_run_id=int(payroll_run_id)
+
+        self.payroll_payslip_files_ensure_schema(company_id)
+
+        schema=self.company_schema(company_id)
+
+        run=self.fetch_one(f"""
+            SELECT id, run_no, period_start, period_end
+            FROM {schema}.payroll_runs
+            WHERE company_id=%s AND id=%s
+            LIMIT 1;
+        """,(company_id,payroll_run_id,))
+
+        if not run:
+            raise ValueError("Payroll run not found")
+
+        # Resolve the storage root the same way ops_documents does:
+        # relative to the Flask app root when a request context is
+        # active, otherwise the current working directory.
+        if app_root:
+            root=Path(app_root)
+        else:
+            try:
+                from flask import current_app
+                root=Path(current_app.root_path)
+            except Exception:
+                root=Path.cwd()
+
+        employees=self.payroll_payslip_employees(
+            company_id=company_id,
+            payroll_run_id=payroll_run_id,
+        )
+
+        # Best-effort employee -> user mapping so the archive also tells
+        # which account each payslip belongs to (reporting only; the
+        # self-service download authorises on the live linkage, not on
+        # this snapshot).
+        try:
+            user_links={
+                int(r["employee_id"]):int(r["user_id"])
+                for r in self.fetch_all(f"""
+                    SELECT e.id AS employee_id, cu.user_id AS user_id
+                    FROM {schema}.payroll_employees e
+                    JOIN public.company_users cu
+                      ON cu.company_id=e.company_id
+                    LEFT JOIN public.users u ON u.id=cu.user_id
+                    WHERE e.company_id=%s
+                      AND (
+                        (COALESCE(btrim(cu.employee_code),'')<>''
+                         AND lower(btrim(cu.employee_code))=lower(btrim(e.employee_no)))
+                        OR (COALESCE(btrim(u.email),'')<>''
+                            AND COALESCE(btrim(e.email),'')<>''
+                            AND lower(btrim(u.email))=lower(btrim(e.email)))
+                      )
+                """,(company_id,)) or []
+            }
+        except Exception:
+            user_links={}
+
+        attached=0
+        skipped=0
+        failed=0
+        results=[]
+
+        for employee in employees:
+            employee_id=int(employee.get("employee_id") or 0)
+            employee_no=str(employee.get("employee_no") or "").strip()
+
+            if not employee_id:
+                skipped+=1
+                continue
+
+            try:
+                existing=self.fetch_one(f"""
+                    SELECT id
+                    FROM {schema}.payroll_payslip_files
+                    WHERE company_id=%s
+                    AND payroll_run_id=%s
+                    AND employee_id=%s
+                    LIMIT 1;
+                """,(company_id,payroll_run_id,employee_id,))
+
+                if existing:
+                    skipped+=1
+                    results.append({
+                        "employee_id":employee_id,
+                        "employee_no":employee_no,
+                        "status":"skipped",
+                        "reason":"Payslip already archived",
+                    })
+                    continue
+
+                pdf_bytes=render_payslip_pdf(
+                    company_id,
+                    payroll_run_id,
+                    employee_id,
+                )
+
+                if not pdf_bytes:
+                    raise ValueError(
+                        "Payslip PDF renderer returned no document"
+                    )
+
+                file_name=(
+                    f"Payslip-{employee_no or employee_id}-"
+                    f"{run.get('run_no') or payroll_run_id}.pdf"
+                )
+
+                output_dir=(
+                    root
+                    /"static"
+                    /"generated"
+                    /"payroll"
+                    /"payslips"
+                    /f"company_{company_id}"
+                    /f"run_{payroll_run_id}"
+                )
+                output_dir.mkdir(parents=True,exist_ok=True)
+
+                output_path=output_dir/file_name
+                output_path.write_bytes(pdf_bytes)
+
+                relative_path=str(
+                    output_path.relative_to(root)
+                ).replace("\\","/")
+
+                self.execute_sql(f"""
+                    INSERT INTO {schema}.payroll_payslip_files (
+                        company_id,
+                        payroll_run_id,
+                        employee_id,
+                        user_id,
+                        period_start,
+                        period_end,
+                        file_name,
+                        mime_type,
+                        file_size,
+                        checksum_sha256,
+                        storage_path,
+                        source
+                    )
+                    VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+                    ON CONFLICT (company_id,payroll_run_id,employee_id)
+                    DO NOTHING
+                """,(
+                    company_id,
+                    payroll_run_id,
+                    employee_id,
+                    user_links.get(employee_id),
+                    run.get("period_start"),
+                    run.get("period_end"),
+                    file_name,
+                    "application/pdf",
+                    len(pdf_bytes),
+                    hashlib.sha256(pdf_bytes).hexdigest(),
+                    relative_path,
+                    str(source or "manual")[:40],
+                ))
+
+                attached+=1
+                results.append({
+                    "employee_id":employee_id,
+                    "employee_no":employee_no,
+                    "status":"attached",
+                })
+
+            except Exception as exc:
+                failed+=1
+                _logging.getLogger(__name__).warning(
+                    "Payslip archive failed for company %s run %s "
+                    "employee %s: %s",
+                    company_id,payroll_run_id,employee_id,exc,
+                )
+                results.append({
+                    "employee_id":employee_id,
+                    "employee_no":employee_no,
+                    "status":"failed",
+                    "reason":str(exc),
+                })
+
+        return {
+            "ok":True,
+            "payroll_run_id":payroll_run_id,
+            "run_no":run.get("run_no"),
+            "attached":attached,
+            "skipped":skipped,
+            "failed":failed,
+            "results":results,
+        }
+
+    def payroll_payslip_files_list(
+        self,
+        company_id:int,
+        employee_id:int,
+    )->list:
+        """
+        Archived payslips for ONE employee, newest period first.
+        Each row carries the run reference + net pay of the month.
+        """
+        company_id=int(company_id)
+        employee_id=int(employee_id)
+        schema=self.company_schema(company_id)
+
+        return self.fetch_all(f"""
+            SELECT
+                f.id,
+                f.payroll_run_id,
+                f.employee_id,
+                f.period_start,
+                f.period_end,
+                f.file_name,
+                f.mime_type,
+                f.file_size,
+                f.source,
+                f.created_at,
+                r.run_no,
+                r.status AS run_status,
+                pre.net_pay
+            FROM {schema}.payroll_payslip_files f
+            LEFT JOIN {schema}.payroll_runs r
+              ON r.company_id=f.company_id
+             AND r.id=f.payroll_run_id
+            LEFT JOIN {schema}.payroll_run_employees pre
+              ON pre.company_id=f.company_id
+             AND pre.payroll_run_id=f.payroll_run_id
+             AND pre.employee_id=f.employee_id
+            WHERE f.company_id=%s
+            AND f.employee_id=%s
+            ORDER BY
+                f.period_start DESC NULLS LAST,
+                f.payroll_run_id DESC,
+                f.id DESC;
+        """,(company_id,employee_id,)) or []
+
+    def payroll_payslip_file_get(
+        self,
+        company_id:int,
+        file_id:int,
+    )->dict:
+        """One archived payslip file row (download authorises later)."""
+        company_id=int(company_id)
+        file_id=int(file_id)
+        schema=self.company_schema(company_id)
+
+        return self.fetch_one(f"""
+            SELECT *
+            FROM {schema}.payroll_payslip_files
+            WHERE company_id=%s
+            AND id=%s
+            LIMIT 1;
+        """,(company_id,file_id,))
+
     def payroll_employee_payslip_lite_preview(
         self,
         company_id: int,
@@ -194351,7 +194680,42 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 raise
 
         # ------------------------------------------------------------
-        # 6. Return posting result based on the preview
+        # 6. Attach every employee payslip for this run to the archive
+        #
+        # The salary liability payment IS the moment salaries are paid:
+        # debit salaries payable (clearing) / credit bank. From this
+        # month onward each employee's payslip PDF is rendered once,
+        # archived and appended to their self-service payslip history,
+        # so they can re-download it from FinSage Nexus even if the
+        # original e-mail is lost.
+        #
+        # Best effort: an archive failure must never fail an already
+        # committed payment, so every exception is swallowed here (and
+        # logged) after the transaction above has been committed.
+        # ------------------------------------------------------------
+
+        if str(liability_type or "").strip().lower() in (
+            "salary",
+            "net_salary",
+        ):
+            try:
+                self.payroll_payslip_attach_for_run(
+                    company_id,
+                    payroll_run_id,
+                    actor_user_id=user_id,
+                    source="payroll_liability_payment",
+                )
+            except Exception:
+                import logging as _logging
+                _logging.getLogger(__name__).exception(
+                    "Payslip archive failed after posting salary "
+                    "liability payment for company %s run %s",
+                    company_id,
+                    payroll_run_id,
+                )
+
+        # ------------------------------------------------------------
+        # 7. Return posting result based on the preview
         # ------------------------------------------------------------
 
         return {

@@ -31,7 +31,7 @@ import {
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { clearSession, hasPermission, getAccessLevel } from "../api/api";
+import { clearSession, hasPermission } from "../api/api";
 
 export default function Shell({
   session,
@@ -43,16 +43,19 @@ export default function Shell({
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
 
   // ============================================================
-  // ACCESS LEVEL — FinSage Nexus resolves every member into either
-  // full access (FinSage accounting roles / explicit OPS grants) or
-  // self-service (HR self-service + own Requests + user account page
-  // only). The sidenav is filtered accordingly; the backend enforces
-  // the same restriction on every API call.
+  // ACCESS LEVEL — FinSage Nexus full vs self-service
+  //
+  // Members WITHOUT a FinSage accounting role (the practitioner-suite
+  // users who never touch FinSage Accounting) sign in at the
+  // self-service level. Their Nexus is deliberately tiny: their own
+  // Requests page and HR > My Self-Service. Everything else in the
+  // sidebar is hidden for them, and the routes they could still type
+  // by hand are redirected in App.jsx / guarded by the backend.
   // ============================================================
 
   const selfService =
-    session?.ops_access_level === "self_service" ||
-    (!session?.ops_access_level && getAccessLevel() === "self_service");
+    session?.self_service === true ||
+    session?.ops_access_level === "self_service";
 
   // ============================================================
   // DUTY SPLIT — HR Office vs Payroll Administrator
@@ -140,14 +143,15 @@ export default function Shell({
     ["settings", Settings, "Settings", "/settings"],
   ];
 
-  // Self-service members keep only Requests + Settings (plus the HR
-  // section, which collapses to "My Self-Service" below).
+  // Self-service members: their workspace is Requests + My
+  // Self-Service. No Overview, People, Procurement, Finance,
+  // Warehouse, Governance or Settings entries.
   const topItems = selfService
-    ? items.slice(0, 5).filter(([key]) => key === "requests")
+    ? items.filter(([key]) => key === "requests")
     : items.slice(0, 5);
 
   const bottomItems = selfService
-    ? items.slice(5).filter(([key]) => key === "settings")
+    ? []
     : items.slice(5);
 
   // ============================================================
@@ -268,10 +272,8 @@ export default function Shell({
                 hrActive ? "active" : ""
               }`}
               onClick={() => {
-                // Self-service members go straight to their own
-                // self-service page — the HR office duties are hidden.
-                if (sidebarCollapsed || selfService) {
-                  nav("/hr/self-service");
+                if (sidebarCollapsed) {
+                  nav("/hr");
                   return;
                 }
 
@@ -304,21 +306,21 @@ export default function Shell({
               <div className="nav-children">
 
                 {!selfService && (
-                <button
-                  type="button"
-                  className={`nav-sub-item ${
-                    active === "hr-dashboard" || active === "hr"
-                      ? "active"
-                      : ""
-                  }`}
-                  onClick={() => nav("/hr")}
-                >
-                  <LayoutDashboard size={15} />
-                  <span>HR Overview</span>
-                </button>
+                  <button
+                    type="button"
+                    className={`nav-sub-item ${
+                      active === "hr-dashboard" || active === "hr"
+                        ? "active"
+                        : ""
+                    }`}
+                    onClick={() => nav("/hr")}
+                  >
+                    <LayoutDashboard size={15} />
+                    <span>HR Overview</span>
+                  </button>
                 )}
 
-                {canViewEmployees && (
+                {!selfService && canViewEmployees && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -333,7 +335,7 @@ export default function Shell({
                   </button>
                 )}
 
-                {canViewLeave && (
+                {!selfService && canViewLeave && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -348,7 +350,7 @@ export default function Shell({
                   </button>
                 )}
 
-                {canViewAttendance && (
+                {!selfService && canViewAttendance && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -376,7 +378,7 @@ export default function Shell({
                   <span>My Self-Service</span>
                 </button>
 
-                {canViewPayroll && (
+                {!selfService && canViewPayroll && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -399,7 +401,6 @@ export default function Shell({
               FINANCE
           ==================================================== */}
 
-          {!selfService && (
           <div
             className={`nav-section ${
               financeOpen ? "open" : ""
@@ -606,13 +607,11 @@ export default function Shell({
               </div>
             </div>
           </div>
-          )}
 
           {/* ====================================================
               WAREHOUSE / INVENTORY
           ==================================================== */}
 
-          {!selfService && (
           <div
             className={`nav-section ${
               warehouseOpen ? "open" : ""
@@ -719,7 +718,6 @@ export default function Shell({
               </div>
             </div>
           </div>
-          )}
 
           {/* ----------------------------------------------------
               REMAINING WORKSPACE

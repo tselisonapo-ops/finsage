@@ -33,13 +33,24 @@
 # id_number, valid department / position FKs, employment_status CHECK).
 # ============================================================
 
-from flask import Blueprint, jsonify, request, g, make_response
+from pathlib import Path
+
+from flask import (
+    Blueprint,
+    current_app,
+    jsonify,
+    request,
+    g,
+    make_response,
+    send_file,
+)
 
 from BackEnd.Services.auth_middleware import _corsify, require_auth
 from BackEnd.Services.ops_auth import (
     require_ops_access,
     require_ops_permission,
 )
+from BackEnd.Services.ops_access import compute_ops_access
 from BackEnd.Services.ops_hr_service import hr_service
 
 hr_duties_bp = Blueprint(
@@ -71,6 +82,43 @@ def _uid():
 def _is_manager():
     user = getattr(g, "current_user", {}) or {}
     return user.get("role") in ("manager", "supervisor")
+
+
+def _is_self_service(company_id):
+    """
+    True when the signed-in OPS user is a self-service member (no
+    FinSage accounting role and no explicit OPS grant). Self-service
+    members may only ever act on their OWN employee record: leave is
+    requested for themselves and payslips are downloaded for
+    themselves, regardless of what the request body / query says.
+    """
+    access = getattr(g, "ops_access", None) or compute_ops_access(
+        company_id, _uid()
+    )
+    return bool(access and not access.get("is_full"))
+
+
+def _own_employee_or_error(company_id):
+    """
+    Resolve the signed-in user's employee record, enforcing it for
+    self-service members. Returns (employee, error_response) — exactly
+    one of the two is truthy.
+    """
+    emp = hr_service.get_employee_by_user_id(company_id, _uid())
+    if not emp:
+        return None, (
+            jsonify({
+                "error": (
+                    "Your user account is not linked to an employee "
+                    "record. An administrator must either set your "
+                    "user's employee_code to your payroll employee "
+                    "number, or make sure the email on your user "
+                    "account matches the email on your employee record."
+                )
+            }),
+            403,
+        )
+    return emp, None
 
 
 def _audit_meta():
@@ -263,6 +311,7 @@ def hr_leave_requests(company_id):
 
     user = getattr(g, "current_user", {}) or {}
     user_id = int(user.get("id") or 0)
+    self_service = _is_self_service(company_id)
 
     if request.method == "GET":
         # Resolve the employee record for the current OPS user, if linked.
@@ -270,26 +319,51 @@ def hr_leave_requests(company_id):
         employee_id = emp["id"] if emp else None
         manager_user_id = user_id if user.get("role") in ("manager", "supervisor") else None
 
+        if self_service:
+            # Self-service members only ever see their OWN leave
+            # requests: an employee_id query param from them is ignored
+            # and the list is forced onto their own employee record.
+            # With no employee record the sentinel -1 matches nothing,
+            # so the list is empty rather than the whole company's.
+            employee_id = int(emp["id"]) if emp else -1
+            manager_user_id = None
+        else:
+            employee_id = (
+                request.args.get("employee_id", type=int) or employee_id
+            )
+
         rows = hr_service.list_leave_requests(
             company_id,
-            employee_id=request.args.get("employee_id", type=int) or employee_id,
+            employee_id=employee_id,
             manager_user_id=manager_user_id,
             status=request.args.get("status"),
         )
         return jsonify({"leave_requests": rows}), 200
 
     body = request.get_json(silent=True) or {}
-    emp = hr_service.get_employee_by_user_id(company_id, user_id)
-    if not emp and not body.get("employee_id"):
-        return jsonify({
-            "error": "Your user account is not linked to an employee record. "
-                     "Supply employee_id explicitly.",
-        }), 400
+
+    if self_service:
+        # Self-service members request leave for THEMSELVES only —
+        # any employee_id in the body is discarded, never honoured.
+        emp, error = _own_employee_or_error(company_id)
+        if error is not None:
+            return error
+        target_employee_id = int(emp["id"])
+    else:
+        emp = hr_service.get_employee_by_user_id(company_id, user_id)
+        if not emp and not body.get("employee_id"):
+            return jsonify({
+                "error": "Your user account is not linked to an employee record. "
+                         "Supply employee_id explicitly.",
+            }), 400
+        target_employee_id = int(
+            body.get("employee_id") or (emp["id"] if emp else 0)
+        )
 
     try:
         row = hr_service.create_leave_request(
             company_id,
-            employee_id=int(body.get("employee_id") or emp["id"]),
+            employee_id=target_employee_id,
             leave_type_id=int(body["leave_type_id"]),
             date_from=body["start_date"] if "start_date" in body else body["date_from"],
             date_to=body.get("end_date"),
@@ -312,6 +386,19 @@ def hr_submit_leave(company_id, leave_id):
         return pre
 
     user = getattr(g, "current_user", {}) or {}
+
+    if _is_self_service(company_id):
+        # The submitted draft must belong to the signed-in employee.
+        emp, error = _own_employee_or_error(company_id)
+        if error is not None:
+            return error
+        try:
+            row = hr_service.get_leave_request(company_id, leave_id)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), _error_status(e)
+        if not row or int(row.get("employee_id") or 0) != int(emp["id"]):
+            return jsonify({"error": "Leave request not found"}), 404
+
     try:
         row = hr_service.submit_leave_request(
             company_id,
@@ -490,6 +577,95 @@ def hr_self_service(company_id):
     if not dashboard.get("ok"):
         return jsonify(dashboard), 403
     return jsonify(dashboard), 200
+
+
+# ============================================================
+# SELF-SERVICE — LEAVE REQUESTER (employee side)
+#
+# The org-wide leave flow stays on /hr/leave for the internal HR
+# Office. These endpoints serve the employee-facing "Request leave"
+# page inside My Self-Service: the leave types they may request and
+# their own requests only.
+# ============================================================
+
+@hr_duties_bp.route("/self-service/leave-types", methods=["GET", "OPTIONS"])
+@require_auth
+@require_ops_access
+def hr_self_service_leave_types(company_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    emp, error = _own_employee_or_error(company_id)
+    if error is not None:
+        return error
+
+    return jsonify({
+        "leave_types": hr_service.self_service_leave_types(
+            company_id, int(emp["id"])
+        ),
+    }), 200
+
+
+# ============================================================
+# SELF-SERVICE — PAYSLIP ARCHIVE
+#
+# Payslips are attached automatically each month when the salary
+# liability payment (debit salaries payable, credit bank) is posted in
+# FinSage Accounting. Employees download their own copies here.
+# ============================================================
+
+@hr_duties_bp.route("/self-service/payslips", methods=["GET", "OPTIONS"])
+@require_auth
+@require_ops_access
+def hr_self_service_payslips(company_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    result = hr_service.self_service_payslips(company_id, _uid())
+    return jsonify(result), 200
+
+
+@hr_duties_bp.route(
+    "/self-service/payslips/<int:file_id>/download",
+    methods=["GET", "OPTIONS"],
+)
+@require_auth
+@require_ops_access
+def hr_self_service_payslip_download(company_id, file_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    try:
+        row = hr_service.self_service_payslip_file(
+            company_id, _uid(), file_id
+        )
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+
+    storage_path = str(row.get("storage_path") or "").strip()
+    if not storage_path:
+        return jsonify({"error": "Payslip file is missing."}), 404
+
+    path = (Path(current_app.root_path) / storage_path).resolve()
+    root = Path(current_app.root_path).resolve()
+
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return jsonify({"error": "Invalid payslip path."}), 400
+
+    if not path.exists():
+        return jsonify({"error": "Payslip file is missing."}), 404
+
+    return send_file(
+        path,
+        mimetype=row.get("mime_type") or "application/pdf",
+        as_attachment=True,
+        download_name=row.get("file_name") or path.name,
+    )
 
 
 # ============================================================

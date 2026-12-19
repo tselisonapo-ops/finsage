@@ -832,6 +832,28 @@ class OpsHRService:
         params.append(int(limit))
         return self.db.fetch_all(sql, tuple(params)) or []
 
+    def get_leave_request(
+        self, company_id: int, leave_request_id: int
+    ) -> Optional[Dict[str, Any]]:
+        """One leave request row (with employee + type labels) or None."""
+        schema = self.db.company_schema(company_id)
+        return self.db.fetch_one(
+            f"""
+            SELECT
+                lr.*,
+                e.first_name, e.last_name, e.employee_no,
+                lt.code AS leave_type_code, lt.name AS leave_type_name,
+                lt.paid AS leave_type_is_paid
+            FROM {schema}.payroll_leave_requests lr
+            JOIN {schema}.payroll_employees e   ON e.id = lr.employee_id
+            JOIN {schema}.payroll_leave_types lt ON lt.id = lr.leave_type_id
+            WHERE lr.company_id = %s
+              AND lr.id = %s
+            LIMIT 1
+            """,
+            (int(company_id), int(leave_request_id)),
+        )
+
     @_requires_hr_schema
     def create_leave_request(
         self,
@@ -1866,6 +1888,99 @@ class OpsHRService:
             "recent_attendance": recent_attendance,
         }
 
+    # ------------------------------------------------------------
+    # SELF-SERVICE PAYSLIPS
+    #
+    # Payslip PDFs are archived (rendered + persisted) every month when
+    # the salary liability payment is posted in FinSage Accounting
+    # (debit salaries payable clearing account, credit bank) — see
+    # db_service.payroll_liability_payment_post() /
+    # payroll_payslip_attach_for_run(). These helpers expose that
+    # archive to the employee who owns it and to nobody else: the route
+    # resolves the signed-in user's own employee record and every
+    # query/download is constrained to that employee_id.
+    # ------------------------------------------------------------
+
+    def self_service_payslips(
+        self, company_id: int, user_id: int
+    ) -> Dict[str, Any]:
+        """
+        Archived payslip list for the signed-in employee, newest month
+        first. Employees not linked to a user account simply get an
+        empty list rather than an error — unlike the full dashboard,
+        payslips are a read-only nicety and must not break the page.
+        """
+        emp = self.get_employee_by_user_id(company_id, user_id)
+        if not emp:
+            return {
+                "ok": True,
+                "linked": False,
+                "payslips": [],
+            }
+
+        rows = self.db.payroll_payslip_files_list(
+            company_id, int(emp["id"])
+        )
+
+        return {
+            "ok": True,
+            "linked": True,
+            "payslips": rows,
+        }
+
+    def self_service_payslip_file(
+        self, company_id: int, user_id: int, file_id: int
+    ) -> Dict[str, Any]:
+        """
+        Resolve one archived payslip for download, strictly owned by the
+        signed-in employee. Raises ValueError when the file does not
+        belong to the caller's employee record (the route maps that to
+        404 so the existence of other employees' payslips is never
+        revealed).
+        """
+        emp = self.get_employee_by_user_id(company_id, user_id)
+        if not emp:
+            raise ValueError("Payslip not found")
+
+        row = self.db.payroll_payslip_file_get(
+            company_id, int(file_id)
+        )
+        if not row:
+            raise ValueError("Payslip not found")
+
+        if int(row.get("employee_id") or 0) != int(emp["id"]):
+            raise ValueError("Payslip not found")
+
+        return row
+
+    # ------------------------------------------------------------
+    # SELF-SERVICE LEAVE — request-side helpers
+    # ------------------------------------------------------------
+
+    def self_service_leave_types(
+        self, company_id: int, employee_id: int
+    ) -> list:
+        """
+        Leave types the employee may request, taken from their
+        configured entitlement (so self-service can only request types
+        HR Office actually set up for them).
+        """
+        entitlement = self.get_leave_entitlement(
+            company_id, int(employee_id)
+        )
+        types = []
+        for row in entitlement.get("entitlements") or []:
+            types.append({
+                "id": row.get("leave_type_id"),
+                "code": row.get("code"),
+                "name": row.get("name"),
+                "is_paid": row.get("is_paid"),
+                "opening_balance": row.get("opening_balance"),
+                "taken_days": row.get("taken_days"),
+                "pending_days": row.get("pending_days"),
+                "closing_balance": row.get("closing_balance"),
+            })
+        return types
 
     # ============================================================
     # ATTENDANCE CONSOLIDATION — closes the loop with payroll_run_calculate
