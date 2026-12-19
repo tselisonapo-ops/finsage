@@ -242617,6 +242617,150 @@ Intangible assets are derecognised on disposal or when no future economic benefi
 
         return f"{prefix}-{year}-{n:05d}"
 
+    def get_ops_overview_summary(
+        self,
+        company_id:int,
+        user_id:int,
+    ):
+        """
+        FinSage Nexus Overview (dashboard) aggregates for one user:
+
+        - pending_approvals: approval tasks currently assigned to the user
+        - completed_this_month: requests approved/completed since the 1st
+        - committed_spend: sum of estimated_amount of those requests,
+          grouped per currency (primary currency first)
+        - my_work: the user's queue — pending approval tasks first, then
+          the user's own in-flight requests (draft/submitted/pending)
+        """
+        company_id=int(company_id)
+        user_id=int(user_id)
+        schema=self.company_schema(company_id)
+
+        # --- KPI: pending approvals assigned to this user -------------
+        pending_tasks=self.list_ops_approval_tasks(
+            company_id,
+            user_id,
+            status="pending",
+        ) or []
+
+        # --- KPI: completed this month + committed spend --------------
+        approved_rows=self.fetch_all(
+            f"""
+            SELECT
+                COALESCE(r.currency_code,'') AS currency_code,
+                COUNT(*) AS cnt,
+                COALESCE(SUM(r.estimated_amount),0) AS total_amount
+            FROM {schema}.ops_requests r
+            WHERE r.company_id=%s
+              AND r.status IN ('approved','completed')
+              AND COALESCE(r.completed_at,r.approved_at)
+                  >= date_trunc('month', NOW())
+            GROUP BY 1
+            ORDER BY cnt DESC,total_amount DESC;
+            """,
+            (company_id,),
+        ) or []
+
+        completed_this_month=sum(
+            int(r.get("cnt") or 0)
+            for r in approved_rows
+        )
+
+        primary_currency=""
+        committed_amount=0.0
+        if approved_rows:
+            primary_currency=str(
+                approved_rows[0].get("currency_code") or ""
+            )
+            committed_amount=float(
+                approved_rows[0].get("total_amount") or 0
+            )
+
+        currencies=[
+            {
+                "currency":str(r.get("currency_code") or ""),
+                "amount":float(r.get("total_amount") or 0),
+                "count":int(r.get("cnt") or 0),
+            }
+            for r in approved_rows
+        ]
+
+        # --- My work: the user's own in-flight requests ---------------
+        my_requests=self.fetch_all(
+            f"""
+            SELECT
+                r.id AS request_id,
+                r.request_no,
+                r.title,
+                r.status,
+                r.priority,
+                r.estimated_amount,
+                r.currency_code,
+                r.created_at,
+                r.updated_at,
+                rt.name AS request_type_name,
+                trim(concat_ws(' ',u.first_name,u.last_name)) AS requester_name
+            FROM {schema}.ops_requests r
+            JOIN {schema}.ops_request_types rt
+              ON rt.id=r.request_type_id
+            LEFT JOIN public.users u
+              ON u.id=r.requested_by_user_id
+            WHERE r.company_id=%s
+              AND r.requested_by_user_id=%s
+              AND r.status IN ('draft','submitted','pending_approval')
+            ORDER BY r.updated_at DESC,r.id DESC
+            LIMIT 5;
+            """,
+            (company_id,user_id),
+        ) or []
+
+        my_work=[]
+
+        for t in pending_tasks[:5]:
+            my_work.append({
+                "kind":"approval",
+                "task_id":t.get("id"),
+                "request_id":t.get("request_id"),
+                "request_no":t.get("request_no"),
+                "title":t.get("title"),
+                "type_name":t.get("request_type_name"),
+                "step_name":t.get("step_name"),
+                "priority":t.get("priority"),
+                "amount":float(t.get("estimated_amount") or 0),
+                "currency":t.get("currency_code"),
+                "requester_name":t.get("requester_name"),
+                "submitted_at":t.get("submitted_at"),
+                "status":t.get("status"),
+            })
+
+        for r in my_requests:
+            my_work.append({
+                "kind":"request",
+                "task_id":None,
+                "request_id":r.get("request_id"),
+                "request_no":r.get("request_no"),
+                "title":r.get("title"),
+                "type_name":r.get("request_type_name"),
+                "step_name":None,
+                "priority":r.get("priority"),
+                "amount":float(r.get("estimated_amount") or 0),
+                "currency":r.get("currency_code"),
+                "requester_name":r.get("requester_name"),
+                "submitted_at":r.get("updated_at") or r.get("created_at"),
+                "status":r.get("status"),
+            })
+
+        return {
+            "pending_approvals":len(pending_tasks),
+            "completed_this_month":completed_this_month,
+            "committed_spend":{
+                "amount":committed_amount,
+                "currency":primary_currency,
+                "currencies":currencies,
+            },
+            "my_work":my_work,
+        }
+
     def create_ops_request(
         self,
         company_id:int,

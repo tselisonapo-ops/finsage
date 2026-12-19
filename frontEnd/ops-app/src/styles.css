@@ -17897,3 +17897,110 @@ input:focus,select:focus,textarea:focus{
   color:#6b7280;
   margin-top:14px;
 }
+
+
+/* =========================================================
+   OVERVIEW — MY WORK LIST (DashboardPage)
+   ========================================================= */
+
+.task-list{
+  display:grid;
+  gap:8px;
+  margin-top:4px;
+}
+
+.task-row{
+  width:100%;
+  display:grid;
+  grid-template-columns:auto minmax(0,1fr) auto auto;
+  align-items:center;
+  gap:12px;
+  padding:10px 14px;
+  border:0;
+  border-radius:12px;
+  background:transparent;
+  text-align:left;
+  cursor:pointer;
+  transition:background .15s ease;
+}
+
+.task-row:hover{
+  background:rgba(26,61,53,.08);
+}
+
+.task-orb{
+  width:34px;
+  height:34px;
+  display:grid;
+  place-items:center;
+  border-radius:10px;
+}
+
+.task-orb.is-approval{
+  color:#0f766e;
+  background:rgba(20,184,166,.16);
+}
+
+.task-orb.is-request{
+  color:#1d4ed8;
+  background:rgba(59,130,246,.14);
+}
+
+.task-main{
+  min-width:0;
+  display:grid;
+  gap:2px;
+}
+
+.task-main strong{
+  font-size:14px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.task-main small{
+  color:#5f7a72;
+  font-size:12px;
+  white-space:nowrap;
+  overflow:hidden;
+  text-overflow:ellipsis;
+}
+
+.task-amount{
+  font-weight:700;
+  font-size:13px;
+  color:#132a24;
+  white-space:nowrap;
+}
+
+.task-pill{
+  padding:4px 10px;
+  border-radius:999px;
+  font-size:11px;
+  font-weight:700;
+  white-space:nowrap;
+}
+
+.pill-approval{
+  color:#0f766e;
+  background:rgba(20,184,166,.16);
+}
+
+.pill-request{
+  color:#475569;
+  background:rgba(100,116,139,.14);
+}
+
+@media(max-width:760px){
+  .task-row{
+    grid-template-columns:auto minmax(0,1fr);
+    grid-auto-rows:auto;
+  }
+
+  .task-amount,
+  .task-pill{
+    grid-column:2;
+    justify-self:start;
+  }
+}

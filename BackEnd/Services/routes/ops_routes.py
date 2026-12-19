@@ -45,6 +45,18 @@ def ops_session(company_id):
         return jsonify({"error":"FinSage Nexus session unavailable"}),404
     return jsonify(ctx),200
 
+@ops_bp.get("/overview")
+@require_auth
+@require_ops_access
+def ops_overview(company_id):
+    """
+    FinSage Nexus Overview (dashboard) aggregates: pending approvals,
+    completed this month, committed spend and the user's "my work" list.
+    """
+    return jsonify(
+        db_service.get_ops_overview_summary(company_id,_uid())
+    ),200
+
 @ops_bp.get("/setup")
 @require_auth
 @require_ops_permission("setup.view")

@@ -425,6 +425,10 @@ export const opsApi = {
 
   session: (companyId) => request(`${base(companyId)}/session`),
 
+  // Overview (dashboard) aggregates: pending approvals, completed this
+  // month, committed spend and the user's "my work" queue.
+  overview: (companyId) => request(`${base(companyId)}/overview`),
+
   setup: (companyId) => request(`${base(companyId)}/setup`),
 
   // ============================================================
