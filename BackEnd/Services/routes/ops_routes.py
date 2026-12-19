@@ -6009,3 +6009,99 @@ def portal_upload_inquiry_doc(company_id, token):
 
     return jsonify({"ok": True, "document": doc})
 
+
+# ============================================================
+# MY SECURITY (FinSage Nexus) — per-user, DEFAULT OFF
+#
+# FinSage Accounting ships otp_enabled / session_lock_enabled ON;
+# Nexus ships its own flags (ops_* columns on public.users) OFF
+# until the user ticks them in Settings > My account > Security.
+# Challenges are stored in the shared auth_otp_challenges table
+# with product='finsage_nexus' so the accounting flow is untouched.
+# ============================================================
+
+@ops_bp.get("/security/preferences")
+@require_auth
+def ops_get_security_preferences(company_id):
+    return jsonify(
+        db_service.get_ops_user_security_preferences(_uid())
+    ), 200
+
+
+@ops_bp.put("/security/preferences")
+@require_auth
+def ops_update_security_preferences(company_id):
+    body = request.get_json(silent=True) or {}
+
+    if "otp_enabled" not in body and "session_lock_enabled" not in body \
+            and "idle_lock_minutes" not in body:
+        return jsonify({"error": "Nothing to update"}), 400
+
+    try:
+        prefs = db_service.update_ops_user_security_preferences(
+            _uid(),
+            otp_enabled=body.get("otp_enabled"),
+            session_lock_enabled=body.get("session_lock_enabled"),
+            idle_lock_minutes=body.get("idle_lock_minutes"),
+        )
+    except Exception as e:
+        return jsonify({"error": f"Could not save security preferences: {e}"}), 500
+
+    return jsonify(prefs), 200
+
+
+@ops_bp.post("/security/otp/request")
+@require_auth
+def ops_request_security_otp(company_id):
+    """
+    Email a 6-digit Nexus verification code.
+    body: {"purpose": "signin" | "session_unlock"} (default "signin")
+    """
+    body = request.get_json(silent=True) or {}
+    purpose = body.get("purpose") or "signin"
+
+    user_id = _uid()
+    email = db_service.fetch_val(
+        "SELECT email FROM public.users WHERE id=%s LIMIT 1;",
+        (user_id,),
+    )
+    if not email:
+        return jsonify({"error": "User email not found"}), 404
+
+    try:
+        challenge = db_service.create_ops_otp_challenge(
+            user_id, company_id, purpose, email
+        )
+    except ValueError as e:
+        # resend window ("Please wait before requesting another
+        # verification code.")
+        return jsonify({"error": str(e)}), 429
+    except RuntimeError as e:
+        return jsonify({"error": str(e)}), 502
+    except Exception as e:
+        return jsonify({"error": f"Could not send verification code: {e}"}), 502
+
+    return jsonify(challenge), 200
+
+
+@ops_bp.post("/security/otp/verify")
+@require_auth
+def ops_verify_security_otp(company_id):
+    """Check a Nexus verification code. body: {challenge_id, code}"""
+    body = request.get_json(silent=True) or {}
+    challenge_id = body.get("challenge_id") or ""
+    code = body.get("code") or ""
+
+    if not challenge_id or not code:
+        return jsonify({"error": "challenge_id and code are required"}), 400
+
+    try:
+        ok = db_service.verify_ops_otp_challenge(challenge_id, code)
+    except Exception as e:
+        return jsonify({"error": f"Verification failed: {e}"}), 500
+
+    if not ok:
+        return jsonify({"error": "Invalid or expired verification code."}), 400
+
+    return jsonify({"verified": True}), 200
+

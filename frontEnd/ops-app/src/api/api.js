@@ -380,6 +380,21 @@ export const authApi = {
       body: { email, password, product: "FinSage Nexus" },
     }),
 
+  // Only needed when the backend answers a Nexus signin with
+  // { otp_required: true, challenge_id } — i.e. the user ticked
+  // "Require a sign-in verification code (OTP)" in Settings > My
+  // account > Security. Same endpoint the accounting signin page uses.
+  verifySigninOtp: (challengeId, code, deviceId) =>
+    request("/api/auth/signin/verify-otp", {
+      method: "POST",
+      auth: false,
+      body: {
+        challenge_id: challengeId,
+        code,
+        device_id: deviceId || undefined,
+      },
+    }),
+
   acceptInvite: (payload) =>
     request("/api/auth/accept-invite", {
       method: "POST",
@@ -411,6 +426,35 @@ export const opsApi = {
   session: (companyId) => request(`${base(companyId)}/session`),
 
   setup: (companyId) => request(`${base(companyId)}/setup`),
+
+  // ============================================================
+  // MY SECURITY — per-user, DEFAULT OFF
+  // Toggles live in Settings > My account > Security. FinSage
+  // Accounting keeps its own flags; these are Nexus-only.
+  // ============================================================
+
+  securityPreferences: (companyId) =>
+    request(`${base(companyId)}/security/preferences`),
+
+  updateSecurityPreferences: (companyId, payload) =>
+    request(`${base(companyId)}/security/preferences`, {
+      method: "PUT",
+      body: payload,
+    }),
+
+  // Email a 6-digit Nexus verification code.
+  // purpose: "signin" | "session_unlock"
+  requestSecurityOtp: (companyId, purpose = "signin") =>
+    request(`${base(companyId)}/security/otp/request`, {
+      method: "POST",
+      body: { purpose },
+    }),
+
+  verifySecurityOtp: (companyId, challengeId, code) =>
+    request(`${base(companyId)}/security/otp/verify`, {
+      method: "POST",
+      body: { challenge_id: challengeId, code },
+    }),
 
   // ============================================================
   // SETTINGS
@@ -1855,3 +1899,93 @@ export const customerPortalAdminApi = {
       body: { permissions },
     }),
 };
+
+// ============================================================
+// IDLE SESSION LOCK (FinSage Nexus, default OFF)
+//
+// Mirrors the FinSage Accounting engine (fs_session_locked) with
+// Nexus-only keys. Only active when the user ticked "Lock my
+// session when I'm idle" in Settings > My account > Security —
+// the caller (SecurityGuard in App.jsx) decides that after loading
+// opsApi.securityPreferences(). When the idle window elapses the
+// session is flagged locked and onLock fires; unlocking requires a
+// session_unlock verification code (purpose: "session_unlock").
+// ============================================================
+
+const OPS_IDLE_LOCK_KEY = "ops_session_locked";
+const OPS_IDLE_ACTIVITY_EVENTS = [
+  "pointerdown",
+  "keydown",
+  "wheel",
+  "touchstart",
+  "visibilitychange",
+];
+
+let _idleTimer = null;
+let _idleDeadline = 0;
+let _idleOnLock = null;
+let _idleMinutes = 10;
+let _idleBound = false;
+
+export function isSessionLocked() {
+  return sessionStorage.getItem(OPS_IDLE_LOCK_KEY) === "1";
+}
+
+export function markSessionUnlocked() {
+  sessionStorage.removeItem(OPS_IDLE_LOCK_KEY);
+  _armIdleTimer();
+}
+
+function _fireIdleLock() {
+  sessionStorage.setItem(OPS_IDLE_LOCK_KEY, "1");
+  if (typeof _idleOnLock === "function") _idleOnLock();
+}
+
+function _armIdleTimer() {
+  if (_idleTimer) {
+    clearTimeout(_idleTimer);
+    _idleTimer = null;
+  }
+  if (!_idleBound) return;
+  _idleDeadline = Date.now() + _idleMinutes * 60 * 1000;
+  _idleTimer = setTimeout(_fireIdleLock, _idleMinutes * 60 * 1000);
+}
+
+function _onActivity() {
+  // Cheap deadline check instead of re-arming on every event.
+  if (!_idleBound) return;
+  if (isSessionLocked()) return;
+  if (Date.now() >= _idleDeadline) {
+    _fireIdleLock();
+    return;
+  }
+  // Re-arm at most once a minute to keep timers cheap.
+  const remaining = _idleDeadline - Date.now();
+  if (_idleTimer) {
+    clearTimeout(_idleTimer);
+  }
+  _idleTimer = setTimeout(_fireIdleLock, remaining);
+}
+
+export function startIdleLockWatch({ minutes = 10, onLock } = {}) {
+  _idleMinutes = Math.max(1, Math.min(240, parseInt(minutes, 10) || 10));
+  _idleOnLock = onLock;
+  if (!_idleBound) {
+    OPS_IDLE_ACTIVITY_EVENTS.forEach((evt) =>
+      window.addEventListener(evt, _onActivity, { passive: true })
+    );
+    _idleBound = true;
+  }
+  _armIdleTimer();
+}
+
+export function stopIdleLockWatch() {
+  _idleBound = false;
+  if (_idleTimer) {
+    clearTimeout(_idleTimer);
+    _idleTimer = null;
+  }
+  OPS_IDLE_ACTIVITY_EVENTS.forEach((evt) =>
+    window.removeEventListener(evt, _onActivity)
+  );
+}

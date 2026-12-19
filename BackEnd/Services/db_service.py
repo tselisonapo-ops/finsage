@@ -3094,6 +3094,17 @@ class DatabaseService:
             ADD COLUMN IF NOT EXISTS last_activity_at TIMESTAMPTZ NULL,
             ADD COLUMN IF NOT EXISTS force_password_change BOOLEAN NOT NULL DEFAULT FALSE;
 
+        -- FinSage Nexus per-user security preferences. Kept SEPARATE from
+        -- otp_enabled / session_lock_enabled (FinSage Accounting) so the
+        -- two products can default differently: accounting ships those
+        -- ON, Nexus ships these OFF (unticked) until the user enables
+        -- them in Settings > My account > Security.
+        ALTER TABLE public.users
+            ADD COLUMN IF NOT EXISTS ops_otp_enabled BOOLEAN NULL,
+            ADD COLUMN IF NOT EXISTS ops_session_lock_enabled BOOLEAN NULL,
+            ADD COLUMN IF NOT EXISTS ops_idle_lock_minutes INT NULL,
+            ADD COLUMN IF NOT EXISTS ops_security_prefs_updated_at TIMESTAMPTZ NULL;
+
         ALTER TABLE public.users
             ADD COLUMN IF NOT EXISTS accepted_terms_at TIMESTAMPTZ NULL,
             ADD COLUMN IF NOT EXISTS accepted_privacy_at TIMESTAMPTZ NULL,
@@ -9580,6 +9591,271 @@ class DatabaseService:
         except (TypeError, ValueError):
             minutes = 10
         return max(1, minutes)
+
+    # ============================================================
+    # FinSage Nexus (OPS) SECURITY PREFERENCES + OTP CHALLENGES
+    #
+    # Per-user toggles for the Nexus app, defaulting to OFF so nothing
+    # changes until the user ticks the boxes in Settings > My account >
+    # Security. Separate columns from the FinSage Accounting flags
+    # (otp_enabled / session_lock_enabled) so enabling one product never
+    # silently enables the other. Challenges reuse the shared
+    # public.auth_otp_challenges table with product='finsage_nexus'.
+    # ============================================================
+
+    _OPS_OTP_RESEND_SECONDS = 60
+    _OPS_OTP_TTL_MINUTES = 10
+    _OPS_OTP_MAX_ATTEMPTS = 5
+
+    def get_ops_user_security_preferences(self, user_id: int) -> Dict[str, Any]:
+        """
+        The user's FinSage Nexus security preference flags. NULL columns
+        mean "never touched" -> defaults are FALSE (otp / idle lock both
+        disabled) with a 10-minute idle window when enabled.
+        """
+        row = self.fetch_one(
+            """
+            SELECT
+                ops_otp_enabled,
+                ops_session_lock_enabled,
+                ops_idle_lock_minutes,
+                ops_security_prefs_updated_at
+            FROM public.users
+            WHERE id = %s
+            LIMIT 1;
+            """,
+            (int(user_id),),
+        ) or {}
+
+        return {
+            "otp_enabled": bool(row.get("ops_otp_enabled", False)),
+            "session_lock_enabled": bool(row.get("ops_session_lock_enabled", False)),
+            "idle_lock_minutes": int(row.get("ops_idle_lock_minutes") or 10),
+            "updated_at": row.get("ops_security_prefs_updated_at"),
+        }
+
+    def update_ops_user_security_preferences(
+        self,
+        user_id: int,
+        *,
+        otp_enabled: Optional[bool] = None,
+        session_lock_enabled: Optional[bool] = None,
+        idle_lock_minutes: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Partial update; untouched flags keep their current value."""
+        sets: List[str] = []
+        params: List[Any] = []
+
+        if otp_enabled is not None:
+            sets.append("ops_otp_enabled = %s")
+            params.append(bool(otp_enabled))
+
+        if session_lock_enabled is not None:
+            sets.append("ops_session_lock_enabled = %s")
+            params.append(bool(session_lock_enabled))
+
+        if idle_lock_minutes is not None:
+            try:
+                minutes = int(idle_lock_minutes)
+            except (TypeError, ValueError):
+                minutes = 10
+            minutes = max(1, min(240, minutes))
+            sets.append("ops_idle_lock_minutes = %s")
+            params.append(minutes)
+
+        if not sets:
+            return self.get_ops_user_security_preferences(user_id)
+
+        sets.append("ops_security_prefs_updated_at = NOW()")
+        params.append(int(user_id))
+
+        self.execute_sql(
+            f"""
+            UPDATE public.users
+            SET {", ".join(sets)}
+            WHERE id = %s;
+            """,
+            tuple(params),
+        )
+
+        return self.get_ops_user_security_preferences(user_id)
+
+    def is_ops_signin_otp_required(self, user_id: int) -> bool:
+        """True only when the user ticked sign-in OTP in Nexus settings."""
+        return bool(
+            self.get_ops_user_security_preferences(user_id).get(
+                "otp_enabled", False
+            )
+        )
+
+    def is_ops_session_lock_required(self, user_id: int) -> bool:
+        """True only when the user ticked idle lock in Nexus settings."""
+        return bool(
+            self.get_ops_user_security_preferences(user_id).get(
+                "session_lock_enabled", False
+            )
+        )
+
+    def get_ops_idle_lock_minutes(self, user_id: int) -> int:
+        try:
+            minutes = int(
+                self.get_ops_user_security_preferences(user_id).get(
+                    "idle_lock_minutes"
+                ) or 10
+            )
+        except (TypeError, ValueError):
+            minutes = 10
+        return max(1, min(240, minutes))
+
+    def create_ops_otp_challenge(
+        self,
+        user_id: int,
+        company_id: int,
+        purpose: str,
+        email: str,
+    ) -> Dict[str, Any]:
+        """
+        Create (and email) a 6-digit verification code for FinSage Nexus.
+        purpose: 'signin' or 'session_unlock' (matches the shared
+        auth_otp_challenges CHECK constraint). Enforces a 60-second
+        resend window with the same message the accounting app uses.
+        """
+        if purpose not in ("signin", "session_unlock"):
+            purpose = "signin"
+
+        # Resend limiter — same wording as the accounting app so the UX
+        # is consistent across products.
+        last = self.fetch_one(
+            """
+            SELECT last_sent_at, (NOW() - last_sent_at) AS age
+            FROM public.auth_otp_challenges
+            WHERE user_id = %s
+              AND purpose = %s
+              AND product = 'finsage_nexus'
+              AND consumed_at IS NULL
+            ORDER BY created_at DESC
+            LIMIT 1;
+            """,
+            (int(user_id), purpose),
+        )
+        if last and last.get("last_sent_at"):
+            age = last.get("age") or timedelta(0)
+            if age.total_seconds() < self._OPS_OTP_RESEND_SECONDS:
+                raise ValueError(
+                    "Please wait before requesting another verification code."
+                )
+
+        code = f"{secrets.randbelow(1000000):06d}"
+        challenge_id = str(uuid.uuid4())
+
+        self.execute_sql(
+            """
+            INSERT INTO public.auth_otp_challenges
+                (id, user_id, purpose, otp_hash, attempts,
+                 expires_at, last_sent_at, product)
+            VALUES (%s::uuid, %s, %s, %s, 0,
+                    NOW() + make_interval(mins => %s), NOW(),
+                    'finsage_nexus');
+            """,
+            (
+                challenge_id,
+                int(user_id),
+                purpose,
+                hashlib.sha256(code.encode()).hexdigest(),
+                self._OPS_OTP_TTL_MINUTES,
+            ),
+        )
+
+        # Older unconsumed challenges for the same purpose are dead now.
+        self.execute_sql(
+            """
+            UPDATE public.auth_otp_challenges
+            SET consumed_at = NOW()
+            WHERE user_id = %s
+              AND purpose = %s
+              AND product = 'finsage_nexus'
+              AND consumed_at IS NULL
+              AND id <> %s::uuid;
+            """,
+            (int(user_id), purpose, challenge_id),
+        )
+
+        try:
+            send_company_mail(
+                company_id=int(company_id),
+                to_email=email,
+                subject="Your FinSage Nexus verification code",
+                html_body=(
+                    "<p>Your FinSage Nexus verification code is:</p>"
+                    f"<p style='font-size:24px;font-weight:bold;'>{code}</p>"
+                    f"<p>This code expires in {self._OPS_OTP_TTL_MINUTES} "
+                    "minutes. If you did not request it, you can safely "
+                    "ignore this email.</p>"
+                ),
+            )
+        except Exception as mail_err:
+            # Don't leave a live challenge the user can never receive.
+            self.execute_sql(
+                "DELETE FROM public.auth_otp_challenges WHERE id=%s::uuid;",
+                (challenge_id,),
+            )
+            raise RuntimeError(
+                f"Could not send the verification email: {mail_err}"
+            ) from mail_err
+
+        return {
+            "challenge_id": challenge_id,
+            "purpose": purpose,
+            "expires_in": self._OPS_OTP_TTL_MINUTES * 60,
+            "resend_after": self._OPS_OTP_RESEND_SECONDS,
+            "sent_to": email,
+        }
+
+    def verify_ops_otp_challenge(self, challenge_id: str, code: str) -> bool:
+        """Check a Nexus verification code; consumes it on success."""
+        row = self.fetch_one(
+            """
+            SELECT otp_hash, attempts, expires_at, consumed_at
+            FROM public.auth_otp_challenges
+            WHERE id = %s::uuid
+              AND product = 'finsage_nexus'
+            LIMIT 1;
+            """,
+            (str(challenge_id),),
+        )
+        if not row:
+            return False
+        if row.get("consumed_at"):
+            return False
+        if int(row.get("attempts") or 0) >= self._OPS_OTP_MAX_ATTEMPTS:
+            return False
+        if row.get("expires_at") and row["expires_at"] < datetime.now(timezone.utc):
+            return False
+
+        expected = str(row.get("otp_hash") or "")
+        provided = hashlib.sha256(str(code).strip().encode()).hexdigest()
+        ok = secrets.compare_digest(expected, provided)
+
+        if ok:
+            self.execute_sql(
+                """
+                UPDATE public.auth_otp_challenges
+                SET consumed_at = NOW()
+                WHERE id = %s::uuid;
+                """,
+                (str(challenge_id),),
+            )
+        else:
+            self.execute_sql(
+                """
+                UPDATE public.auth_otp_challenges
+                SET attempts = attempts + 1
+                WHERE id = %s::uuid;
+                """,
+                (str(challenge_id),),
+            )
+        return bool(ok)
+
     def clear_reset_token(self, email: str) -> None:
         with self._conn_cursor() as (_c, cur):
             cur.execute("""

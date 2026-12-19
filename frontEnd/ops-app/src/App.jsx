@@ -1,6 +1,8 @@
 import {BrowserRouter,Navigate,Route,Routes} from "react-router-dom";
 import {getCompanyId,getToken} from "./api/api";
 
+import SecurityGuard from "./components/settings/SecurityGuard";
+
 import SignInPage from "./pages/SignInPage";
 import AcceptInvitePage from "./pages/AcceptInvitePage";
 import SetupPage from "./pages/SetupPage";
@@ -159,6 +161,10 @@ export default function App(){
 
         <Route path="*" element={<Navigate to="/" replace/>}/>
       </Routes>
+
+      {/* Idle session lock — inert unless the user enabled it in
+          Settings > My account > Security (default OFF). */}
+      <SecurityGuard/>
     </BrowserRouter>
   );
 }

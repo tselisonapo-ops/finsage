@@ -4141,10 +4141,24 @@ def _finalize_signin_session(
             "dashboards": dashboards,
             "default_dashboard": default_dashboard,
             # Surface the user's security preferences so the client
-            # can configure its idle-lock engine immediately.
-            "otp_enabled": bool(user.get("otp_enabled", True)),
-            "session_lock_enabled": bool(user.get("session_lock_enabled", True)),
-            "idle_lock_minutes": int(user.get("idle_lock_minutes") or 10),
+            # can configure its idle-lock engine immediately. Nexus
+            # sign-ins carry the Nexus flags (ops_* columns, default
+            # OFF); accounting carries the original flags (default ON).
+            "otp_enabled": (
+                db_service.is_ops_signin_otp_required(user_id)
+                if is_ops_signin
+                else bool(user.get("otp_enabled", True))
+            ),
+            "session_lock_enabled": (
+                db_service.is_ops_session_lock_required(user_id)
+                if is_ops_signin
+                else bool(user.get("session_lock_enabled", True))
+            ),
+            "idle_lock_minutes": (
+                db_service.get_ops_idle_lock_minutes(user_id)
+                if is_ops_signin
+                else int(user.get("idle_lock_minutes") or 10)
+            ),
         },
     }
 
@@ -4542,10 +4556,14 @@ def api_auth_signin():
         # =========================================================
         # OPTIONAL OTP STEP
         #
-        # If the user has explicitly turned OFF OTP for sign-in
-        # (security preferences -> otp_enabled = False) AND the
-        # password is NOT expired, we issue the JWT directly and
-        # skip the email OTP challenge entirely.
+        # FinSage Nexus gates the sign-in OTP on its own per-user
+        # flag (ops_* columns on public.users, DEFAULT OFF — unticked
+        # in Nexus Settings > My account > Security). FinSage
+        # Accounting keeps the original otp_enabled flag (default ON).
+        #
+        # If the effective flag is OFF AND the password is NOT
+        # expired, we issue the JWT directly and skip the email OTP
+        # challenge entirely.
         #
         # Password-expiry flow ALWAYS requires an OTP challenge,
         # because that OTP is also used to authorize the password
@@ -4556,7 +4574,10 @@ def api_auth_signin():
         #   auth_trusted_devices for this user/product, OTP must
         #   be enforced regardless of otp_enabled.
         # =========================================================
-        _user_otp_enabled = bool(user.get("otp_enabled", True))
+        if is_ops_signin:
+            _user_otp_enabled = db_service.is_ops_signin_otp_required(user_id)
+        else:
+            _user_otp_enabled = bool(user.get("otp_enabled", True))
 
         # Track device fingerprint for the upcoming "different device"
         # enforcement. Currently only used for the new-device alert.
@@ -5143,9 +5164,21 @@ def api_auth_signin_verify_otp():
                 "allowed_company_ids": allowed_company_ids,
                 "dashboards": dashboards,
                 "default_dashboard": default_dashboard,
-                "otp_enabled": bool(user.get("otp_enabled", True)),
-                "session_lock_enabled": bool(user.get("session_lock_enabled", True)),
-                "idle_lock_minutes": int(user.get("idle_lock_minutes") or 10),
+                "otp_enabled": (
+                    db_service.is_ops_signin_otp_required(user_id)
+                    if is_ops_signin
+                    else bool(user.get("otp_enabled", True))
+                ),
+                "session_lock_enabled": (
+                    db_service.is_ops_session_lock_required(user_id)
+                    if is_ops_signin
+                    else bool(user.get("session_lock_enabled", True))
+                ),
+                "idle_lock_minutes": (
+                    db_service.get_ops_idle_lock_minutes(user_id)
+                    if is_ops_signin
+                    else int(user.get("idle_lock_minutes") or 10)
+                ),
             },
         })
         resp.status_code = 200

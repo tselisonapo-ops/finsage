@@ -1,6 +1,6 @@
 
-import {useState, useEffect} from "react";
-import {ArrowLeft,Eye,EyeOff,LockKeyhole,Sparkles} from "lucide-react";
+import {useState, useEffect, useRef} from "react";
+import {ArrowLeft,Eye,EyeOff,LockKeyhole,Sparkles,ShieldCheck} from "lucide-react";
 import {useNavigate, useLocation} from "react-router-dom";
 import {authApi,opsApi,setSession,toRouterPath} from "../api/api";
 
@@ -12,6 +12,18 @@ export default function SignInPage(){
   const [show,setShow]=useState(false);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
+
+  // Sign-in verification code (OTP) step. Only shown when the backend
+  // answers the Nexus signin with {otp_required:true,challenge_id} —
+  // i.e. the user enabled it in Settings > My account > Security
+  // (default OFF, FinSage Nexus ships unticked).
+  const [challenge,setChallenge]=useState(null);
+  const [code,setCode]=useState("");
+  const [otpError,setOtpError]=useState("");
+  const [verifying,setVerifying]=useState(false);
+  const [resending,setResending]=useState(false);
+  const [resendIn,setResendIn]=useState(0);
+  const otpInputRef=useRef(null);
 
   // Check for next parameter in URL (from token expiration redirect)
   useEffect(() => {
@@ -26,6 +38,49 @@ export default function SignInPage(){
     }
   }, [location.search]);
 
+  // Resend countdown for the verification code.
+  useEffect(() => {
+    if(!challenge||resendIn<=0) return;
+    const t=setTimeout(()=>setResendIn(v=>v-1),1000);
+    return ()=>clearTimeout(t);
+  },[challenge,resendIn]);
+
+  useEffect(() => {
+    if(challenge&&otpInputRef.current) otpInputRef.current.focus();
+  },[challenge]);
+
+  async function completeSignin(data){
+    const token=data.token;
+    const companyId=
+      data.user?.primary_company_id ||
+      data.user?.company_id;
+
+    if(!token)
+      throw new Error("No authentication token returned.");
+
+    if(!companyId)
+      throw new Error("No primary company is linked to this account.");
+
+    setSession(token,companyId);
+
+    const ctx=await opsApi.session(companyId);
+
+    // Check for intended destination from token expiration
+    const intendedDest = localStorage.getItem("ops:intended_destination");
+    if (intendedDest) {
+      localStorage.removeItem("ops:intended_destination");
+      // nav() is basename-aware ("/ops" in prod) — the destination must
+      // be router-relative, hence toRouterPath.
+      nav(toRouterPath(intendedDest), {replace:true});
+      return;
+    }
+
+    nav(
+      ctx.settings?.setup_completed?"/":"/setup",
+      {replace:true}
+    );
+  }
+
   async function submit(e){
     e.preventDefault();
     setError("");
@@ -33,35 +88,16 @@ export default function SignInPage(){
 
     try{
       const data=await authApi.signin(email,password);
-      const token=data.token;
-      const companyId=
-        data.user?.primary_company_id ||
-        data.user?.company_id;
 
-      if(!token)
-        throw new Error("No authentication token returned.");
-
-      if(!companyId)
-        throw new Error("No primary company is linked to this account.");
-
-      setSession(token,companyId);
-
-      const ctx=await opsApi.session(companyId);
-
-      // Check for intended destination from token expiration
-      const intendedDest = localStorage.getItem("ops:intended_destination");
-      if (intendedDest) {
-        localStorage.removeItem("ops:intended_destination");
-        // nav() is basename-aware ("/ops" in prod) — the destination must
-        // be router-relative, hence toRouterPath.
-        nav(toRouterPath(intendedDest), {replace:true});
+      if(data.otp_required&&data.challenge_id){
+        setChallenge(data.challenge_id);
+        setCode("");
+        setOtpError("");
+        setResendIn(data.resend_after||60);
         return;
       }
 
-      nav(
-        ctx.settings?.setup_completed?"/":"/setup",
-        {replace:true}
-      );
+      await completeSignin(data);
 
     }catch(err){
       if(err.status===403)
@@ -71,6 +107,132 @@ export default function SignInPage(){
     }finally{
       setBusy(false);
     }
+  }
+
+  async function verifyOtp(e){
+    e.preventDefault();
+    if(!challenge||!code.trim()) return;
+    setOtpError("");
+    setVerifying(true);
+
+    try{
+      const data=await authApi.verifySigninOtp(challenge,code.trim());
+      await completeSignin(data);
+    }catch(err){
+      setOtpError(err.message||"Could not verify the code.");
+    }finally{
+      setVerifying(false);
+    }
+  }
+
+  async function resendOtp(){
+    if(resendIn>0||resending) return;
+    setResending(true);
+    setOtpError("");
+
+    try{
+      // The backend has no separate resend endpoint; requesting a new
+      // challenge re-runs the signin check. The 60-second limiter is
+      // enforced server-side ("Please wait before requesting another
+      // verification code.").
+      const data=await authApi.signin(email,password);
+      if(data.otp_required&&data.challenge_id){
+        setChallenge(data.challenge_id);
+        setResendIn(data.resend_after||60);
+      }else if(data.token){
+        // OTP flag was turned off between steps.
+        setChallenge(null);
+        await completeSignin(data);
+      }
+    }catch(err){
+      setOtpError(err.message||"Could not resend the code.");
+    }finally{
+      setResending(false);
+    }
+  }
+
+  if(challenge){
+    return (
+      <main className="auth-page">
+        <section className="auth-brand">
+          <div className="brand-mark"><Sparkles size={26}/></div>
+          <div>
+            <span className="eyebrow">FINSPHERE</span>
+            <h1>Work flows better<br/>when everyone is aligned.</h1>
+            <p>
+              Requests, approvals, procurement and internal operations —
+              connected to your financial system.
+            </p>
+          </div>
+
+          <div className="auth-feature-card">
+            <span className="status-dot"/>
+            <div>
+              <strong>FinSage Nexus</strong>
+              <small>Internal Operations Workspace</small>
+            </div>
+          </div>
+        </section>
+
+        <section className="auth-panel">
+          <a className="back-link" href="https://finspheresolutions.com">
+            <ArrowLeft size={16}/> Home
+          </a>
+
+          <form className="auth-form" onSubmit={verifyOtp}>
+            <div className="form-heading">
+              <div className="mini-icon"><ShieldCheck size={20}/></div>
+              <h2>Verify it's you</h2>
+              <p>
+                We emailed a 6-digit verification code to
+                {" "}<strong>{email}</strong>. Enter it to continue.
+              </p>
+            </div>
+
+            <label>Verification code</label>
+            <input
+              ref={otpInputRef}
+              type="text"
+              inputMode="numeric"
+              autoComplete="one-time-code"
+              value={code}
+              onChange={e=>setCode(e.target.value.replace(/\D/g,"").slice(0,6))}
+              placeholder="••••••"
+              required
+            />
+
+            {otpError&&<div className="alert error">{otpError}</div>}
+
+            <button className="primary-btn wide" disabled={verifying||code.length<6}>
+              {verifying?"Verifying...":"Verify and sign in"}
+            </button>
+
+            <button
+              type="button"
+              className="center-link"
+              style={{background:"none",border:"none",cursor:"pointer"}}
+              onClick={resendOtp}
+              disabled={resendIn>0||resending}
+            >
+              {resending
+                ?"Sending..."
+                :resendIn>0
+                  ?`Resend code in ${resendIn}s`
+                  :"Resend code"}
+            </button>
+
+            <button
+              type="button"
+              className="center-link"
+              style={{background:"none",border:"none",cursor:"pointer"}}
+              onClick={()=>{setChallenge(null);setCode("");setOtpError("");}}
+            >
+              Back to sign in
+            </button>
+          </form>
+        </section>
+      </main>
+    );
   }
 
   return (

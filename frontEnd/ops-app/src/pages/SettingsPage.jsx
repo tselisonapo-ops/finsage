@@ -6,6 +6,7 @@ import "./SettingsPage.css";
 import "./../components/settings/SettingsSections.css";
 
 import CompanyProfileSettings from "../components/settings/CompanyProfileSettings";
+import MySecuritySettings from "../components/settings/MySecuritySettings";
 import OperationsSettings from "../components/settings/OperationsSettings";
 import BudgetControlsSettings from "../components/settings/BudgetControlsSettings";
 import ProcurementSettings from "../components/settings/ProcurementSettings";
@@ -13,6 +14,12 @@ import {getCompanyId,opsApi} from "../api/api";
 import Shell from "../components/Shell";
 
 const sections=[
+  {
+    group:"My account",
+    items:[
+      {key:"security",label:"Security",icon:"🛡️"},
+    ],
+  },
   {
     group:"Company",
     items:[
@@ -49,6 +56,10 @@ const sections=[
 ];
 
 const sectionMeta={
+  security:{
+    title:"Security",
+    description:"Sign-in verification codes and idle session lock for your FinSage Nexus account. Both start off.",
+  },
   profile:{
     title:"Company Profile",
     description:"Manage the company information used throughout FinSage.",
@@ -167,6 +178,10 @@ export default function SettingsPage(){
             </div>
           </div>
 
+
+          {section==="security"&&(
+            <MySecuritySettings/>
+          )}
 
           {section==="profile"&&(
             <CompanyProfileSettings/>
