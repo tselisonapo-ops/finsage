@@ -10,7 +10,7 @@ import MySecuritySettings from "../components/settings/MySecuritySettings";
 import OperationsSettings from "../components/settings/OperationsSettings";
 import BudgetControlsSettings from "../components/settings/BudgetControlsSettings";
 import ProcurementSettings from "../components/settings/ProcurementSettings";
-import {getCompanyId,opsApi} from "../api/api";
+import {getCompanyId,opsApi,getAccessLevel} from "../api/api";
 import Shell from "../components/Shell";
 
 const sections=[
@@ -93,7 +93,16 @@ const sectionMeta={
 export default function SettingsPage(){
   const navigate=useNavigate();
   const companyId=getCompanyId();
-  const [section,setSection]=useState("email");
+
+  // Self-service members (no FinSage accounting role / explicit OPS
+  // grant) only get their user account page: Settings > My account.
+  const selfService=getAccessLevel()==="self_service";
+
+  const visibleSections=selfService
+    ?sections.filter(group=>group.group==="My account")
+    :sections;
+
+  const [section,setSection]=useState(selfService?"security":"email");
   const meta=sectionMeta[section];
 
   // Session context for the app sidenav (<Shell>) so settings
@@ -136,7 +145,7 @@ export default function SettingsPage(){
 
         <aside className="settings-sidebar">
 
-          {sections.map(group=>(
+          {visibleSections.map(group=>(
             <div
               className="settings-nav-group"
               key={group.group}

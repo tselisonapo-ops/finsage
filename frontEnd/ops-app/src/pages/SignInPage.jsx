@@ -2,7 +2,7 @@
 import {useState, useEffect, useRef} from "react";
 import {ArrowLeft,Eye,EyeOff,LockKeyhole,Sparkles,ShieldCheck} from "lucide-react";
 import {useNavigate, useLocation} from "react-router-dom";
-import {authApi,opsApi,setSession,toRouterPath} from "../api/api";
+import {authApi,opsApi,setSession,setAccessLevel,toRouterPath} from "../api/api";
 
 export default function SignInPage(){
   const nav=useNavigate();
@@ -65,6 +65,11 @@ export default function SignInPage(){
 
     const ctx=await opsApi.session(companyId);
 
+    // Persist the access level resolved by the backend ("full" or
+    // "self_service") so route guards and the sidenav can filter what
+    // this user may see.
+    setAccessLevel(ctx?.ops_access_level || "full");
+
     // Check for intended destination from token expiration
     const intendedDest = localStorage.getItem("ops:intended_destination");
     if (intendedDest) {
@@ -72,6 +77,14 @@ export default function SignInPage(){
       // nav() is basename-aware ("/ops" in prod) — the destination must
       // be router-relative, hence toRouterPath.
       nav(toRouterPath(intendedDest), {replace:true});
+      return;
+    }
+
+    // Self-service members only see HR self-service, Requests and My
+    // Account — land them on their Requests page instead of the
+    // full-access overview dashboard or the setup wizard.
+    if(ctx?.ops_access_level==="self_service"){
+      nav("/requests",{replace:true});
       return;
     }
 

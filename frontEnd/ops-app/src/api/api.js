@@ -12,6 +12,12 @@ export const COMPANY_KEY = "finsphere_company_id";
 // Timestamp of when the current access token was minted (set by
 // setSession/refresh). Drives the proactive-refresh timer.
 export const ISSUED_AT_KEY = "finsphere_token_issued_at";
+// FinSage Nexus access level for the signed-in user, as resolved by
+// the backend (ops_access.py): "full" (accounting roles / explicit OPS
+// grants) or "self_service" (HR self-service, own Requests and the
+// user account page only). A missing key defaults to "full" so
+// sessions created before this field existed keep working.
+export const ACCESS_LEVEL_KEY = "finsphere_ops_access_level";
 
 // ============================================================
 // SESSION HELPERS
@@ -28,10 +34,35 @@ export function setSession(token, companyId) {
   if (companyId) localStorage.setItem(COMPANY_KEY, String(companyId));
 }
 
+// ============================================================
+// ACCESS LEVEL HELPERS (FinSage Nexus)
+// -----------------------------------------------------------
+// The backend resolves every OPS member into either "full" access
+// (FinSage accounting roles: owner, admin, cfo, manager, senior,
+// accountant, clerk, bookkeeper — or an explicit OPS grant) or
+// "self_service" (HR self-service + own Requests + user account
+// page). The level is stored at sign-in and used by the route
+// guards (App.jsx) and the sidenav filter (Shell.jsx).
+// ============================================================
+
+export function setAccessLevel(level) {
+  if (level) localStorage.setItem(ACCESS_LEVEL_KEY, String(level));
+  else localStorage.removeItem(ACCESS_LEVEL_KEY);
+}
+
+export function getAccessLevel() {
+  return localStorage.getItem(ACCESS_LEVEL_KEY) || "full";
+}
+
+export function isSelfServiceSession() {
+  return getAccessLevel() === "self_service";
+}
+
 export function clearSession() {
   localStorage.removeItem(TOKEN_KEY);
   localStorage.removeItem(COMPANY_KEY);
   localStorage.removeItem(ISSUED_AT_KEY);
+  localStorage.removeItem(ACCESS_LEVEL_KEY);
 }
 
 // ============================================================

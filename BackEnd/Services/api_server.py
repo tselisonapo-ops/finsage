@@ -261,6 +261,11 @@ from BackEnd.Services.routes.data_migration_routes import data_migration_bp
 from BackEnd.Services.routes.ias41_routes import ias41_bp
 from BackEnd.Services.routes.corporate_structure import corporate_structure_bp
 from BackEnd.Services.routes.ops_routes import ops_bp
+from BackEnd.Services.ops_access import (
+    resolve_ops_membership,
+    compute_ops_access,
+    user_can_enter_ops,
+)
 from BackEnd.Services.routes.payroll_disclosure_routes import (
     payroll_disclosure_bp,
 )
@@ -3779,61 +3784,18 @@ def _finalize_signin_session(
     primary_mem = None
 
     if is_ops_signin:
-        primary_mem = db_service.fetch_one(
-            """
-            SELECT
-                cu.company_id,
-                cu.role,
-                cu.access_scope,
-                cu.membership_kind,
-                cu.is_primary,
-                cu.product_access,
-                cu.ops_is_active
-            FROM public.company_users cu
-            WHERE cu.user_id = %s
-              AND cu.is_active = TRUE
-              AND cu.is_primary = TRUE
-              AND COALESCE(cu.access_scope, 'core') = 'core'
-            ORDER BY
-                CASE WHEN cu.membership_kind = 'primary'
-                     THEN 0 ELSE 1 END,
-                cu.company_id
-            LIMIT 1
-            """,
-            (user_id,),
-        )
-
-        if not primary_mem:
-            primary_mem = db_service.fetch_one(
-                """
-                SELECT
-                    cu.company_id,
-                    cu.role,
-                    cu.access_scope,
-                    cu.membership_kind,
-                    cu.is_primary,
-                    cu.product_access,
-                    cu.ops_is_active
-                FROM public.company_users cu
-                JOIN public.companies c
-                  ON c.id = cu.company_id
-                WHERE cu.user_id = %s
-                  AND cu.is_active = TRUE
-                  AND COALESCE(cu.access_scope, 'core') = 'core'
-                  AND (
-                      c.owner_user_id = cu.user_id
-                      OR cu.membership_kind = 'primary'
-                  )
-                ORDER BY
-                    CASE WHEN c.owner_user_id = cu.user_id
-                         THEN 0 ELSE 1 END,
-                    CASE WHEN cu.membership_kind = 'primary'
-                         THEN 0 ELSE 1 END,
-                    cu.company_id
-                LIMIT 1
-                """,
-                (user_id,),
-            )
+        # =====================================================
+        # FinSage Nexus company resolution (auto-pick).
+        #
+        # Any active core-scope membership qualifies -- the user no
+        # longer has to be the PRIMARY owner of the company. The
+        # preference order lives in ops_access.resolve_ops_membership:
+        #   1. is_primary membership
+        #   2. owned company / membership_kind = 'primary'
+        #   3. first active core-scope membership (regular members)
+        #   4. legacy owner without a company_users row
+        # =====================================================
+        primary_mem = resolve_ops_membership(user_id)
     else:
         memberships = db_service.fetch_all(
             """
@@ -3912,6 +3874,8 @@ def _finalize_signin_session(
         else None
     )
 
+    ops_access_level = None
+
     if is_ops_signin:
         if not company_id:
             raise PermissionError({
@@ -3919,11 +3883,30 @@ def _finalize_signin_session(
                 "code": "OPS_NO_PRIMARY_COMPANY",
             })
 
-        if not db_service.user_has_ops_access(company_id, user_id):
+        # =====================================================
+        # FinSage Nexus access level (full vs self-service).
+        #
+        # Full access: FinSage accounting roles (owner, admin, cfo,
+        # manager, senior, accountant, clerk, bookkeeper) and users
+        # with an explicit OPS permission configuration.
+        # Self-service: everybody else -- HR self-service + own
+        # requests + user account page only.
+        # =====================================================
+        ops_access_ctx = compute_ops_access(company_id, user_id)
+
+        if ops_access_ctx is None and not user_can_enter_ops(
+            company_id, user_id
+        ):
             raise PermissionError({
                 "error": "Your account does not have FinSage Nexus access.",
                 "code": "OPS_ACCESS_DENIED",
             })
+
+        ops_access_level = (
+            ops_access_ctx.get("level")
+            if ops_access_ctx
+            else "self_service"
+        )
 
     if primary_mem:
         user_role = normalize_role(primary_mem.get("role") or base_role)
@@ -4140,6 +4123,15 @@ def _finalize_signin_session(
             "allowed_company_ids": allowed_company_ids,
             "dashboards": dashboards,
             "default_dashboard": default_dashboard,
+            # FinSage Nexus access level: "full" (accounting roles /
+            # explicit OPS grants) or "self_service" (HR self-service,
+            # own requests and account page only).
+            "ops_access_level": (
+                ops_access_level if is_ops_signin else None
+            ),
+            "ops_self_service": (
+                bool(is_ops_signin and ops_access_level == "self_service")
+            ),
             # Surface the user's security preferences so the client
             # can configure its idle-lock engine immediately. Nexus
             # sign-ins carry the Nexus flags (ops_* columns, default
@@ -4272,69 +4264,19 @@ def api_auth_signin():
             # FinSage Nexus SIGN-IN
             # Always enter the user's OWN/native company.
             # Never begin FinSage Nexus inside a delegated client workspace.
+            #
+            # Company resolution is now AUTO-PICK via
+            # ops_access.resolve_ops_membership: any active core-scope
+            # membership qualifies (primary first, then owned/primary
+            # kind, then the first remaining membership). Regular
+            # members no longer fail with OPS_NO_PRIMARY_COMPANY.
             # =========================================================
-            primary_mem = db_service.fetch_one(
-                """
-                SELECT
-                    cu.company_id,
-                    cu.role,
-                    cu.access_scope,
-                    cu.membership_kind,
-                    cu.is_primary,
-                    cu.product_access,
-                    cu.ops_is_active
-                FROM public.company_users cu
-                WHERE cu.user_id=%s
-                AND cu.is_active=TRUE
-                AND cu.is_primary=TRUE
-                AND COALESCE(cu.access_scope,'core')='core'
-                ORDER BY
-                    CASE
-                        WHEN cu.membership_kind='primary' THEN 0
-                        ELSE 1
-                    END,
-                    cu.company_id
-                LIMIT 1;
-                """,
-                (user_id,),
-            )
+            primary_mem = resolve_ops_membership(user_id)
 
             current_app.logger.info(
-                "[AUTH] 2 - primary membership: %s",
+                "[AUTH] 2 - ops membership: %s",
                 primary_mem,
             )
-
-
-            # Legacy/fallback users may not yet have is_primary correctly set.
-            if not primary_mem:
-                primary_mem = db_service.fetch_one(
-                    """
-                    SELECT
-                        cu.company_id,
-                        cu.role,
-                        cu.access_scope,
-                        cu.membership_kind,
-                        cu.is_primary,
-                        cu.product_access,
-                        cu.ops_is_active
-                    FROM public.company_users cu
-                    JOIN public.companies c
-                    ON c.id=cu.company_id
-                    WHERE cu.user_id=%s
-                    AND cu.is_active=TRUE
-                    AND COALESCE(cu.access_scope,'core')='core'
-                    AND (
-                            c.owner_user_id=cu.user_id
-                            OR cu.membership_kind='primary'
-                    )
-                    ORDER BY
-                        CASE WHEN c.owner_user_id=cu.user_id THEN 0 ELSE 1 END,
-                        CASE WHEN cu.membership_kind='primary' THEN 0 ELSE 1 END,
-                        cu.company_id
-                    LIMIT 1;
-                    """,
-                    (user_id,),
-                )
 
         else:
 
@@ -4456,18 +4398,33 @@ def api_auth_signin():
                     "code":"OPS_NO_PRIMARY_COMPANY",
                 }),403
 
-            ops_access = db_service.user_has_ops_access(
+            # =====================================================
+            # FinSage Nexus access level (full vs self-service).
+            # Full: FinSage accounting roles + explicit OPS grants.
+            # Self-service: everyone else -- HR self-service, own
+            # requests and the user account page only.
+            # =====================================================
+            ops_access_ctx = compute_ops_access(company_id, user_id)
+
+            if ops_access_ctx is None and not user_can_enter_ops(
                 company_id,
                 user_id,
-            )
-
-            if not ops_access:
+            ):
                 return jsonify({
                     "error":"Your account does not have FinSage Nexus access.",
                     "code":"OPS_ACCESS_DENIED",
                     "company_id":company_id,
                 }),403
-    
+
+            ops_access_level = (
+                ops_access_ctx.get("level")
+                if ops_access_ctx
+                else "self_service"
+            )
+
+        else:
+            ops_access_level = None
+
         if primary_mem:
             user_role=normalize_role(
                 primary_mem.get("role") or base_role
@@ -4780,61 +4737,12 @@ def api_auth_signin_verify_otp():
         primary_mem = None
 
         if is_ops_signin:
-            primary_mem = db_service.fetch_one(
-                """
-                SELECT
-                    cu.company_id,
-                    cu.role,
-                    cu.access_scope,
-                    cu.membership_kind,
-                    cu.is_primary,
-                    cu.product_access,
-                    cu.ops_is_active
-                FROM public.company_users cu
-                WHERE cu.user_id = %s
-                  AND cu.is_active = TRUE
-                  AND cu.is_primary = TRUE
-                  AND COALESCE(cu.access_scope, 'core') = 'core'
-                ORDER BY
-                    CASE WHEN cu.membership_kind = 'primary'
-                         THEN 0 ELSE 1 END,
-                    cu.company_id
-                LIMIT 1
-                """,
-                (user_id,),
-            )
-
-            if not primary_mem:
-                primary_mem = db_service.fetch_one(
-                    """
-                    SELECT
-                        cu.company_id,
-                        cu.role,
-                        cu.access_scope,
-                        cu.membership_kind,
-                        cu.is_primary,
-                        cu.product_access,
-                        cu.ops_is_active
-                    FROM public.company_users cu
-                    JOIN public.companies c
-                      ON c.id = cu.company_id
-                    WHERE cu.user_id = %s
-                      AND cu.is_active = TRUE
-                      AND COALESCE(cu.access_scope, 'core') = 'core'
-                      AND (
-                          c.owner_user_id = cu.user_id
-                          OR cu.membership_kind = 'primary'
-                      )
-                    ORDER BY
-                        CASE WHEN c.owner_user_id = cu.user_id
-                             THEN 0 ELSE 1 END,
-                        CASE WHEN cu.membership_kind = 'primary'
-                             THEN 0 ELSE 1 END,
-                        cu.company_id
-                    LIMIT 1
-                    """,
-                    (user_id,),
-                )
+            # =====================================================
+            # FinSage Nexus company resolution (auto-pick).
+            # Any active core-scope membership qualifies -- the user
+            # no longer has to be the PRIMARY owner of the company.
+            # =====================================================
+            primary_mem = resolve_ops_membership(user_id)
 
         else:
             memberships = db_service.fetch_all(
@@ -4914,6 +4822,8 @@ def api_auth_signin_verify_otp():
             else None
         )
 
+        ops_access_level = None
+
         if is_ops_signin:
             if not company_id:
                 return jsonify({
@@ -4921,11 +4831,24 @@ def api_auth_signin_verify_otp():
                     "code": "OPS_NO_PRIMARY_COMPANY",
                 }), 403
 
-            if not db_service.user_has_ops_access(company_id, user_id):
+            # Full vs self-service: FinSage accounting roles and
+            # explicit OPS grants are full access; everyone else is
+            # self-service (HR self-service, own requests, account).
+            ops_access_ctx = compute_ops_access(company_id, user_id)
+
+            if ops_access_ctx is None and not user_can_enter_ops(
+                company_id, user_id
+            ):
                 return jsonify({
                     "error": "Your account does not have FinSage Nexus access.",
                     "code": "OPS_ACCESS_DENIED",
                 }), 403
+
+            ops_access_level = (
+                ops_access_ctx.get("level")
+                if ops_access_ctx
+                else "self_service"
+            )
 
         if primary_mem:
             user_role = normalize_role(primary_mem.get("role") or base_role)
@@ -5164,6 +5087,15 @@ def api_auth_signin_verify_otp():
                 "allowed_company_ids": allowed_company_ids,
                 "dashboards": dashboards,
                 "default_dashboard": default_dashboard,
+                # FinSage Nexus access level: "full" (accounting roles /
+                # explicit OPS grants) or "self_service" (HR self-service,
+                # own requests and account page only).
+                "ops_access_level": (
+                    ops_access_level if is_ops_signin else None
+                ),
+                "ops_self_service": (
+                    bool(is_ops_signin and ops_access_level == "self_service")
+                ),
                 "otp_enabled": (
                     db_service.is_ops_signin_otp_required(user_id)
                     if is_ops_signin
@@ -6143,26 +6075,10 @@ def api_force_change_password():
         user_type = str(user.get("user_type") or "Enterprise").strip()
 
         if is_ops_signin:
-            primary_mem = db_service.fetch_one(
-                """SELECT cu.company_id, cu.role, cu.access_scope, cu.membership_kind,
-                          cu.is_primary, cu.product_access, cu.ops_is_active
-                   FROM public.company_users cu
-                   WHERE cu.user_id = %s AND cu.is_active = TRUE AND cu.is_primary = TRUE
-                     AND COALESCE(cu.access_scope, 'core') = 'core'
-                   ORDER BY CASE WHEN cu.membership_kind = 'primary' THEN 0 ELSE 1 END, cu.company_id
-                   LIMIT 1""", (user_id,))
-            if not primary_mem:
-                primary_mem = db_service.fetch_one(
-                    """SELECT cu.company_id, cu.role, cu.access_scope, cu.membership_kind,
-                              cu.is_primary, cu.product_access, cu.ops_is_active
-                       FROM public.company_users cu
-                       JOIN public.companies c ON c.id = cu.company_id
-                       WHERE cu.user_id = %s AND cu.is_active = TRUE
-                         AND COALESCE(cu.access_scope, 'core') = 'core'
-                         AND (c.owner_user_id = cu.user_id OR cu.membership_kind = 'primary')
-                       ORDER BY CASE WHEN c.owner_user_id = cu.user_id THEN 0 ELSE 1 END,
-                                CASE WHEN cu.membership_kind = 'primary' THEN 0 ELSE 1 END, cu.company_id
-                       LIMIT 1""", (user_id,))
+            # FinSage Nexus company resolution (auto-pick): any active
+            # core-scope membership qualifies -- the user no longer has
+            # to be the PRIMARY owner of the company.
+            primary_mem = resolve_ops_membership(user_id)
         else:
             memberships = db_service.fetch_all(
                 "SELECT company_id, role, access_scope, is_primary, membership_kind "
@@ -6188,11 +6104,25 @@ def api_force_change_password():
         allowed_company_ids = sorted({int(r["company_id"]) for r in allowed_rows if r.get("company_id") is not None})
         company_id = int(primary_mem["company_id"]) if primary_mem and primary_mem.get("company_id") else None
 
+        ops_access_level = None
+
         if is_ops_signin:
             if not company_id:
                 return jsonify({"error": "No primary company for FinSage Nexus."}), 403
-            if not db_service.user_has_ops_access(company_id, user_id):
+
+            # Full vs self-service: FinSage accounting roles and
+            # explicit OPS grants are full access; everyone else is
+            # self-service (HR self-service, own requests, account).
+            ops_access_ctx = compute_ops_access(company_id, user_id)
+
+            if ops_access_ctx is None and not user_can_enter_ops(company_id, user_id):
                 return jsonify({"error": "No FinSage Nexus access."}), 403
+
+            ops_access_level = (
+                ops_access_ctx.get("level")
+                if ops_access_ctx
+                else "self_service"
+            )
 
         user_role = normalize_role(primary_mem.get("role") or base_role) if primary_mem else normalize_role(base_role)
         access_scope = str(primary_mem.get("access_scope") or "core").strip().lower() if primary_mem else "core"
@@ -6246,6 +6176,13 @@ def api_force_change_password():
                 "company_name": company_name, "industry": industry,
                 "sub_industry": sub_industry, "allowed_company_ids": allowed_company_ids,
                 "dashboards": dashboards, "default_dashboard": default_dashboard,
+                # FinSage Nexus access level (OPS sign-ins only).
+                "ops_access_level": (
+                    ops_access_level if is_ops_signin else None
+                ),
+                "ops_self_service": (
+                    bool(is_ops_signin and ops_access_level == "self_service")
+                ),
             },
         }), 200
 

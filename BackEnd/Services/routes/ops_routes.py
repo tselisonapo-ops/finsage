@@ -12,7 +12,14 @@ from flask import jsonify, request, g  # ✅ For Flask response helpers
 from flask import Blueprint,current_app,jsonify,request,send_file,g
 from BackEnd.Services.db_service import db_service
 from BackEnd.Services.auth_middleware import require_auth
-from BackEnd.Services.ops_auth import require_ops_access, require_ops_permission, require_vendor_portal_auth, require_finsage_accounting_access
+from BackEnd.Services.ops_auth import (
+    require_ops_access,
+    require_ops_permission,
+    require_ops_full_access,
+    require_vendor_portal_auth,
+    require_finsage_accounting_access,
+)
+from BackEnd.Services.ops_access import compute_ops_access
 
 ops_bp=Blueprint(
     "ops",
@@ -32,6 +39,46 @@ def _audit_meta():
         "user_agent":request.headers.get("User-Agent"),
     }
 
+
+def _ensure_request_visible(company_id,request_id):
+    """
+    Self-service members may only touch their OWN requests.
+
+    Full-access users (FinSage accounting roles / explicit OPS grants)
+    pass unconditionally. For self-service users the request must
+    appear in their own request list (list_ops_requests is already
+    user-scoped by db_service); otherwise 404 is returned so the
+    existence of other users' requests is never revealed.
+
+    Returns None when access is allowed, or a (response, status) tuple
+    the caller can return directly.
+    """
+    user_id=_uid()
+    access=getattr(g,"ops_access",None) or compute_ops_access(company_id,user_id)
+
+    if access and access.get("is_full"):
+        return None
+
+    try:
+        rows=db_service.list_ops_requests(
+            company_id,
+            user_id=user_id,
+            limit=500,
+        ) or []
+    except Exception:
+        rows=[]
+
+    target=int(request_id or 0)
+
+    for row in rows:
+        try:
+            if int(row.get("id") or 0)==target:
+                return None
+        except (TypeError,ValueError):
+            continue
+
+    return jsonify({"error":"Request not found"}),404
+
 # ============================================================
 # SESSION / BOOTSTRAP
 # ============================================================
@@ -40,18 +87,90 @@ def _audit_meta():
 @require_auth
 @require_ops_access
 def ops_session(company_id):
-    ctx=db_service.get_ops_session_context(company_id,_uid())
+    """
+    FinSage Nexus session bootstrap.
+
+    The db_service context is overlaid with the access model from
+    ops_access.py so the OPS frontend can filter its navigation:
+
+        access_level   "full" | "self_service"
+        permissions    effective permission codes (self-service users
+                       always carry the HR self-service + own-requests
+                       baseline)
+        self_service   convenience boolean
+        finsage_role   normalized FinSage role driving the level
+
+    If the legacy db_service context cannot be built for a member, a
+    minimal bootstrap context is assembled so every member -- including
+    self-service users -- can still enter the app.
+    """
+    user_id=_uid()
+    access=compute_ops_access(company_id,user_id) or {}
+
+    try:
+        ctx=db_service.get_ops_session_context(company_id,user_id)
+    except Exception:
+        ctx=None
+
     if not ctx:
-        return jsonify({"error":"FinSage Nexus session unavailable"}),404
+        user=db_service.get_user_by_id(user_id) or {}
+        company=db_service.fetch_one(
+            "SELECT id,name,currency FROM public.companies WHERE id=%s LIMIT 1;",
+            (int(company_id),),
+        ) or {}
+
+        ctx={
+            "user":{
+                "id":user_id,
+                "email":user.get("email"),
+                "first_name":user.get("first_name"),
+                "last_name":user.get("last_name"),
+            },
+            "company":{
+                "id":company.get("id"),
+                "name":company.get("name"),
+                "currency":company.get("currency"),
+            },
+            "company_name":company.get("name"),
+            "settings":{"setup_completed":False},
+            "departments":[],
+            "positions":[],
+            "branches":[],
+            "request_types":[],
+        }
+
+    if not isinstance(ctx,dict):
+        ctx={"data":ctx}
+
+    effective=access.get("permissions")
+
+    if effective is None:
+        # Full access via accounting role without an explicit
+        # configuration: keep the role permissions db_service resolved.
+        ctx.setdefault("permissions",[])
+    else:
+        try:
+            existing=set(ctx.get("permissions") or [])
+        except Exception:
+            existing=set()
+        ctx["permissions"]=sorted(existing | set(effective))
+
+    ctx["ops_access_level"]=access.get("level") or "self_service"
+    ctx["self_service"]=ctx["ops_access_level"]=="self_service"
+    ctx["finsage_role"]=access.get("role")
+    ctx.setdefault("ops_roles",[])
+
     return jsonify(ctx),200
 
 @ops_bp.get("/overview")
 @require_auth
-@require_ops_access
+@require_ops_full_access
 def ops_overview(company_id):
     """
     FinSage Nexus Overview (dashboard) aggregates: pending approvals,
     completed this month, committed spend and the user's "my work" list.
+
+    Full-access only: self-service members do not see the Overview.
     """
     return jsonify(
         db_service.get_ops_overview_summary(company_id,_uid())
@@ -479,6 +598,10 @@ def create_request(company_id):
 @require_auth
 @require_ops_access
 def get_request(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     row=db_service.get_ops_request(
         company_id,
         request_id,
@@ -493,6 +616,10 @@ def get_request(company_id,request_id):
 @require_auth
 @require_ops_permission("requests.update_own")
 def update_request(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     try:
         row=db_service.update_ops_request(
             company_id,
@@ -512,6 +639,10 @@ def update_request(company_id,request_id):
 @require_auth
 @require_ops_permission("requests.submit")
 def submit_request(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     try:
         row=db_service.submit_ops_request(
             company_id,
@@ -581,6 +712,10 @@ def request_budget_check(company_id,request_id):
 @require_auth
 @require_ops_access
 def get_request_budget_check(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     schema=db_service.company_schema(company_id)
 
     row=db_service.fetch_one(
@@ -680,6 +815,10 @@ def create_budget_rule(company_id):
 @require_auth
 @require_ops_permission("documents.view")
 def request_document(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     try:
         payload=db_service.build_ops_requisition_payload(company_id,request_id)
         return jsonify(payload),200
@@ -703,7 +842,7 @@ def snapshot_request_document(company_id,request_id):
 
 @ops_bp.get("/finance/accounts")
 @require_auth
-@require_ops_access
+@require_ops_full_access
 def ops_finance_accounts(company_id):
     schema=db_service.company_schema(company_id)
 
@@ -728,6 +867,10 @@ def ops_finance_accounts(company_id):
 @require_auth
 @require_ops_permission("documents.view")
 def request_documents(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     return jsonify({
         "rows":db_service.list_ops_request_documents(
             company_id,
@@ -740,6 +883,10 @@ def request_documents(company_id,request_id):
 @require_auth
 @require_ops_permission("documents.export")
 def export_request_document(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     body=request.get_json(silent=True) or {}
     format=(body.get("format") or "").strip().lower()
 
@@ -784,6 +931,25 @@ def download_ops_document(company_id,document_id):
             "error":"Document not found."
         }),404
 
+    # Self-service members may only download documents tied to their
+    # own requests. Documents with no resolvable request reference are
+    # withheld from self-service users (fail-closed).
+    access=getattr(g,"ops_access",None) or compute_ops_access(company_id,_uid())
+    if access and not access.get("is_full"):
+        request_ref=row.get("request_id")
+
+        if request_ref is None:
+            return jsonify({
+                "error":"Document not found."
+            }),404
+
+        guard=_ensure_request_visible(company_id,request_ref)
+
+        if guard is not None:
+            return jsonify({
+                "error":"Document not found."
+            }),404
+
     path=(
         Path(current_app.root_path)
         /row["storage_path"]
@@ -817,6 +983,10 @@ def download_ops_document(company_id,document_id):
 @require_auth
 @require_ops_access
 def request_audit(company_id,request_id):
+    guard=_ensure_request_visible(company_id,request_id)
+    if guard is not None:
+        return guard
+
     return jsonify({
         "rows":db_service.get_ops_request_audit_trail(
             company_id,

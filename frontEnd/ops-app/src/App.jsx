@@ -1,5 +1,5 @@
 import {BrowserRouter,Navigate,Route,Routes} from "react-router-dom";
-import {getCompanyId,getToken} from "./api/api";
+import {getCompanyId,getToken,getAccessLevel} from "./api/api";
 
 import SecurityGuard from "./components/settings/SecurityGuard";
 
@@ -57,8 +57,17 @@ import HRAttendancePage from "./pages/HRAttendancePage";
 import HRSelfServicePage from "./pages/HRSelfServicePage";
 import HRPayrollRunsPage from "./pages/HRPayrollRunsPage";
 
-function Protected({children}){
+function Protected({children,allowSelfService=false}){
   if(!getToken()||!getCompanyId()) return <Navigate to="/signin" replace/>;
+
+  // Self-service members (no FinSage accounting role and no explicit
+  // OPS grant) may only open HR self-service, their Requests pages
+  // and the user account page — everything else redirects to Requests.
+  // The backend enforces the same rule on every API call.
+  if(!allowSelfService && getAccessLevel()==="self_service"){
+    return <Navigate to="/requests" replace/>;
+  }
+
   return children;
 }
 
@@ -79,9 +88,9 @@ export default function App(){
         <Route path="/organisation" element={<Protected><OrganisationPage/></Protected>}/>
         <Route path="/governance" element={<Protected><GovernancePage/></Protected>}/>
 
-        <Route path="/requests" element={<Protected><RequestsPage/></Protected>}/>
-        <Route path="/requests/new" element={<Protected><RequestPage/></Protected>}/>
-        <Route path="/requests/:requestId" element={<Protected><RequestPage/></Protected>}/>
+        <Route path="/requests" element={<Protected allowSelfService><RequestsPage/></Protected>}/>
+        <Route path="/requests/new" element={<Protected allowSelfService><RequestPage/></Protected>}/>
+        <Route path="/requests/:requestId" element={<Protected allowSelfService><RequestPage/></Protected>}/>
 
         <Route path="/approvals" element={<Protected><ApprovalsPage/></Protected>}/>
         <Route path="/budget" element={<Protected><BudgetPage/></Protected>}/>
@@ -118,10 +127,10 @@ export default function App(){
         <Route path="/finance/payables/invoices/:invoiceId/payment-voucher" element={<Protected><PaymentVoucherPage/></Protected>}/>
         <Route path="/finance/payables/payment-vouchers" element={<Protected><PaymentVouchersPage/></Protected>}/>
 
-        <Route path="/settings/company" element={<Protected><SettingsPage section="company"/></Protected>}/>
-        <Route path="/settings/email" element={<Protected><SettingsPage section="email"/></Protected>}/>
-        <Route path="/settings/users" element={<Protected><SettingsPage section="users"/></Protected>}/>
-        <Route path="/settings" element={<Protected><SettingsPage/></Protected>}/>
+        <Route path="/settings/company" element={<Protected allowSelfService><SettingsPage section="company"/></Protected>}/>
+        <Route path="/settings/email" element={<Protected allowSelfService><SettingsPage section="email"/></Protected>}/>
+        <Route path="/settings/users" element={<Protected allowSelfService><SettingsPage section="users"/></Protected>}/>
+        <Route path="/settings" element={<Protected allowSelfService><SettingsPage/></Protected>}/>
         <Route path="/procurement/:caseId" element={<Protected><ProcurementCasePage/></Protected>}/>
         <Route path="/sourcing/:eventId" element={<Protected><ProcurementCasePage/></Protected>}/>
         
@@ -156,7 +165,7 @@ export default function App(){
         <Route path="/hr/directory" element={<Protected><HRDirectoryPage/></Protected>}/>
         <Route path="/hr/leave" element={<Protected><HRLeaveRequestsPage/></Protected>}/>
         <Route path="/hr/attendance" element={<Protected><HRAttendancePage/></Protected>}/>
-        <Route path="/hr/self-service" element={<Protected><HRSelfServicePage/></Protected>}/>
+        <Route path="/hr/self-service" element={<Protected allowSelfService><HRSelfServicePage/></Protected>}/>
         <Route path="/hr/payroll" element={<Protected><HRPayrollRunsPage/></Protected>}/>
 
         <Route path="*" element={<Navigate to="/" replace/>}/>

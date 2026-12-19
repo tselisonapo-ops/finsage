@@ -32,32 +32,127 @@ the auth layer stays consistent.
 from functools import wraps
 from flask import g, jsonify, request, current_app
 from BackEnd.Services.db_service import db_service
+from BackEnd.Services.ops_access import (
+    OPS_SELF_SERVICE_PERMISSIONS,
+    compute_ops_access,
+)
 
 
 # ============================================================
 # FinSage Nexus internal access
 # ============================================================
+#
+# Access model (see ops_access.py for the single source of truth):
+#
+#   require_ops_access        any active core-scope member passes;
+#                             the access context is cached on g so
+#                             downstream guards reuse it.
+#   require_ops_permission    effective-permission check. Users with
+#                             an explicit OPS configuration get exactly
+#                             those permissions; FinSage accounting
+#                             roles (owner, admin, cfo, manager, senior,
+#                             accountant, clerk, bookkeeper) are wildcard
+#                             full access; everybody else keeps only the
+#                             self-service baseline (HR self-service +
+#                             own requests + account page).
+#   require_ops_full_access   hard gate for pages that must never be
+#                             visible to self-service users (overview,
+#                             finance metadata, ...).
+
+
+def _ops_user_id():
+    user = getattr(g, "current_user", {}) or {}
+    return int(
+        user.get("id")
+        or user.get("user_id")
+        or getattr(g, "user_id", None)
+        or 0
+    )
+
+
+def _ops_access_context(company_id):
+    """Compute (and cache on g) the OPS access context for this request."""
+    access = getattr(g, "ops_access", None)
+    if access is not None and access.get("_company_id") == int(company_id):
+        return access
+
+    user_id = _ops_user_id()
+    access = compute_ops_access(company_id, user_id)
+
+    if access is None:
+        # Legacy fallback: an OPS flag without a company_users row.
+        try:
+            legacy = bool(db_service.user_has_ops_access(company_id, user_id))
+        except Exception:
+            legacy = False
+
+        if legacy:
+            access = {
+                "level": "self_service",
+                "is_full": False,
+                "permissions": set(OPS_SELF_SERVICE_PERMISSIONS),
+                "role": "viewer",
+                "via": "legacy_flag",
+                "membership": None,
+            }
+        else:
+            return None
+
+    access = dict(access)
+    access["_company_id"] = int(company_id)
+    g.ops_access = access
+    return access
+
 
 def require_ops_access(fn):
     @wraps(fn)
     def wrapper(company_id, *args, **kwargs):
-        user = getattr(g, "current_user", {}) or {}
-
-        user_id = int(
-            getattr(g, "user_id", None)
-            or user.get("user_id")
-            or user.get("id")
-            or 0
-        )
+        user_id = _ops_user_id()
 
         if not user_id:
             return jsonify({
                 "error": "FinSage Nexus authentication required"
             }), 401
 
-        if not db_service.user_has_ops_access(company_id, user_id):
+        access = _ops_access_context(company_id)
+
+        if access is None:
             return jsonify({
                 "error": "You do not have access to FinSage Nexus"
+            }), 403
+
+        return fn(company_id, *args, **kwargs)
+
+    return wrapper
+
+
+def require_ops_full_access(fn):
+    """Only full-access users (accounting roles or explicit OPS grants)
+    may pass. Self-service members are rejected."""
+    @wraps(fn)
+    def wrapper(company_id, *args, **kwargs):
+        user_id = _ops_user_id()
+
+        if not user_id:
+            return jsonify({
+                "error": "FinSage Nexus authentication required"
+            }), 401
+
+        access = _ops_access_context(company_id)
+
+        if access is None:
+            return jsonify({
+                "error": "You do not have access to FinSage Nexus"
+            }), 403
+
+        if not access.get("is_full"):
+            return jsonify({
+                "error": (
+                    "This area of FinSage Nexus requires a FinSage "
+                    "accounting role."
+                ),
+                "code": "OPS_FULL_ACCESS_REQUIRED",
+                "access_level": access.get("level"),
             }), 403
 
         return fn(company_id, *args, **kwargs)
@@ -69,42 +164,39 @@ def require_ops_permission(permission_code: str):
     def decorator(fn):
         @wraps(fn)
         def wrapper(company_id, *args, **kwargs):
-            user = getattr(g, "current_user", {}) or {}
-            user_id = int(
-                user.get("id")
-                or user.get("user_id")
-                or getattr(g, "user_id", None)
-                or 0
-            )
+            user_id = _ops_user_id()
 
             if not user_id:
                 return jsonify({"error": "Authentication required"}), 401
 
-            user_company_id = user.get("company_id") or user.get("companyId")
-            if not user_company_id:
-                user_company_id = getattr(g, "current_user_company_id", company_id)
+            access = _ops_access_context(company_id)
 
-            effective_company_id = int(user_company_id) if user_company_id else int(company_id)
+            if access is None:
+                return jsonify({
+                    "error": "You do not have access to FinSage Nexus"
+                }), 403
 
-            permissions = db_service.get_ops_user_permissions(
-                effective_company_id,
-                user_id,
-            ) or []
+            permissions = access.get("permissions")
 
             current_app.logger.debug(
-                f"User {user_id} permissions for company {company_id}: {permissions}"
+                f"User {user_id} OPS access for company {company_id}: "
+                f"level={access.get('level')} via={access.get('via')} "
+                f"role={access.get('role')}"
             )
             current_app.logger.debug(f"Checking permission: {permission_code}")
 
-            if permission_code not in permissions:
-                return jsonify({
-                    "error": "You do not have permission to perform this action",
-                    "permission": permission_code,
-                    "required": permission_code,
-                    "available": permissions,
-                }), 403
+            # Wildcard (None) = automatic full access for FinSage
+            # accounting roles without an explicit configuration.
+            if permissions is None or permission_code in permissions:
+                return fn(company_id, *args, **kwargs)
 
-            return fn(company_id, *args, **kwargs)
+            return jsonify({
+                "error": "You do not have permission to perform this action",
+                "permission": permission_code,
+                "required": permission_code,
+                "available": sorted(permissions),
+                "access_level": access.get("level"),
+            }), 403
 
         return wrapper
     return decorator
