@@ -1,4 +1,4 @@
-﻿print("[BOOT] api_server.py import started")
+print("[BOOT] api_server.py import started")
 
 # ────────────────────────────────────────────────────────────────
 # Load environment FIRST (before ANY BackEnd.Services imports)
@@ -3768,6 +3768,33 @@ def api_auth_resend_confirm():
 # Raises PermissionError when a hard access gate fails; the caller
 # must convert that into the appropriate 4xx response.
 # ============================================================
+def _ops_security_flag_safe(fn, user_id, default):
+    """
+    Evaluate a Nexus security-preference lookup without ever letting a
+    database schema problem break authentication.
+
+    is_ops_signin_otp_required / is_ops_session_lock_required /
+    get_ops_idle_lock_minutes all read the ops_* columns of the
+    security-preferences table. When that table is missing a column
+    (schema drift, e.g. psycopg2.errors.UndefinedColumn: column
+    "ops_otp_enabled" does not exist) the raw call used to raise and
+    kill sign-in with HTTP 500. We now degrade to the documented Nexus
+    defaults (flags OFF / 10 minutes) instead and log loudly so the
+    schema repair (migration/fix_ops_security_prefs_schema.sql) is not
+    forgotten. Once the migration has run, the real values flow again.
+    """
+    try:
+        return fn(user_id)
+    except Exception as exc:
+        logging.getLogger(__name__).warning(
+            "[AUTH] Ops security-flag lookup %s failed for user %s (%s); "
+            "falling back to default %r -- run "
+            "migration/fix_ops_security_prefs_schema.sql",
+            getattr(fn, "__name__", repr(fn)), user_id, exc, default,
+        )
+        return default
+
+
 def _finalize_signin_session(
     *,
     user,
@@ -4137,17 +4164,20 @@ def _finalize_signin_session(
             # sign-ins carry the Nexus flags (ops_* columns, default
             # OFF); accounting carries the original flags (default ON).
             "otp_enabled": (
-                db_service.is_ops_signin_otp_required(user_id)
+                _ops_security_flag_safe(
+                    db_service.is_ops_signin_otp_required, user_id, False)
                 if is_ops_signin
                 else bool(user.get("otp_enabled", True))
             ),
             "session_lock_enabled": (
-                db_service.is_ops_session_lock_required(user_id)
+                _ops_security_flag_safe(
+                    db_service.is_ops_session_lock_required, user_id, False)
                 if is_ops_signin
                 else bool(user.get("session_lock_enabled", True))
             ),
             "idle_lock_minutes": (
-                db_service.get_ops_idle_lock_minutes(user_id)
+                _ops_security_flag_safe(
+                    db_service.get_ops_idle_lock_minutes, user_id, 10)
                 if is_ops_signin
                 else int(user.get("idle_lock_minutes") or 10)
             ),
@@ -4532,7 +4562,8 @@ def api_auth_signin():
         #   be enforced regardless of otp_enabled.
         # =========================================================
         if is_ops_signin:
-            _user_otp_enabled = db_service.is_ops_signin_otp_required(user_id)
+            _user_otp_enabled = _ops_security_flag_safe(
+                db_service.is_ops_signin_otp_required, user_id, False)
         else:
             _user_otp_enabled = bool(user.get("otp_enabled", True))
 
@@ -5097,17 +5128,21 @@ def api_auth_signin_verify_otp():
                     bool(is_ops_signin and ops_access_level == "self_service")
                 ),
                 "otp_enabled": (
-                    db_service.is_ops_signin_otp_required(user_id)
+                    _ops_security_flag_safe(
+                        db_service.is_ops_signin_otp_required, user_id, False)
                     if is_ops_signin
                     else bool(user.get("otp_enabled", True))
                 ),
                 "session_lock_enabled": (
-                    db_service.is_ops_session_lock_required(user_id)
+                    _ops_security_flag_safe(
+                        db_service.is_ops_session_lock_required,
+                        user_id, False)
                     if is_ops_signin
                     else bool(user.get("session_lock_enabled", True))
                 ),
                 "idle_lock_minutes": (
-                    db_service.get_ops_idle_lock_minutes(user_id)
+                    _ops_security_flag_safe(
+                        db_service.get_ops_idle_lock_minutes, user_id, 10)
                     if is_ops_signin
                     else int(user.get("idle_lock_minutes") or 10)
                 ),

@@ -6205,9 +6205,24 @@ def portal_upload_inquiry_doc(company_id, token):
 @ops_bp.get("/security/preferences")
 @require_auth
 def ops_get_security_preferences(company_id):
-    return jsonify(
-        db_service.get_ops_user_security_preferences(_uid())
-    ), 200
+    try:
+        return jsonify(
+            db_service.get_ops_user_security_preferences(_uid())
+        ), 200
+    except Exception as e:
+        # Schema drift on the security-preferences table (e.g. a missing
+        # ops_otp_enabled column) must not take Settings > Security down.
+        # Serve the documented Nexus defaults until the schema is repaired
+        # with migration/fix_ops_security_prefs_schema.sql.
+        current_app.logger.warning(
+            "[OPS] get_ops_user_security_preferences failed for user %s "
+            "(%s); serving Nexus defaults", _uid(), e,
+        )
+        return jsonify({
+            "otp_enabled": False,
+            "session_lock_enabled": False,
+            "idle_lock_minutes": 10,
+        }), 200
 
 
 @ops_bp.put("/security/preferences")
