@@ -63,7 +63,6 @@ export default function Shell({
     active?.startsWith("payables-") ||
     active === "payment-vouchers";
 
-  const [financeOpen, setFinanceOpen] = useState(true);
   const [payablesOpen, setPayablesOpen] = useState(payablesActive);
 
   const financeActive =
@@ -72,6 +71,11 @@ export default function Shell({
     active === "finance-my-work" ||
     active === "payment-vouchers" ||
     payablesActive;
+
+  // Finance stays COLLAPSED by default. It only auto-expands when a
+  // Finance page is active (same pattern as HR/Payables) so the active
+  // sub-item remains visible; the user can still toggle it freely.
+  const [financeOpen, setFinanceOpen] = useState(Boolean(financeActive));
 
   // ============================================================
   // WAREHOUSE / INVENTORY STATE
@@ -84,7 +88,11 @@ export default function Shell({
     active === "stock-movements" ||
     active === "stocktake";
 
-  const [warehouseOpen, setWarehouseOpen] = useState(true);
+  // Warehouse stays COLLAPSED by default; auto-expands only when a
+  // warehouse/inventory page is active (same pattern as HR/Payables).
+  const [warehouseOpen, setWarehouseOpen] = useState(
+    Boolean(warehouseActive),
+  );
 
   // ============================================================
   // HR STATE

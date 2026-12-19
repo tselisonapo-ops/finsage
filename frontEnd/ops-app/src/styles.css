@@ -260,6 +260,36 @@ input:focus,select:focus,textarea:focus{
   background:#102823;
 }
 
+/* Sidenav scrolls when its groups overflow the viewport (Finance,
+   Warehouse, HR etc. expanded) instead of pushing items off-screen. */
+.sidebar nav{
+  flex:1 1 auto;
+  min-height:0;
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior:contain;
+  padding-right:6px;
+  scrollbar-width:thin;
+  scrollbar-color:rgba(255,255,255,.18) transparent;
+}
+
+.sidebar nav::-webkit-scrollbar{
+  width:6px;
+}
+
+.sidebar nav::-webkit-scrollbar-thumb{
+  border-radius:999px;
+  background:rgba(255,255,255,.18);
+}
+
+.sidebar nav::-webkit-scrollbar-track{
+  background:transparent;
+}
+
+.sidebar.collapsed nav{
+  padding-right:2px;
+}
+
 .sidebar-brand{
   display:flex;
   gap:11px;
