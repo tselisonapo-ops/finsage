@@ -18544,3 +18544,104 @@ input:focus,select:focus,textarea:focus{
     grid-column:1/-1;
   }
 }
+
+/* ============================================================
+   LEAVE — supporting documents & accumulated days
+   ============================================================ */
+
+.leave-docs{
+  display:flex;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:6px;
+}
+
+.leave-docs-form{
+  margin-top:2px;
+}
+
+.leave-doc-chip{
+  display:inline-flex;
+  align-items:center;
+  gap:6px;
+  max-width:100%;
+  padding:4px 9px;
+  border:1px solid var(--line);
+  border-radius:9px;
+  font-size:12.5px;
+  color:var(--muted);
+  background:var(--soft);
+}
+
+.leave-doc-chip svg{
+  flex-shrink:0;
+  color:var(--brand);
+}
+
+.leave-doc-chip button{
+  padding:0;
+  border:0;
+  background:none;
+  font-size:12.5px;
+  font-weight:600;
+  color:var(--ink);
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+  max-width:190px;
+}
+
+.leave-doc-chip button:hover{
+  color:var(--brand);
+}
+
+.leave-doc-chip small{
+  flex-shrink:0;
+  color:var(--muted);
+}
+
+.leave-doc-remove{
+  display:grid;
+  place-items:center;
+  width:18px;
+  height:18px;
+  padding:0;
+  border:0;
+  border-radius:6px;
+  color:var(--danger);
+  background:transparent;
+  flex-shrink:0;
+}
+
+.leave-doc-remove:hover{
+  background:#fdecea;
+}
+
+.chip-doc-required{
+  color:#8a5915;
+  background:#fff5dd;
+  border:1px solid #f0dcab;
+}
+
+.leave-accumulated-note{
+  margin:12px 0 0;
+  font-size:12.5px;
+  line-height:1.5;
+}
+
+.leave-proof-hint{
+  align-items:flex-start;
+  gap:9px;
+  font-size:13px;
+}
+
+.leave-doc-required-star{
+  color:var(--danger);
+  font-weight:700;
+}
+
+.hr-form-hint{
+  margin:4px 0 0;
+  font-size:12.5px;
+  line-height:1.5;
+}

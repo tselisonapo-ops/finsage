@@ -49,6 +49,7 @@ import secrets
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from functools import wraps
 from BackEnd.Services.db_service import db_service
@@ -678,13 +679,64 @@ class OpsHRService:
     # ============================================================
     # LEAVE POLICY & ENTITLEMENT  (reuses payroll_leave_*)
     # ============================================================
+
+    # Leave types where HR needs proof before approving. Sick leave
+    # needs a medical certificate; Family Responsibility needs proof of
+    # the event (e.g. a death certificate for a bereavement in the
+    # family, a birth certificate / clinic card for a sick child);
+    # Compassionate / Bereavement needs a death certificate. Employees
+    # can upload these from My Self-Service and HR Office sees them on
+    # the approval queue. The flag is seeded once here and can be
+    # turned off per company afterwards.
+    _DOCUMENT_REQUIRED_CODES = ("SICK", "FAMILY_RESP", "BEREAVEMENT")
+
+    def _ensure_leave_document_flag(self, company_id: int) -> None:
+        """
+        Add payroll_leave_types.requires_document (once per company) and
+        seed it for the proof-required leave types. The seeding UPDATE
+        runs only when the column is first created, so an HR Office that
+        deliberately switched a type's flag off keeps their choice.
+        """
+        schema = self.db.company_schema(int(company_id))
+
+        col = self.db.fetch_one(
+            """
+            SELECT column_name
+            FROM information_schema.columns
+            WHERE table_schema = %s
+              AND table_name = 'payroll_leave_types'
+              AND column_name = 'requires_document'
+            LIMIT 1
+            """,
+            (schema,),
+        )
+        if col:
+            return
+
+        self.db.execute_ddl(f"""
+            ALTER TABLE {schema}.payroll_leave_types
+            ADD COLUMN IF NOT EXISTS requires_document
+                BOOLEAN NOT NULL DEFAULT FALSE;
+        """)
+
+        codes = ", ".join(
+            f"'{code}'" for code in self._DOCUMENT_REQUIRED_CODES
+        )
+        self.db.execute_ddl(f"""
+            UPDATE {schema}.payroll_leave_types
+            SET requires_document = TRUE
+            WHERE company_id = {int(company_id)}
+              AND code IN ({codes});
+        """)
+
     @_requires_hr_schema
     def list_leave_types(self, company_id: int) -> List[Dict[str, Any]]:
+        self._ensure_leave_document_flag(company_id)
         schema = self.db.company_schema(company_id)
         return self.db.fetch_all(
             f"""
             SELECT id, code, name, paid AS is_paid, accrues,
-                   annual_entitlement_days
+                   annual_entitlement_days, requires_document
             FROM {schema}.payroll_leave_types
             WHERE company_id = %s AND is_active = TRUE
             ORDER BY name
@@ -700,22 +752,71 @@ class OpsHRService:
         Return the employee's leave entitlement summary.
 
         Combines:
-          - accrued entitlement from payroll_leave_entitlement
+          - accrued entitlement from payroll_employee_leave_balances
+            (latest balance row = current leave-year position)
+          - ACCUMULATED totals from the first day of employment
+            (sum of every balance row ever posted for the employee:
+            total days accrued since their start date, all-time days
+            taken, and the accumulated days still available)
           - days taken (approved leave requests) this leave year
           - days pending (submitted but not yet approved)
           - closing balance
+          - requires_document flag per leave type (sick note / death
+            certificate / proof) for the self-service upload flow
+          - length of service from payroll_employees.start_date
         """
+        self._ensure_leave_document_flag(company_id)
         schema = self.db.company_schema(company_id)
         as_of_date = as_of or date.today()
 
-        # Pull entitlement rows
+        employee = self.db.fetch_one(
+            f"""
+            SELECT id, start_date, employment_status
+            FROM {schema}.payroll_employees
+            WHERE company_id = %s AND id = %s
+            LIMIT 1
+            """,
+            (int(company_id), int(employee_id)),
+        ) or {}
+
+        start_date = employee.get("start_date")
+        if isinstance(start_date, str):
+            try:
+                start_date = date.fromisoformat(start_date)
+            except ValueError:
+                start_date = None
+
+        def _service_length(anchor: date) -> Dict[str, Any]:
+            months = (
+                (anchor.year - start_date.year) * 12
+                + (anchor.month - start_date.month)
+            )
+            if anchor.day < start_date.day:
+                months -= 1
+            months = max(months, 0)
+            years, rem = divmod(months, 12)
+            return {
+                "start_date": start_date.isoformat(),
+                "years": years,
+                "months": rem,
+                "total_months": months,
+            }
+
+        service = _service_length(as_of_date) if start_date else None
+
+        # Pull entitlement rows (latest balance row per type) enriched
+        # with the ACCUMULATED sums over every balance row since the
+        # first day of employment.
         entitlements = self.db.fetch_all(
             f"""
             SELECT lt.id AS leave_type_id, lt.code, lt.name,
-                   lt.paid AS is_paid,
+                   lt.paid AS is_paid, lt.requires_document,
                    COALESCE(lb.accrued_days, 0) AS accrued_days,
                    0 AS carried_forward_days,
-                   COALESCE(lb.taken_days, 0) AS used_days
+                   COALESCE(lb.taken_days, 0) AS used_days,
+                   COALESCE(tot.total_accrued_days, 0) AS total_accrued_days,
+                   COALESCE(tot.total_forfeited_days, 0) AS total_forfeited_days,
+                   COALESCE(tot.total_adjusted_days, 0) AS total_adjusted_days
             FROM {schema}.payroll_leave_types lt
             LEFT JOIN LATERAL (
                 SELECT b.accrued_days, b.taken_days
@@ -726,10 +827,26 @@ class OpsHRService:
                 ORDER BY b.as_of_date DESC
                 LIMIT 1
             ) lb ON TRUE
+            LEFT JOIN LATERAL (
+                SELECT
+                    SUM(b.accrued_days)   AS total_accrued_days,
+                    SUM(b.forfeited_days) AS total_forfeited_days,
+                    SUM(b.adjusted_days)  AS total_adjusted_days
+                FROM {schema}.payroll_employee_leave_balances b
+                WHERE b.leave_type_id = lt.id
+                  AND b.employee_id = %s
+                  AND b.company_id = %s
+            ) tot ON TRUE
             WHERE lt.company_id = %s AND lt.is_active = TRUE
             ORDER BY lt.name
             """,
-            (int(employee_id), int(company_id), int(company_id)),
+            (
+                int(employee_id),
+                int(company_id),
+                int(employee_id),
+                int(company_id),
+                int(company_id),
+            ),
         ) or []
 
         # Per-leave-type movement this leave year
@@ -757,6 +874,17 @@ class OpsHRService:
                 """,
                 (int(company_id), int(employee_id), lt_id),
             ) or {}
+            # All-time approved days (since first day of employment).
+            taken_all_time = self.db.fetch_one(
+                f"""
+                SELECT COALESCE(SUM(days), 0) AS days
+                FROM {schema}.payroll_leave_requests
+                WHERE company_id = %s AND employee_id = %s
+                  AND leave_type_id = %s
+                  AND status = 'approved'
+                """,
+                (int(company_id), int(employee_id), lt_id),
+            ) or {}
 
             taken_days = _money(taken.get("days") or 0)
             pending_days = _money(pending.get("days") or 0)
@@ -767,11 +895,24 @@ class OpsHRService:
             opening = accrued + carried
             closing = opening - taken_days
 
+            # --- ACCUMULATED (first day of employment -> today) ---
+            total_accrued = _money(ent.get("total_accrued_days") or 0)
+            total_forfeited = _money(ent.get("total_forfeited_days") or 0)
+            total_adjusted = _money(ent.get("total_adjusted_days") or 0)
+            taken_since_start = _money(taken_all_time.get("days") or 0)
+            accumulated_available = (
+                total_accrued
+                + total_adjusted
+                - total_forfeited
+                - taken_since_start
+            )
+
             out.append({
                 "leave_type_id": lt_id,
                 "code": ent["code"],
                 "name": ent["name"],
                 "is_paid": bool(ent["is_paid"]),
+                "requires_document": bool(ent.get("requires_document")),
                 "accrued_days": round(accrued, 2),
                 "carried_forward_days": round(carried, 2),
                 "opening_balance": round(opening, 2),
@@ -779,11 +920,15 @@ class OpsHRService:
                 "pending_days": round(pending_days, 2),
                 "used_days": round(used, 2),
                 "closing_balance": round(closing, 2),
+                "accumulated_days": round(total_accrued, 2),
+                "accumulated_taken_days": round(taken_since_start, 2),
+                "accumulated_available_days": round(accumulated_available, 2),
             })
 
         return {
             "employee_id": int(employee_id),
             "as_of": as_of_date.isoformat(),
+            "service": service,
             "entitlements": out,
         }
 
@@ -853,6 +998,362 @@ class OpsHRService:
             """,
             (int(company_id), int(leave_request_id)),
         )
+
+    # ------------------------------------------------------------
+    # LEAVE SUPPORTING DOCUMENTS
+    #
+    # Employees attach proof from My Self-Service (sick note for Sick
+    # Leave, death certificate / proof of the event for Family
+    # Responsibility and Compassionate leave). The HR Office can also
+    # upload on an employee's behalf (e.g. a scanned paper sick note
+    # handed in at the office) and downloads the documents straight
+    # from the approval queue.
+    #
+    # Files live under static/generated/payroll/leave-documents/
+    # (same storage pattern as ops_documents and the payslip archive)
+    # and each file is recorded inside the leave request's
+    # supporting_documents JSONB list, so no extra table is needed.
+    # ------------------------------------------------------------
+
+    _LEAVE_DOC_ALLOWED_EXT = {
+        ".pdf", ".png", ".jpg", ".jpeg", ".webp",
+        ".doc", ".docx", ".tif", ".tiff",
+    }
+    _LEAVE_DOC_MAX_BYTES = 10 * 1024 * 1024  # 10 MB per file
+    _LEAVE_DOC_EDITABLE_STATUSES = ("draft", "submitted")
+
+    def _ensure_leave_request_editable(
+        self, leave_request: Dict[str, Any]
+    ) -> None:
+        status = str(leave_request.get("status") or "")
+        if status not in self._LEAVE_DOC_EDITABLE_STATUSES:
+            raise ValueError(
+                "Documents can only be added while the leave request is "
+                "a draft or awaiting approval"
+            )
+
+    def _ensure_leave_request_owner(
+        self,
+        company_id: int,
+        leave_request: Dict[str, Any],
+        user_id: int,
+    ) -> None:
+        emp = self.get_employee_by_user_id(company_id, user_id)
+        if not emp or int(emp["id"]) != int(
+            leave_request.get("employee_id") or 0
+        ):
+            raise PermissionError("Leave request not found")
+
+    def _save_leave_doc_file(
+        self,
+        company_id: int,
+        leave_request_id: int,
+        doc_id: str,
+        original_name: str,
+        data: bytes,
+        *,
+        app_root: Optional[str] = None,
+    ) -> Tuple[str, str]:
+        """Persist one document file; returns (relative_path, mime)."""
+        from werkzeug.utils import secure_filename
+
+        safe_name = secure_filename(original_name) or "document"
+        ext = Path(safe_name).suffix.lower()
+        if ext not in self._LEAVE_DOC_ALLOWED_EXT:
+            raise ValueError(
+                "Unsupported document type — attach a PDF, photo "
+                "(png/jpg) or Word document"
+            )
+        if len(data) > self._LEAVE_DOC_MAX_BYTES:
+            raise ValueError(
+                "Document is larger than the 10 MB limit"
+            )
+
+        if app_root:
+            root = Path(app_root)
+        else:
+            try:
+                from flask import current_app
+                root = Path(current_app.root_path)
+            except Exception:
+                root = Path.cwd()
+
+        directory = (
+            root
+            / "static"
+            / "generated"
+            / "payroll"
+            / "leave-documents"
+            / f"company_{int(company_id)}"
+            / f"leave_{int(leave_request_id)}"
+        )
+        directory.mkdir(parents=True, exist_ok=True)
+
+        file_name = f"{doc_id}_{safe_name}"
+        (directory / file_name).write_bytes(data)
+
+        relative_path = str(
+            (directory / file_name).relative_to(root)
+        ).replace("\\", "/")
+
+        mime = {
+            ".pdf": "application/pdf",
+            ".png": "image/png",
+            ".jpg": "image/jpeg",
+            ".jpeg": "image/jpeg",
+            ".webp": "image/webp",
+            ".doc": "application/msword",
+            ".docx": (
+                "application/vnd.openxmlformats-officedocument."
+                "wordprocessingml.document"
+            ),
+            ".tif": "image/tiff",
+            ".tiff": "image/tiff",
+        }.get(ext, "application/octet-stream")
+
+        return relative_path, mime
+
+    def add_leave_request_documents(
+        self,
+        company_id: int,
+        leave_request_id: int,
+        files: List[Any],
+        *,
+        actor_user_id: Optional[int] = None,
+        allow_any: bool = False,
+        app_root: Optional[str] = None,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Attach uploaded proof documents to a leave request.
+
+        `files` are Werkzeug FileStorage objects (multipart form). When
+        `allow_any` is False (self-service member) the leave request
+        must belong to the signed-in employee's own record.
+        """
+        if not files:
+            raise ValueError("No documents were supplied")
+
+        leave_request = self.get_leave_request(
+            company_id, int(leave_request_id)
+        )
+        if not leave_request:
+            raise ValueError("Leave request not found")
+
+        if not allow_any:
+            self._ensure_leave_request_owner(
+                company_id, leave_request, int(actor_user_id or 0)
+            )
+        self._ensure_leave_request_editable(leave_request)
+
+        schema = self.db.company_schema(company_id)
+
+        existing_docs = leave_request.get("supporting_documents") or []
+        if isinstance(existing_docs, str):
+            try:
+                existing_docs = json.loads(existing_docs)
+            except ValueError:
+                existing_docs = []
+
+        added: List[Dict[str, Any]] = []
+        for file in files:
+            if file is None or not getattr(file, "filename", None):
+                continue
+
+            data = file.read()
+            if not data:
+                continue
+
+            doc_id = uuid.uuid4().hex[:12]
+            relative_path, mime = self._save_leave_doc_file(
+                company_id,
+                int(leave_request_id),
+                doc_id,
+                file.filename,
+                data,
+                app_root=app_root,
+            )
+
+            added.append({
+                "id": doc_id,
+                "file_name": Path(file.filename).name,
+                "file_size": len(data),
+                "mime_type": mime,
+                "storage_path": relative_path,
+                "uploaded_by_user_id": int(actor_user_id or 0) or None,
+                "uploaded_by": (
+                    "hr_office" if allow_any else "employee"
+                ),
+                "uploaded_at": datetime.now(timezone.utc).isoformat(),
+            })
+
+        if not added:
+            raise ValueError("No readable documents were supplied")
+
+        updated_docs = list(existing_docs) + added
+
+        self.db.execute_sql(
+            f"""
+            UPDATE {schema}.payroll_leave_requests
+            SET supporting_documents = %s
+            WHERE company_id = %s AND id = %s
+            """,
+            (
+                json.dumps(updated_docs),
+                int(company_id),
+                int(leave_request_id),
+            ),
+        )
+
+        self._hr_event(
+            company_id,
+            event_type="leave_request.document_uploaded",
+            entity_type="leave_request",
+            entity_id=str(leave_request_id),
+            entity_ref=str(leave_request.get("employee_no") or ""),
+            action="upload_document",
+            actor_user_id=actor_user_id,
+            before_json=None,
+            after_json={"added": [d["id"] for d in added]},
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+
+        return {
+            "ok": True,
+            "added": added,
+            "supporting_documents": updated_docs,
+        }
+
+    def delete_leave_request_document(
+        self,
+        company_id: int,
+        leave_request_id: int,
+        doc_id: str,
+        *,
+        actor_user_id: Optional[int] = None,
+        allow_any: bool = False,
+        ip_address: Optional[str] = None,
+        user_agent: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Remove one attached document (drafts / awaiting approval)."""
+        leave_request = self.get_leave_request(
+            company_id, int(leave_request_id)
+        )
+        if not leave_request:
+            raise ValueError("Leave request not found")
+
+        if not allow_any:
+            self._ensure_leave_request_owner(
+                company_id, leave_request, int(actor_user_id or 0)
+            )
+        self._ensure_leave_request_editable(leave_request)
+
+        docs = leave_request.get("supporting_documents") or []
+        if isinstance(docs, str):
+            try:
+                docs = json.loads(docs)
+            except ValueError:
+                docs = []
+
+        target = next(
+            (d for d in docs if str(d.get("id") or "") == str(doc_id)),
+            None,
+        )
+        if not target:
+            raise ValueError("Document not found")
+
+        updated_docs = [
+            d for d in docs
+            if str(d.get("id") or "") != str(doc_id)
+        ]
+
+        schema = self.db.company_schema(company_id)
+        self.db.execute_sql(
+            f"""
+            UPDATE {schema}.payroll_leave_requests
+            SET supporting_documents = %s
+            WHERE company_id = %s AND id = %s
+            """,
+            (
+                json.dumps(updated_docs),
+                int(company_id),
+                int(leave_request_id),
+            ),
+        )
+
+        # Best-effort file removal.
+        storage_path = str(target.get("storage_path") or "")
+        if storage_path:
+            try:
+                from flask import current_app
+                root = Path(current_app.root_path)
+                path = (root / storage_path).resolve()
+                path.relative_to(root.resolve())
+                path.unlink(missing_ok=True)
+            except Exception:
+                pass
+
+        self._hr_event(
+            company_id,
+            event_type="leave_request.document_deleted",
+            entity_type="leave_request",
+            entity_id=str(leave_request_id),
+            entity_ref=str(leave_request.get("employee_no") or ""),
+            action="delete_document",
+            actor_user_id=actor_user_id,
+            before_json={"deleted": doc_id},
+            after_json=None,
+            ip_address=ip_address,
+            user_agent=user_agent,
+        )
+
+        return {
+            "ok": True,
+            "supporting_documents": updated_docs,
+        }
+
+    def resolve_leave_request_document(
+        self,
+        company_id: int,
+        leave_request_id: int,
+        doc_id: str,
+        *,
+        user_id: Optional[int] = None,
+        allow_any: bool = False,
+    ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+        """
+        Resolve one attached document for download. Raises ValueError
+        when the request or document does not exist, and PermissionError
+        when a self-service member asks for somebody else's document.
+        """
+        leave_request = self.get_leave_request(
+            company_id, int(leave_request_id)
+        )
+        if not leave_request:
+            raise ValueError("Leave request not found")
+
+        if not allow_any:
+            self._ensure_leave_request_owner(
+                company_id, leave_request, int(user_id or 0)
+            )
+
+        docs = leave_request.get("supporting_documents") or []
+        if isinstance(docs, str):
+            try:
+                docs = json.loads(docs)
+            except ValueError:
+                docs = []
+
+        target = next(
+            (d for d in docs if str(d.get("id") or "") == str(doc_id)),
+            None,
+        )
+        if not target:
+            raise ValueError("Document not found")
+
+        return leave_request, target
 
     @_requires_hr_schema
     def create_leave_request(
@@ -1975,6 +2476,10 @@ class OpsHRService:
                 "code": row.get("code"),
                 "name": row.get("name"),
                 "is_paid": row.get("is_paid"),
+                "requires_document": bool(row.get("requires_document")),
+                "accumulated_available_days": row.get(
+                    "accumulated_available_days"
+                ),
                 "opening_balance": row.get("opening_balance"),
                 "taken_days": row.get("taken_days"),
                 "pending_days": row.get("pending_days"),

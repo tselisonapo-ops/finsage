@@ -12,6 +12,7 @@ export const COMPANY_KEY = "finsphere_company_id";
 // Timestamp of when the current access token was minted (set by
 // setSession/refresh). Drives the proactive-refresh timer.
 export const ISSUED_AT_KEY = "finsphere_token_issued_at";
+
 export const ACCESS_LEVEL_KEY = "finsphere_ops_access_level";
 
 export function getAccessLevel() {
@@ -339,8 +340,41 @@ async function request(path, { method = "GET", body, auth = true, skipPathStore 
   return data;
 }
 
-async function download(url, fileName) {
+// Multipart upload with Bearer auth (no 401-refresh loop — files are
+// re-attached by the user if the session expired mid-upload).
+async function uploadForm(path, files) {
   const token = getToken();
+
+  const form = new FormData();
+  for (const file of files || []) {
+    form.append("files", file, file.name);
+  }
+
+  const res = await fetch(`${API_BASE}${path}`, {
+    method: "POST",
+    headers: {
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: form,
+    credentials: "include",
+  });
+
+  let data = {};
+  try { data = await res.json(); } catch { }
+
+  if (!res.ok) {
+    const err = new Error(
+      data.error || data.message || `Upload failed (${res.status})`
+    );
+    err.status = res.status;
+    err.data = data;
+    throw err;
+  }
+
+  return data;
+}
+
+async function download(url, fileName) {  const token = getToken();
 
   const res = await fetch(url, {
     method: "GET",
@@ -1732,8 +1766,30 @@ export const hrApi = {
 
   downloadSelfServicePayslip: (companyId, fileId, fileName) =>
     download(
-      `${hrBase(companyId)}/self-service/payslips/${encodeURIComponent(fileId)}/download`,
+      `${API_BASE}${hrBase(companyId)}/self-service/payslips/${encodeURIComponent(fileId)}/download`,
       fileName
+    ),
+
+  // ── Leave supporting documents (sick notes, death certificates) ──
+  // Multipart upload of proof documents for a leave request. The
+  // backend scopes everything to the signed-in employee's own
+  // requests; the HR Office may also upload on an employee's behalf.
+  uploadLeaveDocuments: (companyId, leaveId, files) =>
+    uploadForm(
+      `${hrBase(companyId)}/leave-requests/${encodeURIComponent(leaveId)}/documents`,
+      files
+    ),
+
+  downloadLeaveDocument: (companyId, leaveId, docId, fileName) =>
+    download(
+      `${API_BASE}${hrBase(companyId)}/leave-requests/${encodeURIComponent(leaveId)}/documents/${encodeURIComponent(docId)}/download`,
+      fileName
+    ),
+
+  deleteLeaveDocument: (companyId, leaveId, docId) =>
+    request(
+      `${hrBase(companyId)}/leave-requests/${encodeURIComponent(leaveId)}/documents/${encodeURIComponent(docId)}`,
+      { method: "DELETE" }
     ),
 
   // ── Leave requests ───────────────────────────────────────────────

@@ -411,6 +411,140 @@ def hr_submit_leave(company_id, leave_id):
     return jsonify({"ok": True, "leave_request": row}), 200
 
 
+# ============================================================
+# LEAVE SUPPORTING DOCUMENTS
+#
+# Proof for leave: sick note (Sick Leave), death certificate or proof
+# of the event (Family Responsibility / Compassionate). Employees
+# upload from My Self-Service; the HR Office can upload on an
+# employee's behalf (scanned paper notes) and downloads everything
+# from the approval queue. Self-service members may only touch
+# documents of their OWN leave requests.
+# ============================================================
+
+@hr_duties_bp.route(
+    "/leave-requests/<int:leave_id>/documents",
+    methods=["POST", "OPTIONS"],
+)
+@require_auth
+@require_ops_access
+def hr_upload_leave_documents(company_id, leave_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    user = getattr(g, "current_user", {}) or {}
+    allow_any = not _is_self_service(company_id)
+
+    files = request.files.getlist("files") or request.files.getlist("file")
+    if not files:
+        return jsonify({"error": "Attach at least one document."}), 400
+
+    audit = _audit_meta()
+
+    try:
+        result = hr_service.add_leave_request_documents(
+            company_id,
+            leave_id,
+            files,
+            actor_user_id=int(user.get("id") or 0),
+            allow_any=allow_any,
+            app_root=current_app.root_path,
+            ip_address=audit.get("ip_address"),
+            user_agent=audit.get("user_agent"),
+        )
+    except PermissionError as e:
+        # Hide the existence of other employees' leave requests.
+        return jsonify({"error": str(e)}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify(result), 201
+
+
+@hr_duties_bp.route(
+    "/leave-requests/<int:leave_id>/documents/<doc_id>/download",
+    methods=["GET", "OPTIONS"],
+)
+@require_auth
+@require_ops_access
+def hr_download_leave_document(company_id, leave_id, doc_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    allow_any = not _is_self_service(company_id)
+
+    try:
+        _leave_request, doc = hr_service.resolve_leave_request_document(
+            company_id,
+            leave_id,
+            doc_id,
+            user_id=_uid(),
+            allow_any=allow_any,
+        )
+    except PermissionError:
+        return jsonify({"error": "Document not found."}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+
+    storage_path = str(doc.get("storage_path") or "").strip()
+    if not storage_path:
+        return jsonify({"error": "Document file is missing."}), 404
+
+    path = (Path(current_app.root_path) / storage_path).resolve()
+    root = Path(current_app.root_path).resolve()
+
+    try:
+        path.relative_to(root)
+    except ValueError:
+        return jsonify({"error": "Invalid document path."}), 400
+
+    if not path.exists():
+        return jsonify({"error": "Document file is missing."}), 404
+
+    return send_file(
+        path,
+        mimetype=doc.get("mime_type") or "application/octet-stream",
+        as_attachment=True,
+        download_name=doc.get("file_name") or path.name,
+    )
+
+
+@hr_duties_bp.route(
+    "/leave-requests/<int:leave_id>/documents/<doc_id>",
+    methods=["DELETE", "OPTIONS"],
+)
+@require_auth
+@require_ops_access
+def hr_delete_leave_document(company_id, leave_id, doc_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    user = getattr(g, "current_user", {}) or {}
+    allow_any = not _is_self_service(company_id)
+
+    audit = _audit_meta()
+
+    try:
+        result = hr_service.delete_leave_request_document(
+            company_id,
+            leave_id,
+            doc_id,
+            actor_user_id=int(user.get("id") or 0),
+            allow_any=allow_any,
+            ip_address=audit.get("ip_address"),
+            user_agent=audit.get("user_agent"),
+        )
+    except PermissionError as e:
+        return jsonify({"error": str(e)}), 404
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+
+    return jsonify(result), 200
+
+
 @hr_duties_bp.route("/leave-requests/<int:leave_id>/decision", methods=["POST", "OPTIONS"])
 @require_auth
 @require_ops_permission("hr.leave.approve")
