@@ -39,6 +39,22 @@ const toDateInputValue = (value) => {
   return `${year}-${month}-${day}`;
 };
 
+const formatDisplayDate = (value) => {
+  if (!value) return "-";
+
+  const parsed = new Date(value);
+
+  if (Number.isNaN(parsed.getTime())) {
+    return "-";
+  }
+
+  return parsed.toLocaleDateString("en-GB", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric"
+  });
+};
+
 const assetUrl=url=>{
   if(!url) return "";
   if(/^https?:\/\//i.test(url)) return url;
@@ -1021,7 +1037,7 @@ function DocumentInfo({session,requesterName,form,existing}){
     <div className="doc-info-grid">
       <div><span>Requester</span><strong>{requesterName||"-"}</strong></div>
       <div><span>Department</span><strong>{session.department_name||"-"}</strong></div>
-      <div><span>Request Date</span><strong>{existing?.created_at?.slice?.(0,10)||today()}</strong></div>
+      <div><span>Request Date</span><strong>{formatDisplayDate(existing?.created_at)||formatDisplayDate(today())}</strong></div>
       <div><span>Required Date</span><strong>{form.required_date||"-"}</strong></div>
       <div><span>Branch</span><strong>{session.branch_name||"Head office"}</strong></div>
       <div><span>Priority</span><strong>{form.priority}</strong></div>
