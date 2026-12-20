@@ -244385,12 +244385,14 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 for item in clean_items
             )
 
-            was_returned=req["status"]=="returned"
+            was_returned = req["status"] == "returned"
 
-            revision_changed=was_returned
+            revision_changed = was_returned
+
+            revision_no = int(req.get("revision_no") or 0)
 
             if revision_changed:
-                revision_no+=1
+                revision_no += 1
 
             cur.execute(
                 f"""
