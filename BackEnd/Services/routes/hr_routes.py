@@ -965,6 +965,80 @@ def hr_payroll_run_post(company_id, run_id):
 
 
 # ============================================================
+# PAYROLL ADMINISTRATOR WORKSPACE (round 4)
+#
+# Read-only readers for the upgraded /hr/payroll page:
+#   - workspace overview (tiles, cycle strip, pending approvals)
+#   - Payroll Exception Centre (live pre-approval checks)
+#   - payslip generation data
+#   - statutory / deduction summary + bank payment schedule
+#
+# SEGREGATION OF DUTIES: everything below is VIEW-only and gated by
+# payroll.runs.view / payroll.payslips / payroll.reports. Mutating
+# the run lifecycle stays in the routes above — payroll.approve and
+# payroll.post are granted ONLY to FINANCE_MANAGER / CFO (see the
+# duty-code seeding in db_service.ensure_company_ops), so the
+# Payroll Administrator can prepare and calculate payroll but can
+# never approve it or authorise payment.
+# ============================================================
+
+@hr_duties_bp.route("/payroll/workspace", methods=["GET", "OPTIONS"])
+@require_auth
+@require_ops_permission("payroll.runs.view")
+def hr_payroll_workspace(company_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    result = _run(lambda: hr_service.payroll_workspace_overview(company_id))
+    if isinstance(result, tuple):
+        return result
+    return jsonify({"workspace": result}), 200
+
+
+@hr_duties_bp.route("/payroll-runs/<int:run_id>/exceptions", methods=["GET", "OPTIONS"])
+@require_auth
+@require_ops_permission("payroll.exceptions")
+def hr_payroll_run_exceptions(company_id, run_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    result = _run(lambda: hr_service.payroll_run_exceptions(company_id, run_id))
+    if isinstance(result, tuple):
+        return result
+    return jsonify({"exceptions_report": result}), 200
+
+
+@hr_duties_bp.route("/payroll-runs/<int:run_id>/payslips", methods=["GET", "OPTIONS"])
+@require_auth
+@require_ops_permission("payroll.payslips")
+def hr_payroll_run_payslips(company_id, run_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    result = _run(lambda: hr_service.payroll_run_payslips(company_id, run_id))
+    if isinstance(result, tuple):
+        return result
+    return jsonify({"payslips_report": result}), 200
+
+
+@hr_duties_bp.route("/payroll-runs/<int:run_id>/statutory", methods=["GET", "OPTIONS"])
+@require_auth
+@require_ops_permission("payroll.reports")
+def hr_payroll_run_statutory(company_id, run_id):
+    pre = _cors_preflight()
+    if pre is not None:
+        return pre
+
+    result = _run(lambda: hr_service.payroll_run_statutory(company_id, run_id))
+    if isinstance(result, tuple):
+        return result
+    return jsonify({"statutory_report": result}), 200
+
+
+# ============================================================
 # PAYROLL ADMINISTRATOR DUTY — EMPLOYEE PAY SETUP
 # (pay setup / tax profile / bank account). Guarded by
 # payroll.setup.manage, NOT by any hr.* permission: the payroll

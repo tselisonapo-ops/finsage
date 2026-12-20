@@ -389,7 +389,7 @@ export default function Shell({
                     onClick={() => nav("/hr/payroll")}
                   >
                     <FileSignature size={15} />
-                    <span>Payroll Runs</span>
+                    <span>Payroll Workspace</span>
                   </button>
                 )}
 

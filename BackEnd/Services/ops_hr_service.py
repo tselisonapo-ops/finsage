@@ -2824,6 +2824,38 @@ class OpsHRService:
         )
         return {"run": run, "consolidation": consolidation}
 
+    # ------------------------------------------------------------
+    # PAYROLL ADMINISTRATOR WORKSPACE (round 4)
+    #
+    # Read-only readers backing the upgraded /hr/payroll page:
+    # overview tiles + cycle strip, the Payroll Exception Centre,
+    # payslip generation and statutory / reconciliation reporting.
+    # All persistence is delegated to db_service; nothing here
+    # mutates payroll state.
+    # ------------------------------------------------------------
+
+    @_requires_hr_schema
+    def payroll_workspace_overview(self, company_id: int) -> Dict[str, Any]:
+        return self.db.payroll_workspace_overview(company_id)
+
+    @_requires_hr_schema
+    def payroll_run_exceptions(
+        self, company_id: int, payroll_run_id: int,
+    ) -> Dict[str, Any]:
+        return self.db.payroll_run_exceptions(company_id, payroll_run_id)
+
+    @_requires_hr_schema
+    def payroll_run_payslips(
+        self, company_id: int, payroll_run_id: int,
+    ) -> Dict[str, Any]:
+        return self.db.payroll_run_payslips(company_id, payroll_run_id)
+
+    @_requires_hr_schema
+    def payroll_run_statutory(
+        self, company_id: int, payroll_run_id: int,
+    ) -> Dict[str, Any]:
+        return self.db.payroll_run_statutory(company_id, payroll_run_id)
+
 
 # ============================================================
 # Module-level singleton — mirrors the db_service pattern

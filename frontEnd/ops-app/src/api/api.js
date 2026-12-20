@@ -9,26 +9,33 @@ export const API_BASE = (import.meta.env.VITE_API_BASE || "").replace(/\/$/, "")
 
 export const TOKEN_KEY = "finsphere_token";
 export const COMPANY_KEY = "finsphere_company_id";
-// Timestamp of when the current access token was minted (set by
-// setSession/refresh). Drives the proactive-refresh timer.
 export const ISSUED_AT_KEY = "finsphere_token_issued_at";
-
 export const ACCESS_LEVEL_KEY = "finsphere_ops_access_level";
 
-export function getAccessLevel() {
-  return localStorage.getItem(ACCESS_LEVEL_KEY) || "full";
-}
-
-export function setAccessLevel(level) {
-  const normalized = level === "self_service" ? "self_service" : "full";
-  localStorage.setItem(ACCESS_LEVEL_KEY, normalized);
-}
 // ============================================================
 // SESSION HELPERS
 // ============================================================
 
 export const getToken = () => localStorage.getItem(TOKEN_KEY) || "";
 export const getCompanyId = () => Number(localStorage.getItem(COMPANY_KEY) || 0) || null;
+
+// OPS ACCESS LEVEL
+// Resolved by the backend during session initialization.
+// Used for frontend workspace and navigation filtering.
+// Backend authorization remains authoritative.
+
+export function getAccessLevel() {
+  return localStorage.getItem(ACCESS_LEVEL_KEY) || "full";
+}
+
+export function setAccessLevel(level) {
+  const normalized = String(level || "full").toLowerCase();
+
+  localStorage.setItem(
+    ACCESS_LEVEL_KEY,
+    normalized === "self_service" ? "self_service" : "full"
+  );
+}
 
 export function setSession(token, companyId) {
   if (token) {
@@ -1882,6 +1889,24 @@ export const hrApi = {
       method: "POST",
       body: {},
     }),
+
+  // ── Payroll Administrator Workspace (round 4) ───────────────────
+  // Overview tiles, cycle strip, pending approvals, exception
+  // headline for the /hr/payroll workspace page.
+  getPayrollWorkspace: (companyId) =>
+    request(`${hrBase(companyId)}/payroll/workspace`),
+
+  // Payroll Exception Centre — live pre-approval checks for a run.
+  getPayrollRunExceptions: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/exceptions`),
+
+  // Payslip generation data (identity, bank, earnings/deductions).
+  getPayrollRunPayslips: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/payslips`),
+
+  // Statutory + deduction summary and bank payment schedule.
+  getPayrollRunStatutory: (companyId, runId) =>
+    request(`${hrBase(companyId)}/payroll-runs/${encodeURIComponent(runId)}/statutory`),
 
   // ── HR Office duty: employee records ─────────────────────────────
   // Backed by db_service.payroll_employee_create / _update / _archive /

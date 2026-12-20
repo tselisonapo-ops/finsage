@@ -31157,7 +31157,12 @@ class DatabaseService:
     # v22 (2026-12-20): Stage 2 Inquiry & Quote — ops_inquiries +
     # ops_inquiry_documents. Earlier companies never had these tables,
     # so every /ops/inquiries endpoint failed with UndefinedTable.
-    OPS_MIGRATION_VERSION = 22
+    # v23 (2026-12-20): Payroll Administrator Workspace — seed the
+    # hr.*/payroll.* duty codes the routes check, add the
+    # PAYROLL_ADMINISTRATOR role and enforce the duty split:
+    # payroll.approve / payroll.post are granted only to
+    # FINANCE_MANAGER and CFO.
+    OPS_MIGRATION_VERSION = 23
     def ensure_company_ops(
         self,
         company_id:int,
@@ -32344,6 +32349,108 @@ class DatabaseService:
             name=EXCLUDED.name,
             module=EXCLUDED.module,
             description=EXCLUDED.description;
+
+        -- =========================================================
+        -- HR / PAYROLL DUTY CODES (round 4)
+        --
+        -- hr_routes.py gates every HR/Payroll duty route with
+        -- require_ops_permission("hr.*" / "payroll.*") but the codes
+        -- were never seeded, so nobody except wildcard accounting
+        -- roles could ever be granted them. Seed the exact codes the
+        -- routes check, plus the workspace codes used by the Payroll
+        -- Administrator Workspace.
+        -- =========================================================
+        INSERT INTO {schema}.ops_permissions(
+            code,name,module,description
+        )
+        VALUES
+            ('hr.employees.view','View employee records','hr','View HR employee directory and records'),
+            ('hr.employees.manage','Manage employee records','hr','Create and update HR employee records'),
+            ('hr.leave.approve','Approve leave','hr','Approve or reject leave requests'),
+            ('hr.attendance.view','View attendance','hr','View attendance, clock events and corrections'),
+            ('hr.attendance.manage','Manage attendance','hr','Capture clock events and decide corrections'),
+
+            ('payroll.runs.view','View payroll workspace','payroll','View the Payroll Administrator workspace and runs'),
+            ('payroll.runs.manage','Manage payroll runs','payroll','Prepare and edit unapproved payroll runs'),
+            ('payroll.calculate','Calculate payroll','payroll','Consolidate attendance and calculate payroll'),
+            ('payroll.submit','Submit payroll for approval','payroll','Submit calculated payroll to the approver'),
+            ('payroll.approve','Approve payroll','payroll','Approve submitted payroll (Finance Manager duty)'),
+            ('payroll.post','Authorise payment posting','payroll','Post approved payroll to the GL (Finance Manager duty)'),
+            ('payroll.setup.view','View employee pay setup','payroll','View salary structures, allowances and deductions'),
+            ('payroll.setup.manage','Manage employee pay setup','payroll','Maintain salary, benefit and deduction profiles'),
+            ('payroll.payslips','Generate payslips','payroll','Generate and distribute employee payslips'),
+            ('payroll.exceptions','Review payroll exceptions','payroll','Work the Payroll Exception Centre'),
+            ('payroll.reports','Review payroll reports','payroll','View payroll registers, statutory summaries and reconciliations')
+        ON CONFLICT(code)
+        DO UPDATE SET
+            name=EXCLUDED.name,
+            module=EXCLUDED.module,
+            description=EXCLUDED.description;
+
+        -- =========================================================
+        -- PAYROLL ADMINISTRATOR ROLE + SEGREGATION OF DUTIES
+        --
+        -- The Payroll Administrator prepares and calculates payroll,
+        -- maintains pay records and generates payslips/reports, but
+        -- must NEVER approve payroll or authorise payment posting:
+        -- the person preparing salaries is not the person releasing
+        -- them. payroll.approve / payroll.post are granted ONLY to
+        -- FINANCE_MANAGER and CFO.
+        -- =========================================================
+        INSERT INTO {schema}.ops_roles
+            (code,name,description,authority_rank,is_system)
+        VALUES
+            ('PAYROLL_ADMINISTRATOR','Payroll Administrator',
+             'Payroll preparation, calculations, payslips and statutory duties — no payment authorisation',
+             45,TRUE)
+        ON CONFLICT(code) DO UPDATE SET
+            name=EXCLUDED.name,
+            description=EXCLUDED.description,
+            authority_rank=EXCLUDED.authority_rank,
+            is_system=TRUE;
+
+        -- Payroll Administrator duty set (approval/payment excluded).
+        INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+        SELECT r.id,p.id
+        FROM {schema}.ops_roles r
+        CROSS JOIN {schema}.ops_permissions p
+        WHERE r.code = 'PAYROLL_ADMINISTRATOR'
+        AND p.code IN (
+            'ops.access','dashboard.view','setup.view',
+            'hr.employees.view','hr.attendance.view',
+            'payroll.runs.view','payroll.runs.manage',
+            'payroll.calculate','payroll.submit',
+            'payroll.setup.view','payroll.setup.manage',
+            'payroll.payslips','payroll.exceptions','payroll.reports'
+        )
+        ON CONFLICT(role_id,permission_id) DO NOTHING;
+
+        -- Finance Manager / CFO: approve payroll and authorise the
+        -- payment posting, plus review rights over reports.
+        INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+        SELECT r.id,p.id
+        FROM {schema}.ops_roles r
+        CROSS JOIN {schema}.ops_permissions p
+        WHERE r.code IN ('FINANCE_MANAGER','CFO')
+        AND p.code IN (
+            'payroll.runs.view','payroll.approve','payroll.post',
+            'payroll.payslips','payroll.reports',
+            'payroll.exceptions','hr.attendance.view'
+        )
+        ON CONFLICT(role_id,permission_id) DO NOTHING;
+
+        -- ACCOUNTANT: keeps payroll preparation duties it may already
+        -- have had via wildcard, but explicitly review-only for payroll.
+        INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
+        SELECT r.id,p.id
+        FROM {schema}.ops_roles r
+        CROSS JOIN {schema}.ops_permissions p
+        WHERE r.code = 'ACCOUNTANT'
+        AND p.code IN (
+            'payroll.runs.view','payroll.reports','payroll.exceptions',
+            'payroll.payslips','hr.attendance.view'
+        )
+        ON CONFLICT(role_id,permission_id) DO NOTHING;
 
         INSERT INTO {schema}.ops_role_permissions(role_id,permission_id)
         SELECT r.id,p.id
@@ -186139,6 +186246,552 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         )
         
         return result.get('cost_account_code') if result else None
+
+    # =========================================================
+    # PAYROLL ADMINISTRATOR WORKSPACE (round 4)
+    #
+    # The /hr/payroll page was upgraded from a flat "Payroll Runs"
+    # table into the Payroll Administrator Workspace. These readers
+    # back the workspace: overview tiles + payroll cycle strip, the
+    # Payroll Exception Centre, payslip generation and statutory /
+    # reconciliation reporting. They are strictly read-only — the
+    # run lifecycle itself stays in payroll_run_prepare / _calculate
+    # / _submit / _approve / _post.
+    # =========================================================
+
+    _PAYROLL_CYCLE_STAGES = [
+        "Preparation", "Review", "Approval", "Payment", "Reconciliation",
+    ]
+
+    @staticmethod
+    def payroll_cycle_stage(run: dict) -> dict:
+        """
+        Map a payroll run row to the workspace cycle strip
+        Preparation → Review → Approval → Payment → Reconciliation.
+        A calculated run with submitted_at set is sitting in Approval
+        ("Awaiting approval"); a calculated run without submission is
+        in Review.
+        """
+        status = str((run or {}).get("status") or "").lower()
+        if status == "posted":
+            return {"stage_index": 4, "stage": "Reconciliation",
+                    "label": "Posted — reconcile"}
+        if status == "approved":
+            return {"stage_index": 3, "stage": "Payment",
+                    "label": "Approved — awaiting payment"}
+        if status == "calculated":
+            if (run or {}).get("submitted_at"):
+                return {"stage_index": 2, "stage": "Approval",
+                        "label": "Awaiting approval"}
+            return {"stage_index": 1, "stage": "Review",
+                    "label": "Calculated — review"}
+        return {"stage_index": 0, "stage": "Preparation",
+                "label": "In preparation"}
+
+    def _payroll_period_label(self, period_start, period_end) -> str:
+        try:
+            if hasattr(period_start, "strftime"):
+                if period_start.year == period_end.year:
+                    return period_start.strftime("%B %Y")
+                return f"{period_start.strftime('%b %Y')} – {period_end.strftime('%b %Y')}"
+        except Exception:
+            pass
+        return ""
+
+    def payroll_workspace_overview(self, company_id: int) -> dict:
+        """Overview payload for the Payroll Administrator Workspace:
+        tile figures, the current run + cycle stage, pending
+        approvals and the exception headline."""
+        company_id = int(company_id)
+        schema = self.company_schema(company_id)
+
+        employees = self.fetch_one(f"""
+            SELECT COUNT(*) AS total,
+                   COUNT(*) FILTER (
+                       WHERE employment_status = 'active'
+                         AND COALESCE(is_archived, FALSE) = FALSE
+                   ) AS active
+            FROM {schema}.payroll_employees
+            WHERE company_id = %s;
+        """, (company_id,)) or {"total": 0, "active": 0}
+
+        run = self.fetch_one(f"""
+            SELECT r.id, r.run_no, r.period_start, r.period_end,
+                   r.payment_date, r.status, r.gross_pay,
+                   r.total_deductions, r.total_employer_contributions,
+                   r.net_pay, r.submitted_at, r.approved_at,
+                   r.posted_at, r.is_current_version, r.version_no,
+                   c.frequency,
+                   (SELECT COUNT(*)
+                      FROM {schema}.payroll_run_employees re
+                     WHERE re.company_id = r.company_id
+                       AND re.payroll_run_id = r.id) AS employee_count
+            FROM {schema}.payroll_runs r
+            JOIN {schema}.payroll_pay_calendars c
+              ON c.id = r.pay_calendar_id
+             AND c.company_id = r.company_id
+            WHERE r.company_id = %s
+            ORDER BY COALESCE(r.is_current_version, TRUE) DESC,
+                     r.period_end DESC, r.id DESC
+            LIMIT 1;
+        """, (company_id,))
+
+        pending = self.fetch_one(f"""
+            SELECT COUNT(*) AS cnt
+            FROM {schema}.payroll_runs
+            WHERE company_id = %s
+              AND status = 'calculated'
+              AND submitted_at IS NOT NULL
+              AND approved_at IS NULL
+              AND COALESCE(is_current_version, TRUE);
+        """, (company_id,)) or {"cnt": 0}
+
+        history = self.fetch_all(f"""
+            SELECT r.id, r.run_no, r.period_start, r.period_end,
+                   r.payment_date, r.status, r.gross_pay,
+                   r.total_deductions, r.net_pay,
+                   r.is_current_version, r.version_no,
+                   r.supersedes_run_id, r.reversed_at,
+                   r.submitted_at, r.approved_at, r.posted_at,
+                   r.created_at
+            FROM {schema}.payroll_runs r
+            WHERE r.company_id = %s
+            ORDER BY r.period_end DESC, r.id DESC
+            LIMIT 8;
+        """, (company_id,)) or []
+
+        overview = {
+            "employees_total": int(employees.get("total") or 0),
+            "employees_active": int(employees.get("active") or 0),
+            "pending_approvals": int(pending.get("cnt") or 0),
+            "cycle_stages": self._PAYROLL_CYCLE_STAGES,
+            "history": history,
+        }
+
+        if run:
+            run["period_label"] = self._payroll_period_label(
+                run.get("period_start"), run.get("period_end"),
+            )
+            overview["current_run"] = run
+            overview["cycle"] = self.payroll_cycle_stage(run)
+            try:
+                exceptions = self.payroll_run_exceptions(
+                    company_id, int(run["id"]),
+                )
+                overview["exceptions_summary"] = exceptions.get(
+                    "summary", {},
+                )
+            except Exception:
+                # The workspace must render even if the exception
+                # centre hits a legacy-schema gap.
+                overview["exceptions_summary"] = None
+        else:
+            overview["current_run"] = None
+            overview["cycle"] = {
+                "stage_index": 0, "stage": "Preparation",
+                "label": "No payroll run yet",
+            }
+            overview["exceptions_summary"] = None
+
+        return overview
+
+    def payroll_run_exceptions(self, company_id: int, payroll_run_id: int) -> dict:
+        """
+        Payroll Exception Centre — automatic pre-approval checks:
+          1. employees appearing twice in the run
+          2. employees with missing bank details
+          3. unusual salary increases vs the previous contract
+          4. negative or unusually low net salaries
+          5. employees whose contracts expire within the period
+          6. recurring deductions starting/stopping inside the period
+          7. net-pay variance vs the previous current-version run
+        Live computation, no persistence: the centre is always current.
+        """
+        company_id = int(company_id)
+        payroll_run_id = int(payroll_run_id)
+        schema = self.company_schema(company_id)
+
+        run = self.payroll_run_get(company_id, payroll_run_id)
+        if not run:
+            raise ValueError("Payroll run not found")
+
+        exceptions: list = []
+
+        def add(code, severity, message, employee=None, detail=None):
+            item = {
+                "code": code,
+                "severity": severity,          # error | warning | info
+                "message": message,
+                "employee_id": None,
+                "employee_no": None,
+                "employee_name": None,
+                "detail": detail,
+            }
+            if employee:
+                item["employee_id"] = employee.get("employee_id")
+                item["employee_no"] = employee.get("employee_no")
+                name = " ".join(
+                    str(employee.get(k) or "")
+                    for k in ("first_name", "last_name")
+                ).strip()
+                item["employee_name"] = name or None
+            exceptions.append(item)
+
+        run_rows = self.fetch_all(f"""
+            SELECT re.*, e.employee_no, e.first_name, e.last_name
+            FROM {schema}.payroll_run_employees re
+            JOIN {schema}.payroll_employees e
+              ON e.id = re.employee_id AND e.company_id = re.company_id
+            WHERE re.company_id = %s AND re.payroll_run_id = %s
+            ORDER BY e.employee_no;
+        """, (company_id, payroll_run_id)) or []
+
+        # 1. Duplicates (the unique constraint normally prevents
+        #    these; legacy tables may predate it).
+        counts: dict = {}
+        for row in run_rows:
+            counts[row["employee_id"]] = counts.get(row["employee_id"], 0) + 1
+        for row in run_rows:
+            if counts.get(row["employee_id"], 0) > 1:
+                add("duplicate_employee", "error",
+                    "Employee appears more than once in this payroll run.",
+                    employee=row)
+
+        if run_rows:
+            ids = [int(r["employee_id"]) for r in run_rows]
+
+            # 2. Missing bank details.
+            no_bank = self.fetch_all(f"""
+                SELECT e.id AS employee_id, e.employee_no,
+                       e.first_name, e.last_name
+                FROM {schema}.payroll_employees e
+                WHERE e.company_id = %s
+                  AND e.id = ANY(%s)
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM {schema}.payroll_employee_bank_accounts b
+                      WHERE b.company_id = e.company_id
+                        AND b.employee_id = e.id
+                  );
+            """, (company_id, ids)) or []
+            for row in no_bank:
+                add("missing_bank_details", "error",
+                    "No bank account on file — payment cannot be scheduled.",
+                    employee=row)
+
+            # 3. Unusual salary increase vs the previous contract.
+            increases = self.fetch_all(f"""
+                SELECT e.id AS employee_id, e.employee_no,
+                       e.first_name, e.last_name,
+                       c.basic_salary AS current_salary,
+                       prev.basic_salary AS previous_salary,
+                       c.effective_from
+                FROM {schema}.payroll_run_employees re
+                JOIN {schema}.payroll_employee_contracts c
+                  ON c.id = re.contract_id
+                JOIN {schema}.payroll_employees e
+                  ON e.id = re.employee_id AND e.company_id = re.company_id
+                LEFT JOIN LATERAL (
+                    SELECT p.basic_salary, p.effective_from
+                    FROM {schema}.payroll_employee_contracts p
+                    WHERE p.company_id = c.company_id
+                      AND p.employee_id = c.employee_id
+                      AND p.id <> c.id
+                      AND p.effective_from < c.effective_from
+                    ORDER BY p.effective_from DESC
+                    LIMIT 1
+                ) prev ON TRUE
+                WHERE re.company_id = %s AND re.payroll_run_id = %s
+                  AND prev.basic_salary IS NOT NULL
+                  AND prev.basic_salary > 0
+                  AND c.basic_salary > prev.basic_salary * 1.20;
+            """, (company_id, payroll_run_id)) or []
+            for row in increases:
+                prev = float(row["previous_salary"] or 0)
+                cur = float(row["current_salary"] or 0)
+                pct = ((cur - prev) / prev * 100.0) if prev else 0.0
+                add("salary_increase", "warning",
+                    f"Basic salary up {pct:.0f}% versus the previous "
+                    "contract (threshold 20%).",
+                    employee=row,
+                    detail={
+                        "previous_salary": prev,
+                        "current_salary": cur,
+                        "increase_percent": round(pct, 2),
+                    })
+
+            # 4. Negative / unusually low net salary.
+            for row in run_rows:
+                net = float(row.get("net_pay") or 0)
+                gross = float(row.get("gross_pay") or 0)
+                if net < 0:
+                    add("negative_net", "error",
+                        f"Net salary is negative (R{net:,.2f}).",
+                        employee=row)
+                elif gross > 0 and net < gross * 0.10:
+                    add("low_net", "warning",
+                        f"Net pay is below 10% of gross "
+                        f"(R{net:,.2f} of R{gross:,.2f}).",
+                        employee=row)
+
+            # 5. Contract expiring inside / before the period.
+            expired = self.fetch_all(f"""
+                SELECT e.id AS employee_id, e.employee_no,
+                       e.first_name, e.last_name,
+                       c.effective_to, c.contract_type
+                FROM {schema}.payroll_run_employees re
+                JOIN {schema}.payroll_employee_contracts c
+                  ON c.id = re.contract_id
+                JOIN {schema}.payroll_employees e
+                  ON e.id = re.employee_id AND e.company_id = re.company_id
+                WHERE re.company_id = %s AND re.payroll_run_id = %s
+                  AND c.effective_to IS NOT NULL
+                  AND c.effective_to < %s;
+            """, (company_id, payroll_run_id, run["period_end"])) or []
+            for row in expired:
+                add("contract_expired", "error",
+                    f"Contract expired {row['effective_to']} — "
+                    "before the end of this payroll period.",
+                    employee=row)
+
+            # 6. Recurring deductions starting or stopping in the period.
+            changed = self.fetch_all(f"""
+                SELECT e.id AS employee_id, e.employee_no,
+                       e.first_name, e.last_name,
+                       bt.name AS benefit_name,
+                       rd.effective_from, rd.effective_to,
+                       rd.employee_amount, rd.is_active
+                FROM {schema}.payroll_employee_recurring_deductions rd
+                JOIN {schema}.payroll_benefit_types bt
+                  ON bt.id = rd.benefit_type_id
+                 AND bt.company_id = rd.company_id
+                JOIN {schema}.payroll_employees e
+                  ON e.id = rd.employee_id AND e.company_id = rd.company_id
+                WHERE rd.company_id = %s
+                  AND rd.employee_id = ANY(%s)
+                  AND (
+                        (rd.effective_from BETWEEN %s AND %s)
+                     OR (rd.effective_to IS NOT NULL
+                         AND rd.effective_to BETWEEN %s AND %s)
+                  );
+            """, (company_id, ids, run["period_start"], run["period_end"],
+                  run["period_start"], run["period_end"])) or []
+            for row in changed:
+                direction = (
+                    "started this period" if row.get("is_active")
+                    else "stopped this period"
+                )
+                add("recurring_deduction_change", "info",
+                    f"Recurring deduction \"{row['benefit_name']}\" "
+                    f"{direction} (R{float(row['employee_amount'] or 0):,.2f}).",
+                    employee=row)
+
+        # 7. Net-pay variance vs the previous current-version run.
+        prev_run = self.fetch_one(f"""
+            SELECT r.id
+            FROM {schema}.payroll_runs r
+            WHERE r.company_id = %s
+              AND r.id <> %s
+              AND r.period_end < %s
+              AND r.status IN ('calculated','approved','posted')
+              AND COALESCE(r.is_current_version, TRUE)
+            ORDER BY r.period_end DESC
+            LIMIT 1;
+        """, (company_id, payroll_run_id, run.get("period_end")))
+
+        if prev_run and run_rows:
+            prev_rows = self.fetch_all(f"""
+                SELECT employee_id, net_pay
+                FROM {schema}.payroll_run_employees
+                WHERE company_id = %s AND payroll_run_id = %s;
+            """, (company_id, int(prev_run["id"]))) or []
+            prev_net = {
+                int(r["employee_id"]): float(r["net_pay"] or 0)
+                for r in prev_rows
+            }
+            emp_by_id = {
+                int(r["employee_id"]): r for r in run_rows
+            }
+            for emp_id, row in emp_by_id.items():
+                old = prev_net.get(emp_id)
+                if old is None:
+                    continue
+                new = float(row.get("net_pay") or 0)
+                if abs(old) < 0.01:
+                    continue
+                diff = new - old
+                pct = diff / abs(old) * 100.0
+                if abs(pct) >= 25.0 and abs(diff) >= 100.0:
+                    add("net_variance", "warning",
+                        f"Net pay changed {pct:+.0f}% versus the "
+                        f"previous run (R{old:,.2f} → R{new:,.2f}).",
+                        employee=row)
+
+        summary = {
+            "errors": sum(1 for e in exceptions if e["severity"] == "error"),
+            "warnings": sum(1 for e in exceptions if e["severity"] == "warning"),
+            "info": sum(1 for e in exceptions if e["severity"] == "info"),
+            "total": len(exceptions),
+        }
+        return {
+            "run_id": payroll_run_id,
+            "run_no": run.get("run_no"),
+            "exceptions": exceptions,
+            "summary": summary,
+        }
+
+    def payroll_run_payslips(self, company_id: int, payroll_run_id: int) -> dict:
+        """Payslip generation data for every employee in a run:
+        identity, bank details, earnings/deductions breakdown and
+        attendance days."""
+        company_id = int(company_id)
+        payroll_run_id = int(payroll_run_id)
+        schema = self.company_schema(company_id)
+
+        run = self.payroll_run_get(company_id, payroll_run_id)
+        if not run:
+            raise ValueError("Payroll run not found")
+
+        rows = self.fetch_all(f"""
+            SELECT re.id AS run_employee_id, re.employee_id,
+                   re.gross_pay, re.total_deductions,
+                   re.employer_contributions, re.net_pay,
+                   re.paye, re.taxable_income,
+                   re.worked_days, re.paid_leave_days, re.unpaid_days,
+                   e.employee_no, e.first_name, e.last_name,
+                   e.tax_number, e.email, e.department_id, e.position_id,
+                   b.bank_name, b.account_name, b.account_number,
+                   b.branch_code, b.account_type
+            FROM {schema}.payroll_run_employees re
+            JOIN {schema}.payroll_employees e
+              ON e.id = re.employee_id AND e.company_id = re.company_id
+            LEFT JOIN {schema}.payroll_employee_bank_accounts b
+              ON b.company_id = re.company_id
+             AND b.employee_id = re.employee_id
+             AND b.is_primary = TRUE
+            WHERE re.company_id = %s AND re.payroll_run_id = %s
+            ORDER BY e.employee_no;
+        """, (company_id, payroll_run_id)) or []
+
+        lines = self.fetch_all(f"""
+            SELECT l.run_employee_id, l.line_type, l.description,
+                   l.code, l.amount
+            FROM {schema}.payroll_run_lines l
+            WHERE l.company_id = %s AND l.payroll_run_id = %s
+            ORDER BY l.run_employee_id, l.id;
+        """, (company_id, payroll_run_id)) or []
+
+        by_employee: dict = {}
+        for line in lines:
+            by_employee.setdefault(int(line["run_employee_id"]), []).append(line)
+
+        payslips = []
+        for row in rows:
+            emp_lines = by_employee.get(int(row["run_employee_id"]), [])
+            earnings = [
+                {"description": l["description"], "code": l.get("code"),
+                 "amount": float(l["amount"] or 0)}
+                for l in emp_lines
+                if l["line_type"] in ("earning", "benefit")
+            ]
+            deductions = [
+                {"description": l["description"], "code": l.get("code"),
+                 "amount": float(l["amount"] or 0)}
+                for l in emp_lines
+                if l["line_type"] in ("deduction", "tax")
+            ]
+            row["earnings"] = earnings
+            row["deductions"] = deductions
+            row["period_label"] = self._payroll_period_label(
+                run.get("period_start"), run.get("period_end"),
+            )
+            payslips.append(row)
+
+        return {
+            "run": {
+                "id": run.get("id"),
+                "run_no": run.get("run_no"),
+                "period_start": run.get("period_start"),
+                "period_end": run.get("period_end"),
+                "payment_date": run.get("payment_date"),
+                "period_label": self._payroll_period_label(
+                    run.get("period_start"), run.get("period_end"),
+                ),
+                "status": run.get("status"),
+                "gross_pay": run.get("gross_pay"),
+                "total_deductions": run.get("total_deductions"),
+                "net_pay": run.get("net_pay"),
+            },
+            "payslips": payslips,
+        }
+
+    def payroll_run_statutory(self, company_id: int, payroll_run_id: int) -> dict:
+        """Statutory / deduction reporting for one run: PAYE and tax
+        lines, deductions by type, employer contributions and the
+        bank payment schedule."""
+        company_id = int(company_id)
+        payroll_run_id = int(payroll_run_id)
+        schema = self.company_schema(company_id)
+
+        run = self.payroll_run_get(company_id, payroll_run_id)
+        if not run:
+            raise ValueError("Payroll run not found")
+
+        statutory = self.fetch_all(f"""
+            SELECT l.code, l.line_type, l.description,
+                   SUM(l.amount) AS amount, COUNT(*) AS line_count
+            FROM {schema}.payroll_run_lines l
+            WHERE l.company_id = %s
+              AND l.payroll_run_id = %s
+              AND l.line_type IN ('tax','deduction','employer_contribution')
+            GROUP BY l.code, l.line_type, l.description
+            ORDER BY l.line_type, l.code;
+        """, (company_id, payroll_run_id)) or []
+
+        bank_schedule = self.fetch_all(f"""
+            SELECT e.employee_no,
+                   e.first_name || ' ' || e.last_name AS employee_name,
+                   b.bank_name, b.account_name, b.account_number,
+                   b.branch_code,
+                   re.net_pay
+            FROM {schema}.payroll_run_employees re
+            JOIN {schema}.payroll_employees e
+              ON e.id = re.employee_id AND e.company_id = re.company_id
+            LEFT JOIN {schema}.payroll_employee_bank_accounts b
+              ON b.company_id = re.company_id
+             AND b.employee_id = re.employee_id
+             AND b.is_primary = TRUE
+            WHERE re.company_id = %s AND re.payroll_run_id = %s
+            ORDER BY e.employee_no;
+        """, (company_id, payroll_run_id)) or []
+
+        paye = self.fetch_one(f"""
+            SELECT COALESCE(SUM(l.amount), 0) AS paye
+            FROM {schema}.payroll_run_lines l
+            WHERE l.company_id = %s
+              AND l.payroll_run_id = %s
+              AND l.line_type = 'tax';
+        """, (company_id, payroll_run_id)) or {"paye": 0}
+
+        return {
+            "run": {
+                "id": run.get("id"),
+                "run_no": run.get("run_no"),
+                "period_label": self._payroll_period_label(
+                    run.get("period_start"), run.get("period_end"),
+                ),
+                "status": run.get("status"),
+                "payment_date": run.get("payment_date"),
+                "gross_pay": run.get("gross_pay"),
+                "total_deductions": run.get("total_deductions"),
+                "total_employer_contributions":
+                    run.get("total_employer_contributions"),
+                "net_pay": run.get("net_pay"),
+            },
+            "paye_total": float(paye.get("paye") or 0),
+            "statutory_lines": statutory,
+            "bank_schedule": bank_schedule,
+        }
 
     def payroll_run_calculate(
             self,
