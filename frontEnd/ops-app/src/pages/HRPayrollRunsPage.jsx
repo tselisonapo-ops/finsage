@@ -14,11 +14,9 @@ import {
   Clock,
   FileText,
   Landmark,
-  BarChart3,
   History,
   Printer,
   ShieldCheck,
-  ClipboardList,
 } from "lucide-react";
 
 import { getCompanyId, opsApi, hrApi, hasPermission } from "../api/api";
@@ -32,62 +30,15 @@ const STATUS_FLOW = ["draft", "calculated", "submitted", "approved", "posted"];
 // Reconciliation (mirrors db_service.payroll_cycle_stage).
 const CYCLE_STAGES = ["Preparation", "Review", "Approval", "Payment", "Reconciliation"];
 
+// Six top-level workspace tabs (kept deliberately small — each one
+// opens its module right below the header).
 const TABS = [
-  { id: "dashboard", label: "Dashboard", icon: LayoutDashboard },
-  { id: "processing", label: "Payroll Processing", icon: Calculator },
-  { id: "employees", label: "Employee Payroll", icon: Users },
-  { id: "attendance", label: "Time & Attendance", icon: Clock },
-  { id: "payslips", label: "Payslips", icon: FileText },
-  { id: "statutory", label: "Statutory & Deductions", icon: Landmark },
-  { id: "reports", label: "Reports", icon: BarChart3 },
+  { id: "overview", label: "Overview", icon: LayoutDashboard },
+  { id: "exceptions", label: "Exceptions", icon: TriangleAlert },
+  { id: "processing", label: "Processing", icon: Calculator },
+  { id: "people", label: "People & Time", icon: Users },
+  { id: "payslips", label: "Payslips & Statutory", icon: FileText },
   { id: "history", label: "History", icon: History },
-];
-
-// "My payroll activities" card — one row per duty, clicking opens the
-// workspace module that covers it.
-const ACTIVITIES = [
-  {
-    id: "process-payroll",
-    tab: "processing",
-    icon: Calculator,
-    title: "Process payroll",
-    text: "Prepare and calculate monthly salaries.",
-  },
-  {
-    id: "employee-records",
-    tab: "employees",
-    icon: Users,
-    title: "Employee payroll records",
-    text: "Maintain salary and deduction information.",
-  },
-  {
-    id: "attendance",
-    tab: "attendance",
-    icon: Clock,
-    title: "Attendance and overtime",
-    text: "Review working hours, leave and overtime.",
-  },
-  {
-    id: "payslips",
-    tab: "payslips",
-    icon: FileText,
-    title: "Payslips and payroll reports",
-    text: "Generate and distribute payroll documents.",
-  },
-  {
-    id: "statutory",
-    tab: "statutory",
-    icon: Landmark,
-    title: "Statutory deductions",
-    text: "Manage PAYE, pension and other statutory obligations.",
-  },
-  {
-    id: "reconciliation",
-    tab: "reports",
-    icon: ClipboardList,
-    title: "Payroll reconciliation",
-    text: "Verify payroll totals and accounting postings.",
-  },
 ];
 
 const fmtMoney = v => {
@@ -116,7 +67,7 @@ export default function HRPayrollRunsPage() {
   const [message, setMessage] = useState("");
   const [busyRunId, setBusyRunId] = useState(null);
   const [consolidation, setConsolidation] = useState(null);
-  const [tab, setTab] = useState("dashboard");
+  const [tab, setTab] = useState("overview");
   const [workspaceDenied, setWorkspaceDenied] = useState(false);
 
   // Duty split (segregation of duties). The Payroll Administrator
@@ -150,9 +101,8 @@ export default function HRPayrollRunsPage() {
     notes: "",
   });
 
-  // Selected run for the run-scoped modules (payslips / statutory /
-  // reports / exception centre). Defaults to the workspace's current
-  // run once loaded.
+  // Selected run for the run-scoped modules (exceptions / payslips /
+  // statutory). Defaults to the workspace's current run once loaded.
   const [selectedRunId, setSelectedRunId] = useState("");
   const [exceptionReport, setExceptionReport] = useState(null);
   const [exceptionsLoading, setExceptionsLoading] = useState(false);
@@ -165,6 +115,22 @@ export default function HRPayrollRunsPage() {
   const cycle = workspace?.cycle || { stage_index: 0, label: "In preparation" };
   const effectiveRunId =
     selectedRunId || (currentRun?.id ? String(currentRun.id) : "");
+
+  // Shared run selector used by the run-scoped card heads.
+  const runSelector =
+    runs.length > 0 ? (
+      <select
+        className="hr-select-sm"
+        value={effectiveRunId}
+        onChange={e => setSelectedRunId(e.target.value)}
+      >
+        {runs.map(r => (
+          <option key={r.id} value={r.id}>
+            {r.run_no || `Run #${r.id}`} ({r.period_start} → {r.period_end})
+          </option>
+        ))}
+      </select>
+    ) : null;
 
   async function loadWorkspace() {
     try {
@@ -199,7 +165,8 @@ export default function HRPayrollRunsPage() {
     load();
   }, []);
 
-  // Load the exception centre for the selected run.
+  // Load the exception centre for the selected run (also feeds the
+  // Overview exceptions tile).
   useEffect(() => {
     if (!canExceptions || !effectiveRunId) return;
     let alive = true;
@@ -220,7 +187,7 @@ export default function HRPayrollRunsPage() {
     };
   }, [effectiveRunId, canExceptions, runs]);
 
-  // Payslips for the selected run.
+  // Payslips + statutory summary share the Payslips & Statutory tab.
   useEffect(() => {
     if (tab !== "payslips" || !canPayslips || !effectiveRunId) return;
     let alive = true;
@@ -236,9 +203,8 @@ export default function HRPayrollRunsPage() {
     };
   }, [tab, effectiveRunId, canPayslips, runs]);
 
-  // Statutory + deduction schedule for the selected run.
   useEffect(() => {
-    if (tab !== "statutory" || !canReports || !effectiveRunId) return;
+    if (tab !== "payslips" || !canReports || !effectiveRunId) return;
     let alive = true;
     setStatutoryReport(null);
     hrApi
@@ -252,11 +218,10 @@ export default function HRPayrollRunsPage() {
     };
   }, [tab, effectiveRunId, canReports, runs]);
 
-  // Employee payroll records (read-only view; pay setup editing is
-  // the payroll admin's duty via pay-setup, employee lifecycle stays
-  // with the HR Office).
+  // Employee payroll records (read-only view; the employee lifecycle
+  // itself stays with the HR Office directory).
   useEffect(() => {
-    if (tab !== "employees" || employees) return;
+    if (tab !== "people" || employees) return;
     hrApi
       .listEmployees(companyId, { limit: 500 })
       .then(data => setEmployees(data?.employees || data || []))
@@ -265,7 +230,7 @@ export default function HRPayrollRunsPage() {
 
   // Time & attendance feed.
   useEffect(() => {
-    if (tab !== "attendance" || clockEvents) return;
+    if (tab !== "people" || clockEvents) return;
     hrApi
       .listClockEvents(companyId, { limit: 100 })
       .then(data => setClockEvents(data?.clock_events || []))
@@ -487,15 +452,34 @@ export default function HRPayrollRunsPage() {
 
   return (
     <Shell session={session} active="hr-payroll">
-      {/* ── Workspace header ─────────────────────────────────── */}
+      {/* ── Workspace header (compact) ───────────────────────── */}
       <div className="page-head">
         <div>
           <h1>Payroll Workspace</h1>
           <p className="muted">
-            FinSage Nexus · Human Resources — managing the complete
-            employee payroll cycle, from preparation to approval,
-            payment and statutory reporting.
+            FinSage Nexus · Human Resources — the complete employee
+            payroll cycle, from preparation to approval, payment and
+            statutory reporting.
           </p>
+          <div className="hr-id-chips">
+            <span className="hr-chip chip-muted">
+              {[session?.first_name, session?.last_name]
+                .filter(Boolean)
+                .join(" ") || "Payroll user"}
+            </span>
+            <span className="hr-chip chip-muted">
+              {canApprove || canPost
+                ? "Finance Manager"
+                : canViewPayroll
+                ? "Payroll Administrator"
+                : "No payroll duty assigned"}
+            </span>
+            <span className="hr-chip chip-muted">
+              {canPost
+                ? "Payment authorisation: granted"
+                : "Payment authorisation: Finance Manager"}
+            </span>
+          </div>
         </div>
         {canManagePayroll && (
           <button
@@ -505,42 +489,6 @@ export default function HRPayrollRunsPage() {
             <Plus size={16} /> New Payroll Run
           </button>
         )}
-      </div>
-
-      {/* Admin identity card */}
-      <div className="hr-card">
-        <div className="hr-card-body hr-detail-grid">
-          <div>
-            <dt>Signed in as</dt>
-            <dd>
-              {[session?.first_name, session?.last_name]
-                .filter(Boolean)
-                .join(" ") || "Payroll user"}
-            </dd>
-          </div>
-          <div>
-            <dt>Duty</dt>
-            <dd>
-              {canApprove || canPost
-                ? "Finance Manager — payroll approval & payment authorisation"
-                : canViewPayroll
-                ? "Payroll Administrator"
-                : "No payroll duty assigned"}
-            </dd>
-          </div>
-          <div>
-            <dt>Scope</dt>
-            <dd>Payroll & Employee Compensation</dd>
-          </div>
-          <div>
-            <dt>Payment authorisation</dt>
-            <dd>
-              {canPost
-                ? "Granted"
-                : "Finance Manager (segregation of duties)"}
-            </dd>
-          </div>
-        </div>
       </div>
 
       {session && !canViewPayroll && (
@@ -580,318 +528,331 @@ export default function HRPayrollRunsPage() {
         </div>
       )}
 
-      {/* ── Overview tiles ───────────────────────────────────── */}
-      <div className="hr-stats-grid">
-        <div className="hr-stat-tile">
-          <p className="muted">Total employees</p>
-          <h2>{workspace ? workspace.employees_active : "—"}</h2>
-          <p className="muted">active payroll employees</p>
-        </div>
-        <div className="hr-stat-tile">
-          <p className="muted">Payroll status</p>
-          <h2>
-            {currentRun ? (
-              <span
-                className={`hr-chip chip-status-${(
-                  currentRun.status || ""
-                ).toLowerCase()}`}
-              >
-                {currentRun.status === "calculated" && currentRun.submitted_at
-                  ? "Pending"
-                  : currentRun.status}
-              </span>
-            ) : (
-              "No run"
-            )}
-          </h2>
-          <p className="muted">
-            {currentRun?.run_no
-              ? `current run ${currentRun.run_no}`
-              : "no payroll run yet"}
-          </p>
-        </div>
-        <div className="hr-stat-tile">
-          <p className="muted">Payroll period</p>
-          <h2>
-            {currentRun?.period_label ||
-              monthLabel(new Date().toISOString().slice(0, 10))}
-          </h2>
-          <p className="muted">
-            {currentRun?.payment_date
-              ? `payment date ${currentRun.payment_date}`
-              : "—"}
-          </p>
-        </div>
-        <div className="hr-stat-tile">
-          <p className="muted">Pending approvals</p>
-          <h2>{workspace ? workspace.pending_approvals : "—"}</h2>
-          <p className="muted">runs awaiting Finance Manager</p>
-        </div>
-        <div className="hr-stat-tile">
-          <p className="muted">Exceptions</p>
-          <h2>
-            {excSummary.total > 0 ? (
-              <span className="hr-chip chip-warning">
-                {excSummary.errors > 0
-                  ? `${excSummary.errors} errors`
-                  : `${excSummary.warnings} warnings`}
-              </span>
-            ) : (
-              "0"
-            )}
-          </h2>
-          <p className="muted">
-            {currentRun ? "in Exception Centre" : "—"}
-          </p>
-        </div>
-      </div>
-
-      {/* ── Activities + cycle strip ─────────────────────────── */}
-      <div className="hr-split-2">
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>My payroll activities</h3>
-          </div>
-          <div className="hr-card-body">
-            {ACTIVITIES.map(a => (
-              <button
-                key={a.id}
-                className="hr-activity-row"
-                onClick={() => setTab(a.tab)}
-                type="button"
-              >
-                <a.icon size={18} />
-                <span>
-                  <strong>{a.title}</strong>
-                  <small>{a.text}</small>
-                </span>
-              </button>
-            ))}
-          </div>
-        </div>
-
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>Payroll cycle</h3>
-            <span className="hr-chip chip-warning">{cycle.label}</span>
-          </div>
-          <div className="hr-card-body">
-            <div className="hr-cycle-strip">
-              {CYCLE_STAGES.map((stage, i) => (
-                <div
-                  key={stage}
-                  className={`hr-cycle-stage ${
-                    i < cycle.stage_index
-                      ? "done"
-                      : i === cycle.stage_index
-                      ? "current"
-                      : ""
-                  }`}
-                >
-                  <span className="hr-cycle-dot">
-                    {i < cycle.stage_index ? <CheckCircle2 size={14} /> : i + 1}
-                  </span>
-                  <span>{stage}</span>
-                </div>
-              ))}
-            </div>
-            <p className="muted">
-              {currentRun
-                ? `${currentRun.run_no} · ${
-                    currentRun.period_label || ""
-                  } · status: ${currentRun.status}`
-                : "No payroll run yet — prepare a run to start the cycle."}
-            </p>
-            <p className="muted">
-              Approved payroll posts its journals straight into the
-              FinSage accounting system — no manual capture needed.
-            </p>
-          </div>
-        </div>
-      </div>
-
-      {/* ── Module tabs ──────────────────────────────────────── */}
-      <div className="hr-tab-bar">
+      {/* ── Top navigation (module tabs) ─────────────────────── */}
+      <nav className="hr-top-tabs">
         {TABS.map(t => (
           <button
             key={t.id}
-            className={`hr-tab ${tab === t.id ? "active" : ""}`}
+            className={`hr-top-tab ${tab === t.id ? "active" : ""}`}
             onClick={() => setTab(t.id)}
             type="button"
           >
             <t.icon size={15} /> {t.label}
+            {t.id === "exceptions" && excSummary.total > 0 && (
+              <span className="hr-tab-badge">{excSummary.total}</span>
+            )}
           </button>
         ))}
-      </div>
+      </nav>
 
-      {/* Dashboard */}
-      {tab === "dashboard" && (
+      {/* ── Overview ─────────────────────────────────────────── */}
+      {tab === "overview" && (
         <>
-          <div className="hr-card">
-            <div className="hr-card-head">
-              <h3>
-                <TriangleAlert size={16} /> Payroll Exception Centre
-              </h3>
-              {currentRun && (
-                <select
-                  className="hr-select-sm"
-                  value={effectiveRunId}
-                  onChange={e => setSelectedRunId(e.target.value)}
-                >
-                  {runs.map(r => (
-                    <option key={r.id} value={r.id}>
-                      {r.run_no || `Run #${r.id}`} (
-                      {r.period_start} → {r.period_end})
-                    </option>
-                  ))}
-                </select>
-              )}
+          <div className="hr-stats-grid">
+            <div className="hr-stat-tile">
+              <p className="muted">Total employees</p>
+              <h2>{workspace ? workspace.employees_active : "—"}</h2>
+              <p className="muted">active payroll employees</p>
             </div>
-            <div className="hr-card-body">
-              {!canExceptions ? (
+            <div className="hr-stat-tile">
+              <p className="muted">Payroll status</p>
+              <h2>
+                {currentRun ? (
+                  <span
+                    className={`hr-chip chip-status-${(
+                      currentRun.status || ""
+                    ).toLowerCase()}`}
+                  >
+                    {currentRun.status === "calculated" && currentRun.submitted_at
+                      ? "Pending"
+                      : currentRun.status}
+                  </span>
+                ) : (
+                  "No run"
+                )}
+              </h2>
+              <p className="muted">
+                {currentRun?.run_no
+                  ? `current run ${currentRun.run_no}`
+                  : "no payroll run yet"}
+              </p>
+            </div>
+            <div className="hr-stat-tile">
+              <p className="muted">Payroll period</p>
+              <h2>
+                {currentRun?.period_label ||
+                  monthLabel(new Date().toISOString().slice(0, 10))}
+              </h2>
+              <p className="muted">
+                {currentRun?.payment_date
+                  ? `payment date ${currentRun.payment_date}`
+                  : "—"}
+              </p>
+            </div>
+            <div className="hr-stat-tile">
+              <p className="muted">Pending approvals</p>
+              <h2>{workspace ? workspace.pending_approvals : "—"}</h2>
+              <p className="muted">runs awaiting Finance Manager</p>
+            </div>
+            <button
+              className="hr-stat-tile hr-tile-link"
+              onClick={() => setTab("exceptions")}
+              type="button"
+              title="Open the Payroll Exception Centre"
+            >
+              <p className="muted">Exceptions</p>
+              <h2>
+                {excSummary.total > 0 ? (
+                  <span className="hr-chip chip-warning">
+                    {excSummary.errors > 0
+                      ? `${excSummary.errors} errors`
+                      : `${excSummary.warnings} warnings`}
+                  </span>
+                ) : (
+                  "0"
+                )}
+              </h2>
+              <p className="muted">open Exception Centre →</p>
+            </button>
+          </div>
+
+          <div className="hr-split-2">
+            <div className="hr-card">
+              <div className="hr-card-head">
+                <h3>Payroll cycle</h3>
+                <span className="hr-chip chip-warning">{cycle.label}</span>
+              </div>
+              <div className="hr-card-body">
+                <div className="hr-cycle-strip">
+                  {CYCLE_STAGES.map((stage, i) => (
+                    <div
+                      key={stage}
+                      className={`hr-cycle-stage ${
+                        i < cycle.stage_index
+                          ? "done"
+                          : i === cycle.stage_index
+                          ? "current"
+                          : ""
+                      }`}
+                    >
+                      <span className="hr-cycle-dot">
+                        {i < cycle.stage_index ? (
+                          <CheckCircle2 size={14} />
+                        ) : (
+                          i + 1
+                        )}
+                      </span>
+                      <span>{stage}</span>
+                    </div>
+                  ))}
+                </div>
                 <p className="muted">
-                  Exception review needs the payroll.exceptions duty.
+                  {currentRun
+                    ? `${currentRun.run_no} · ${
+                        currentRun.period_label || ""
+                      } · status: ${currentRun.status}`
+                    : "No payroll run yet — prepare a run to start the cycle."}
                 </p>
-              ) : !currentRun ? (
-                <p className="muted">
-                  No payroll run yet. The centre automatically flags
-                  duplicates, missing bank details, unusual salary
-                  increases, negative net pay, expired contracts,
-                  changed deductions and variances vs the previous
-                  month before a run is submitted for approval.
-                </p>
-              ) : exceptionsLoading ? (
-                <p className="muted">Checking run for exceptions…</p>
-              ) : (
-                <>
-                  <div className="hr-stats-grid">
-                    <div className="hr-stat-tile">
-                      <p className="muted">Errors</p>
-                      <h2
-                        className={
-                          excSummary.errors > 0 ? "hr-text-danger" : ""
-                        }
-                      >
-                        {excSummary.errors}
-                      </h2>
-                    </div>
-                    <div className="hr-stat-tile">
-                      <p className="muted">Warnings</p>
-                      <h2>{excSummary.warnings}</h2>
-                    </div>
-                    <div className="hr-stat-tile">
-                      <p className="muted">Informational</p>
-                      <h2>{excSummary.info}</h2>
-                    </div>
+              </div>
+            </div>
+
+            <div className="hr-card">
+              <div className="hr-card-head">
+                <h3>Reconciliation</h3>
+                {runSelector}
+              </div>
+              <div className="hr-card-body">
+                <div className="hr-detail-grid">
+                  <div>
+                    <dt>Gross payroll</dt>
+                    <dd>{fmtMoney(currentRun?.gross_pay)}</dd>
                   </div>
-                  {exceptionItems.length === 0 ? (
-                    <p className="muted">
-                      <CheckCircle2 size={14} /> No exceptions — this
-                      run is clean and can be submitted for approval.
-                    </p>
-                  ) : (
-                    <table className="hr-table">
-                      <thead>
-                        <tr>
-                          <th>Severity</th>
-                          <th>Check</th>
-                          <th>Employee</th>
-                          <th>Detail</th>
-                        </tr>
-                      </thead>
-                      <tbody>
-                        {exceptionItems.map((x, i) => (
-                          <tr key={`${x.code}-${i}`}>
-                            <td>
-                              <span
-                                className={`hr-chip chip-${
-                                  x.severity === "error"
-                                    ? "danger"
-                                    : x.severity === "warning"
-                                    ? "warning"
-                                    : "muted"
-                                }`}
-                              >
-                                {x.severity}
-                              </span>
-                            </td>
-                            <td>{x.code}</td>
-                            <td>
-                              {x.employee_no
-                                ? `${x.employee_no} — ${x.employee_name || ""}`
-                                : "—"}
-                            </td>
-                            <td className="hr-truncate">{x.message}</td>
-                          </tr>
-                        ))}
-                      </tbody>
-                    </table>
-                  )}
-                </>
-              )}
+                  <div>
+                    <dt>Total deductions</dt>
+                    <dd>{fmtMoney(currentRun?.total_deductions)}</dd>
+                  </div>
+                  <div>
+                    <dt>Employer contributions</dt>
+                    <dd>
+                      {fmtMoney(currentRun?.total_employer_contributions)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Net pay</dt>
+                    <dd>{fmtMoney(currentRun?.net_pay)}</dd>
+                  </div>
+                  <div>
+                    <dt>Employees in run</dt>
+                    <dd>{currentRun?.employee_count ?? "—"}</dd>
+                  </div>
+                  <div>
+                    <dt>GL posting</dt>
+                    <dd>
+                      {currentRun?.posted_at
+                        ? `posted ${new Date(
+                            currentRun.posted_at
+                          ).toLocaleDateString()}`
+                        : "pending approval"}
+                    </dd>
+                  </div>
+                </div>
+                <p className="muted">
+                  Net-pay variances vs the previous month are flagged in
+                  the Exception Centre. Approved payroll posts its
+                  journals straight into the FinSage accounting system.
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="hr-card">
-            <div className="hr-card-head">
-              <h3>
-                <ShieldCheck size={16} /> Segregation of duties
-              </h3>
-            </div>
-            <div className="hr-card-body">
-              <p className="muted">
-                The person preparing salaries is not the person
-                authorising payment. FinSage enforces this with the
-                payroll.approve and payroll.post duties, granted only
-                to the Finance Manager (and CFO).
-              </p>
-              <table className="hr-table">
-                <thead>
-                  <tr>
-                    <th>Activity</th>
-                    <th>Payroll Admin</th>
-                    <th>Finance Manager</th>
+          <details className="hr-sod">
+            <summary>
+              <ShieldCheck size={15} /> Segregation of duties — approval
+              and payment stay with the Finance Manager
+            </summary>
+            <p className="muted">
+              The person preparing salaries is not the person
+              authorising payment. FinSage enforces this with the
+              payroll.approve and payroll.post duties, granted only to
+              the Finance Manager (and CFO).
+            </p>
+            <table className="hr-table">
+              <thead>
+                <tr>
+                  <th>Activity</th>
+                  <th>Payroll Admin</th>
+                  <th>Finance Manager</th>
+                </tr>
+              </thead>
+              <tbody>
+                {[
+                  ["Maintain employee payroll records", true, "view"],
+                  ["Prepare payroll", true, "view"],
+                  ["Calculate payroll", true, "view"],
+                  ["Edit unapproved payroll", true, true],
+                  ["Approve payroll", false, true],
+                  ["Authorise payment (post to GL)", false, true],
+                  ["Generate payslips", true, true],
+                  ["Review payroll reports", true, true],
+                ].map(([label, pa, fm], i) => (
+                  <tr key={i}>
+                    <td>{label}</td>
+                    <td>
+                      {pa === true ? (
+                        <CheckCircle2 size={14} className="hr-icon-ok" />
+                      ) : (
+                        <TriangleAlert size={14} className="hr-icon-no" />
+                      )}
+                    </td>
+                    <td>
+                      {fm === true ? (
+                        <CheckCircle2 size={14} className="hr-icon-ok" />
+                      ) : fm === "view" ? (
+                        "view"
+                      ) : (
+                        <TriangleAlert size={14} className="hr-icon-no" />
+                      )}
+                    </td>
                   </tr>
-                </thead>
-                <tbody>
-                  {[
-                    ["Maintain employee payroll records", true, "view"],
-                    ["Prepare payroll", true, "view"],
-                    ["Calculate payroll", true, "view"],
-                    ["Edit unapproved payroll", true, true],
-                    ["Approve payroll", false, true],
-                    ["Authorise payment (post to GL)", false, true],
-                    ["Generate payslips", true, true],
-                    ["Review payroll reports", true, true],
-                  ].map(([label, pa, fm], i) => (
-                    <tr key={i}>
-                      <td>{label}</td>
-                      <td>
-                        {pa === true ? (
-                          <CheckCircle2 size={14} className="hr-icon-ok" />
-                        ) : (
-                          <TriangleAlert size={14} className="hr-icon-no" />
-                        )}
-                      </td>
-                      <td>
-                        {fm === true ? (
-                          <CheckCircle2 size={14} className="hr-icon-ok" />
-                        ) : fm === "view" ? (
-                          "view"
-                        ) : (
-                          <TriangleAlert size={14} className="hr-icon-no" />
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                ))}
+              </tbody>
+            </table>
+          </details>
         </>
       )}
 
-      {/* Payroll Processing (the original runs table) */}
+      {/* ── Payroll Exception Centre ─────────────────────────── */}
+      {tab === "exceptions" && (
+        <div className="hr-card">
+          <div className="hr-card-head">
+            <h3>
+              <TriangleAlert size={16} /> Payroll Exception Centre
+            </h3>
+            {runSelector}
+          </div>
+          <div className="hr-card-body">
+            {!canExceptions ? (
+              <p className="muted">
+                Exception review needs the payroll.exceptions duty.
+              </p>
+            ) : !currentRun && runs.length === 0 ? (
+              <p className="muted">
+                No payroll run yet. The centre automatically flags
+                duplicates, missing bank details, unusual salary
+                increases, negative net pay, expired contracts, changed
+                deductions and variances vs the previous month before a
+                run is submitted for approval.
+              </p>
+            ) : exceptionsLoading ? (
+              <p className="muted">Checking run for exceptions…</p>
+            ) : (
+              <>
+                <div className="hr-stats-grid">
+                  <div className="hr-stat-tile">
+                    <p className="muted">Errors</p>
+                    <h2 className={excSummary.errors > 0 ? "hr-text-danger" : ""}>
+                      {excSummary.errors}
+                    </h2>
+                  </div>
+                  <div className="hr-stat-tile">
+                    <p className="muted">Warnings</p>
+                    <h2>{excSummary.warnings}</h2>
+                  </div>
+                  <div className="hr-stat-tile">
+                    <p className="muted">Informational</p>
+                    <h2>{excSummary.info}</h2>
+                  </div>
+                </div>
+                {exceptionItems.length === 0 ? (
+                  <p className="muted">
+                    <CheckCircle2 size={14} /> No exceptions — this run
+                    is clean and can be submitted for approval.
+                  </p>
+                ) : (
+                  <table className="hr-table">
+                    <thead>
+                      <tr>
+                        <th>Severity</th>
+                        <th>Check</th>
+                        <th>Employee</th>
+                        <th>Detail</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {exceptionItems.map((x, i) => (
+                        <tr key={`${x.code}-${i}`}>
+                          <td>
+                            <span
+                              className={`hr-chip chip-${
+                                x.severity === "error"
+                                  ? "danger"
+                                  : x.severity === "warning"
+                                  ? "warning"
+                                  : "muted"
+                              }`}
+                            >
+                              {x.severity}
+                            </span>
+                          </td>
+                          <td>{x.code}</td>
+                          <td>
+                            {x.employee_no
+                              ? `${x.employee_no} — ${x.employee_name || ""}`
+                              : "—"}
+                          </td>
+                          <td className="hr-truncate">{x.message}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Payroll Processing (the run lifecycle) ───────────── */}
       {tab === "processing" && (
         <>
           <div className="hr-card">
@@ -922,8 +883,6 @@ export default function HRPayrollRunsPage() {
                   <tbody>
                     {runs.map(r => {
                       const status = (r.status || "").toLowerCase();
-                      const isBusy = busyRunId === r.id;
-                      const isPosted = status === "posted";
                       return (
                         <tr key={r.id}>
                           <td>
@@ -1010,419 +969,308 @@ export default function HRPayrollRunsPage() {
         </>
       )}
 
-      {/* Employee Payroll */}
-      {tab === "employees" && (
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>Employee payroll records</h3>
-            <p className="muted">
-              Salary structures, allowances and deductions are
-              maintained per employee; the employee lifecycle itself
-              stays with the HR Office directory.
-            </p>
-          </div>
-          <div className="hr-card-body">
-            {employees === null ? (
-              <p className="muted">Loading employees…</p>
-            ) : employees.length === 0 ? (
+      {/* ── People & Time ────────────────────────────────────── */}
+      {tab === "people" && (
+        <>
+          <div className="hr-card">
+            <div className="hr-card-head">
+              <h3>Employee payroll records</h3>
               <p className="muted">
-                No employees yet — records are created in the HR
-                Directory.
+                Salary structures, allowances and deductions are
+                maintained per employee; the employee lifecycle itself
+                stays with the HR Office directory.
               </p>
-            ) : (
-              <table className="hr-table">
-                <thead>
-                  <tr>
-                    <th>Employee No</th>
-                    <th>Name</th>
-                    <th>Employee ID</th>
-                    <th>Start date</th>
-                    <th>Status</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {employees.map(e => (
-                    <tr key={e.id}>
-                      <td>{e.employee_no}</td>
-                      <td>
-                        {[e.first_name, e.last_name]
-                          .filter(Boolean)
-                          .join(" ")}
-                      </td>
-                      <td className="hr-truncate">{e.id_number || "—"}</td>
-                      <td>{e.start_date || "—"}</td>
-                      <td>
-                        <span
-                          className={`hr-chip chip-status-${(
-                            e.employment_status || ""
-                          ).toLowerCase()}`}
-                        >
-                          {e.employment_status}
-                        </span>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Time & Attendance */}
-      {tab === "attendance" && (
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>Time &amp; attendance feed</h3>
-            <p className="muted">
-              Clock events feed the run consolidation. Corrections are
-              decided by HR / supervisors, then re-consolidate the run
-              before calculating.
-            </p>
-          </div>
-          <div className="hr-card-body">
-            {clockEvents === null ? (
-              <p className="muted">Loading clock events…</p>
-            ) : clockEvents.length === 0 ? (
-              <p className="muted">No clock events recorded yet.</p>
-            ) : (
-              <table className="hr-table">
-                <thead>
-                  <tr>
-                    <th>When</th>
-                    <th>Employee ID</th>
-                    <th>Type</th>
-                    <th>Source</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {clockEvents.slice(0, 50).map((c, i) => (
-                    <tr key={c.id || i}>
-                      <td>{c.clocked_at || c.event_time || c.created_at}</td>
-                      <td>{c.employee_id}</td>
-                      <td>{c.event_type || c.direction || "—"}</td>
-                      <td>{c.source || "—"}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Payslips */}
-      {tab === "payslips" && (
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>Payslips</h3>
-            {runs.length > 0 && (
-              <select
-                className="hr-select-sm"
-                value={effectiveRunId}
-                onChange={e => setSelectedRunId(e.target.value)}
-              >
-                {runs.map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.run_no || `Run #${r.id}`} ({r.period_start} →{" "}
-                    {r.period_end})
-                  </option>
-                ))}
-              </select>
-            )}
-            {canPayslips && payslipsReport?.payslips?.length > 0 && (
-              <button
-                className="btn btn-secondary hr-btn-sm"
-                onClick={printPayslips}
-              >
-                <Printer size={14} /> Print register
-              </button>
-            )}
-          </div>
-          <div className="hr-card-body">
-            {!canPayslips ? (
-              <p className="muted">
-                Payslip generation needs the payroll.payslips duty.
-              </p>
-            ) : !effectiveRunId ? (
-              <p className="muted">No payroll run selected.</p>
-            ) : !payslipsReport ? (
-              <p className="muted">Generating payslips…</p>
-            ) : payslipsReport.payslips.length === 0 ? (
-              <p className="muted">
-                This run has no employees — check the run's period and
-                consolidation.
-              </p>
-            ) : (
-              <table className="hr-table">
-                <thead>
-                  <tr>
-                    <th>Employee</th>
-                    <th>Bank</th>
-                    <th>Worked days</th>
-                    <th>Gross</th>
-                    <th>Deductions</th>
-                    <th>PAYE</th>
-                    <th>Net pay</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {payslipsReport.payslips.map(p => (
-                    <tr key={p.run_employee_id}>
-                      <td>
-                        <strong>{p.employee_no}</strong>{" "}
-                        {[p.first_name, p.last_name]
-                          .filter(Boolean)
-                          .join(" ")}
-                      </td>
-                      <td className="hr-truncate">
-                        {p.bank_name ? (
-                          <>
-                            {p.bank_name}
-                            <br />
-                            <small>••• {String(p.account_number || "").slice(-4)}</small>
-                          </>
-                        ) : (
-                          <span className="hr-chip chip-danger">
-                            no bank details
-                          </span>
-                        )}
-                      </td>
-                      <td>{p.worked_days ?? "—"}</td>
-                      <td>{fmtMoney(p.gross_pay)}</td>
-                      <td>{fmtMoney(p.total_deductions)}</td>
-                      <td>{fmtMoney(p.paye)}</td>
-                      <td>
-                        <strong>{fmtMoney(p.net_pay)}</strong>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Statutory & Deductions */}
-      {tab === "statutory" && (
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>Statutory deductions &amp; payment schedule</h3>
-            {runs.length > 0 && (
-              <select
-                className="hr-select-sm"
-                value={effectiveRunId}
-                onChange={e => setSelectedRunId(e.target.value)}
-              >
-                {runs.map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.run_no || `Run #${r.id}`} ({r.period_start} →{" "}
-                    {r.period_end})
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          <div className="hr-card-body">
-            {!canReports ? (
-              <p className="muted">
-                Statutory reporting needs the payroll.reports duty.
-              </p>
-            ) : !effectiveRunId ? (
-              <p className="muted">No payroll run selected.</p>
-            ) : !statutoryReport ? (
-              <p className="muted">Loading statutory summary…</p>
-            ) : (
-              <>
-                <div className="hr-stats-grid">
-                  <div className="hr-stat-tile">
-                    <p className="muted">PAYE / tax</p>
-                    <h2>{fmtMoney(statutoryReport.paye_total)}</h2>
-                  </div>
-                  <div className="hr-stat-tile">
-                    <p className="muted">Gross payroll</p>
-                    <h2>{fmtMoney(statutoryReport.run?.gross_pay)}</h2>
-                  </div>
-                  <div className="hr-stat-tile">
-                    <p className="muted">Employer contributions</p>
-                    <h2>
-                      {fmtMoney(
-                        statutoryReport.run?.total_employer_contributions
-                      )}
-                    </h2>
-                  </div>
-                  <div className="hr-stat-tile">
-                    <p className="muted">Net payable</p>
-                    <h2>{fmtMoney(statutoryReport.run?.net_pay)}</h2>
-                  </div>
-                </div>
-
-                <h4>Statutory &amp; deduction lines</h4>
-                {statutoryReport.statutory_lines.length === 0 ? (
-                  <p className="muted">No deduction lines in this run.</p>
-                ) : (
-                  <table className="hr-table">
-                    <thead>
-                      <tr>
-                        <th>Type</th>
-                        <th>Code</th>
-                        <th>Description</th>
-                        <th>Total</th>
-                        <th>Lines</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {statutoryReport.statutory_lines.map((l, i) => (
-                        <tr key={`${l.code}-${l.line_type}-${i}`}>
-                          <td>{l.line_type}</td>
-                          <td>{l.code || "—"}</td>
-                          <td className="hr-truncate">{l.description}</td>
-                          <td>{fmtMoney(l.amount)}</td>
-                          <td>{l.line_count}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-
-                <h4>Bank payment schedule</h4>
-                {statutoryReport.bank_schedule.length === 0 ? (
-                  <p className="muted">No payment rows.</p>
-                ) : (
-                  <table className="hr-table">
-                    <thead>
-                      <tr>
-                        <th>Employee</th>
-                        <th>Bank</th>
-                        <th>Account</th>
-                        <th>Branch code</th>
-                        <th>Net pay</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {statutoryReport.bank_schedule.map((b, i) => (
-                        <tr key={`${b.employee_no}-${i}`}>
-                          <td>
-                            <strong>{b.employee_no}</strong>{" "}
-                            {b.employee_name}
-                          </td>
-                          <td>
-                            {b.bank_name || (
-                              <span className="hr-chip chip-danger">
-                                missing
-                              </span>
-                            )}
-                          </td>
-                          <td>{b.account_number || "—"}</td>
-                          <td>{b.branch_code || "—"}</td>
-                          <td>
-                            <strong>{fmtMoney(b.net_pay)}</strong>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Reports */}
-      {tab === "reports" && (
-        <div className="hr-card">
-          <div className="hr-card-head">
-            <h3>Payroll reconciliation &amp; variance</h3>
-            {runs.length > 0 && (
-              <select
-                className="hr-select-sm"
-                value={effectiveRunId}
-                onChange={e => setSelectedRunId(e.target.value)}
-              >
-                {runs.map(r => (
-                  <option key={r.id} value={r.id}>
-                    {r.run_no || `Run #${r.id}`} ({r.period_start} →{" "}
-                    {r.period_end})
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
-          <div className="hr-card-body">
-            {!canReports ? (
-              <p className="muted">
-                Payroll reporting needs the payroll.reports duty.
-              </p>
-            ) : !currentRun && runs.length === 0 ? (
-              <p className="muted">No payroll runs yet.</p>
-            ) : (
-              <>
-                <div className="hr-stats-grid">
-                  <div className="hr-stat-tile">
-                    <p className="muted">Gross payroll</p>
-                    <h2>{fmtMoney(currentRun?.gross_pay)}</h2>
-                  </div>
-                  <div className="hr-stat-tile">
-                    <p className="muted">Total deductions</p>
-                    <h2>{fmtMoney(currentRun?.total_deductions)}</h2>
-                  </div>
-                  <div className="hr-stat-tile">
-                    <p className="muted">Net pay</p>
-                    <h2>{fmtMoney(currentRun?.net_pay)}</h2>
-                  </div>
-                  <div className="hr-stat-tile">
-                    <p className="muted">Employees in run</p>
-                    <h2>{currentRun?.employee_count ?? "—"}</h2>
-                  </div>
-                </div>
-
+            </div>
+            <div className="hr-card-body">
+              {employees === null ? (
+                <p className="muted">Loading employees…</p>
+              ) : employees.length === 0 ? (
                 <p className="muted">
-                  Net-pay variances versus the previous month are
-                  flagged automatically in the Exception Centre.
-                  Approved payroll posts GL journals automatically
-                  {currentRun?.posted_at
-                    ? ` — this run was posted ${new Date(
-                        currentRun.posted_at
-                      ).toLocaleString()}`
-                    : " once the Finance Manager authorises payment"}
-                  .
+                  No employees yet — records are created in the HR
+                  Directory.
                 </p>
+              ) : (
+                <table className="hr-table">
+                  <thead>
+                    <tr>
+                      <th>Employee No</th>
+                      <th>Name</th>
+                      <th>Employee ID</th>
+                      <th>Start date</th>
+                      <th>Status</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {employees.map(e => (
+                      <tr key={e.id}>
+                        <td>{e.employee_no}</td>
+                        <td>
+                          {[e.first_name, e.last_name]
+                            .filter(Boolean)
+                            .join(" ")}
+                        </td>
+                        <td className="hr-truncate">{e.id_number || "—"}</td>
+                        <td>{e.start_date || "—"}</td>
+                        <td>
+                          <span
+                            className={`hr-chip chip-status-${(
+                              e.employment_status || ""
+                            ).toLowerCase()}`}
+                          >
+                            {e.employment_status}
+                          </span>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
 
-                {exceptionItems.filter(x => x.code === "net_variance")
-                  .length > 0 && (
-                  <>
-                    <h4>Variance vs previous run</h4>
+          <div className="hr-card">
+            <div className="hr-card-head">
+              <h3>
+                <Clock size={16} /> Time &amp; attendance feed
+              </h3>
+              <p className="muted">
+                Clock events feed the run consolidation. Re-consolidate
+                a run after corrections, then calculate.
+              </p>
+            </div>
+            <div className="hr-card-body">
+              {clockEvents === null ? (
+                <p className="muted">Loading clock events…</p>
+              ) : clockEvents.length === 0 ? (
+                <p className="muted">No clock events recorded yet.</p>
+              ) : (
+                <table className="hr-table">
+                  <thead>
+                    <tr>
+                      <th>When</th>
+                      <th>Employee ID</th>
+                      <th>Type</th>
+                      <th>Source</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {clockEvents.slice(0, 50).map((c, i) => (
+                      <tr key={c.id || i}>
+                        <td>{c.clocked_at || c.event_time || c.created_at}</td>
+                        <td>{c.employee_id}</td>
+                        <td>{c.event_type || c.direction || "—"}</td>
+                        <td>{c.source || "—"}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
+      {/* ── Payslips & Statutory ─────────────────────────────── */}
+      {tab === "payslips" && (
+        <>
+          <div className="hr-card">
+            <div className="hr-card-head">
+              <h3>Payslips</h3>
+              {runSelector}
+              {canPayslips && payslipsReport?.payslips?.length > 0 && (
+                <button
+                  className="btn btn-secondary hr-btn-sm"
+                  onClick={printPayslips}
+                >
+                  <Printer size={14} /> Print register
+                </button>
+              )}
+            </div>
+            <div className="hr-card-body">
+              {!canPayslips ? (
+                <p className="muted">
+                  Payslip generation needs the payroll.payslips duty.
+                </p>
+              ) : !effectiveRunId ? (
+                <p className="muted">No payroll run selected.</p>
+              ) : !payslipsReport ? (
+                <p className="muted">Generating payslips…</p>
+              ) : payslipsReport.payslips.length === 0 ? (
+                <p className="muted">
+                  This run has no employees — check the run's period
+                  and consolidation.
+                </p>
+              ) : (
+                <table className="hr-table">
+                  <thead>
+                    <tr>
+                      <th>Employee</th>
+                      <th>Bank</th>
+                      <th>Worked days</th>
+                      <th>Gross</th>
+                      <th>Deductions</th>
+                      <th>PAYE</th>
+                      <th>Net pay</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {payslipsReport.payslips.map(p => (
+                      <tr key={p.run_employee_id}>
+                        <td>
+                          <strong>{p.employee_no}</strong>{" "}
+                          {[p.first_name, p.last_name]
+                            .filter(Boolean)
+                            .join(" ")}
+                        </td>
+                        <td className="hr-truncate">
+                          {p.bank_name ? (
+                            <>
+                              {p.bank_name}
+                              <br />
+                              <small>
+                                •••{" "}
+                                {String(p.account_number || "").slice(-4)}
+                              </small>
+                            </>
+                          ) : (
+                            <span className="hr-chip chip-danger">
+                              no bank details
+                            </span>
+                          )}
+                        </td>
+                        <td>{p.worked_days ?? "—"}</td>
+                        <td>{fmtMoney(p.gross_pay)}</td>
+                        <td>{fmtMoney(p.total_deductions)}</td>
+                        <td>{fmtMoney(p.paye)}</td>
+                        <td>
+                          <strong>{fmtMoney(p.net_pay)}</strong>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+
+          <div className="hr-card">
+            <div className="hr-card-head">
+              <h3>
+                <Landmark size={16} /> Statutory deductions &amp; payment
+                schedule
+              </h3>
+              {runSelector}
+            </div>
+            <div className="hr-card-body">
+              {!canReports ? (
+                <p className="muted">
+                  Statutory reporting needs the payroll.reports duty.
+                </p>
+              ) : !effectiveRunId ? (
+                <p className="muted">No payroll run selected.</p>
+              ) : !statutoryReport ? (
+                <p className="muted">Loading statutory summary…</p>
+              ) : (
+                <>
+                  <div className="hr-stats-grid">
+                    <div className="hr-stat-tile">
+                      <p className="muted">PAYE / tax</p>
+                      <h2>{fmtMoney(statutoryReport.paye_total)}</h2>
+                    </div>
+                    <div className="hr-stat-tile">
+                      <p className="muted">Gross payroll</p>
+                      <h2>{fmtMoney(statutoryReport.run?.gross_pay)}</h2>
+                    </div>
+                    <div className="hr-stat-tile">
+                      <p className="muted">Employer contributions</p>
+                      <h2>
+                        {fmtMoney(
+                          statutoryReport.run?.total_employer_contributions
+                        )}
+                      </h2>
+                    </div>
+                    <div className="hr-stat-tile">
+                      <p className="muted">Net payable</p>
+                      <h2>{fmtMoney(statutoryReport.run?.net_pay)}</h2>
+                    </div>
+                  </div>
+
+                  <h4>Statutory &amp; deduction lines</h4>
+                  {statutoryReport.statutory_lines.length === 0 ? (
+                    <p className="muted">
+                      No deduction lines in this run.
+                    </p>
+                  ) : (
+                    <table className="hr-table">
+                      <thead>
+                        <tr>
+                          <th>Type</th>
+                          <th>Code</th>
+                          <th>Description</th>
+                          <th>Total</th>
+                          <th>Lines</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {statutoryReport.statutory_lines.map((l, i) => (
+                          <tr key={`${l.code}-${l.line_type}-${i}`}>
+                            <td>{l.line_type}</td>
+                            <td>{l.code || "—"}</td>
+                            <td className="hr-truncate">{l.description}</td>
+                            <td>{fmtMoney(l.amount)}</td>
+                            <td>{l.line_count}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  )}
+
+                  <h4>Bank payment schedule</h4>
+                  {statutoryReport.bank_schedule.length === 0 ? (
+                    <p className="muted">No payment rows.</p>
+                  ) : (
                     <table className="hr-table">
                       <thead>
                         <tr>
                           <th>Employee</th>
-                          <th>Change</th>
+                          <th>Bank</th>
+                          <th>Account</th>
+                          <th>Branch code</th>
+                          <th>Net pay</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {exceptionItems
-                          .filter(x => x.code === "net_variance")
-                          .map((x, i) => (
-                            <tr key={i}>
-                              <td>
-                                {x.employee_no} — {x.employee_name}
-                              </td>
-                              <td className="hr-truncate">{x.message}</td>
-                            </tr>
-                          ))}
+                        {statutoryReport.bank_schedule.map((b, i) => (
+                          <tr key={`${b.employee_no}-${i}`}>
+                            <td>
+                              <strong>{b.employee_no}</strong>{" "}
+                              {b.employee_name}
+                            </td>
+                            <td>
+                              {b.bank_name || (
+                                <span className="hr-chip chip-danger">
+                                  missing
+                                </span>
+                              )}
+                            </td>
+                            <td>{b.account_number || "—"}</td>
+                            <td>{b.branch_code || "—"}</td>
+                            <td>
+                              <strong>{fmtMoney(b.net_pay)}</strong>
+                            </td>
+                          </tr>
+                        ))}
                       </tbody>
                     </table>
-                  </>
-                )}
-              </>
-            )}
+                  )}
+                </>
+              )}
+            </div>
           </div>
-        </div>
+        </>
       )}
 
-      {/* History */}
+      {/* ── History ──────────────────────────────────────────── */}
       {tab === "history" && (
         <div className="hr-card">
           <div className="hr-card-head">

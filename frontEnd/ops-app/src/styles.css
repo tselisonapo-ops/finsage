@@ -18805,3 +18805,98 @@ input:focus,select:focus,textarea:focus{
   color:#6b7280;
   border:1px solid #e5e7eb;
 }
+
+/* ============================================================
+   Payroll Workspace — top tab navigation (round 5 de-clutter)
+   ============================================================ */
+.hr-top-tabs{
+  display:flex;
+  gap:4px;
+  align-items:stretch;
+  overflow-x:auto;
+  border-bottom:2px solid #e5e7eb;
+  margin:10px 0 16px;
+  padding:0 2px;
+}
+.hr-top-tab{
+  display:inline-flex;
+  align-items:center;
+  gap:7px;
+  white-space:nowrap;
+  background:none;
+  border:none;
+  border-bottom:3px solid transparent;
+  margin-bottom:-2px;
+  padding:10px 14px;
+  font-size:13.5px;
+  font-weight:500;
+  color:#6b7280;
+  cursor:pointer;
+}
+.hr-top-tab:hover{color:#374151;background:#f8fafc}
+.hr-top-tab.active{
+  color:#6366f1;
+  border-bottom-color:#6366f1;
+}
+.hr-tab-badge{
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  min-width:18px;
+  height:18px;
+  padding:0 5px;
+  border-radius:999px;
+  background:#fef3c7;
+  color:#b45309;
+  font-size:11px;
+  font-weight:700;
+}
+.hr-top-tab.active .hr-tab-badge{background:#fef3c7}
+.hr-id-chips{
+  display:flex;
+  gap:6px;
+  flex-wrap:wrap;
+  margin-top:8px;
+}
+.hr-tile-link{
+  cursor:pointer;
+  text-align:left;
+  font:inherit;
+  color:inherit;
+  transition:border-color .15s ease, box-shadow .15s ease;
+}
+.hr-tile-link:hover{
+  border-color:#6366f1;
+  box-shadow:0 1px 6px rgba(99,102,241,.15);
+}
+details.hr-sod{
+  background:#fff;
+  border:1px solid #e5e7eb;
+  border-radius:12px;
+  margin:14px 0;
+  padding:0;
+}
+details.hr-sod summary{
+  display:flex;
+  align-items:center;
+  gap:8px;
+  padding:14px 18px;
+  font-size:13.5px;
+  font-weight:600;
+  color:#374151;
+  cursor:pointer;
+  list-style:none;
+}
+details.hr-sod summary::-webkit-details-marker{display:none}
+details.hr-sod summary svg{color:#6366f1}
+details.hr-sod[open] summary{
+  border-bottom:1px solid #f1f5f9;
+}
+details.hr-sod .muted,
+details.hr-sod table{
+  margin-left:18px;
+  margin-right:18px;
+  max-width:calc(100% - 36px);
+}
+details.hr-sod .muted{margin-top:12px}
+details.hr-sod table{margin-bottom:16px}
