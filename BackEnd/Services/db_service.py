@@ -31154,7 +31154,10 @@ class DatabaseService:
         )
 
     
-    OPS_MIGRATION_VERSION = 21
+    # v22 (2026-12-20): Stage 2 Inquiry & Quote — ops_inquiries +
+    # ops_inquiry_documents. Earlier companies never had these tables,
+    # so every /ops/inquiries endpoint failed with UndefinedTable.
+    OPS_MIGRATION_VERSION = 22
     def ensure_company_ops(
         self,
         company_id:int,
@@ -38321,6 +38324,207 @@ class DatabaseService:
             ('SET', 'Set', NULL, 1.00000000, 0), 
             ('PR', 'Pair', NULL, 1.00000000, 0) 
         ON CONFLICT (code) DO NOTHING;
+
+        -- =========================================================
+        -- Stage 2: INQUIRY & QUOTE
+        --
+        -- Vendor/customer RFQ lifecycle: company sends an inquiry with
+        -- a secure response token, the recipient responds / submits a
+        -- quote through the public token link, the company accepts or
+        -- rejects it (ops_routes.py /ops/inquiries endpoints).
+        --
+        -- Added late (v22): companies created before this block existed
+        -- never had these tables, so every inquiry endpoint failed with
+        -- UndefinedTable. Column shapes mirror exactly what
+        -- db_service's ops_inquiry* methods read and write.
+        -- =========================================================
+
+        CREATE TABLE IF NOT EXISTS {schema}.ops_inquiries (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL DEFAULT {company_id},
+
+            inquiry_type TEXT NOT NULL DEFAULT 'vendor',
+
+            -- Optional link to the counterpart record (no hard FK so
+            -- this ensure stays independent of vendors/customers DDL
+            -- ordering; the list/get JOINs only need the columns).
+            vendor_id INT NULL,
+            customer_id INT NULL,
+
+            inquiry_no TEXT NOT NULL,               -- INQ-YYYY-NNNN
+            title TEXT NOT NULL,
+            description TEXT NULL,
+            scope_of_work TEXT NULL,
+
+            status TEXT NOT NULL DEFAULT 'sent',
+
+            -- Secure public-response link: plain token is stored for
+            -- lookup by get_ops_inquiry_by_token, hash for audit.
+            token TEXT NOT NULL,
+            token_hash TEXT NULL,
+            token_expires_at TIMESTAMPTZ NULL,
+
+            recipient_name TEXT NULL,
+            recipient_email TEXT NULL,
+            recipient_phone TEXT NULL,
+
+            -- Recipient's free-form response (submit_inquiry_response)
+            response_text TEXT NULL,
+            response_lead_time TEXT NULL,
+            response_availability TEXT NULL,
+            responded_at TIMESTAMPTZ NULL,
+            responded_by_name TEXT NULL,
+            responded_by_email TEXT NULL,
+
+            -- Structured quote request from the company
+            quote_requested_at TIMESTAMPTZ NULL,
+            quote_request_notes TEXT NULL,
+            quote_required_by_date DATE NULL,
+            quote_template_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+
+            -- Quote submitted by the recipient (submit_inquiry_quote)
+            quote_reference TEXT NULL,
+            quote_amount NUMERIC(18,2) NULL,
+            quote_currency TEXT NULL,
+            quote_valid_until DATE NULL,
+            quote_payment_terms TEXT NULL,
+            quote_delivery_terms TEXT NULL,
+            quote_details JSONB NOT NULL DEFAULT '{{}}'::jsonb,
+            quote_file_url TEXT NULL,
+            quote_file_name TEXT NULL,
+            quote_submitted_at TIMESTAMPTZ NULL,
+
+            created_by_user_id INT NULL,
+
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+            updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+            CONSTRAINT {schema}_ops_inq_status_chk
+                CHECK (status IN (
+                    'sent', 'responded', 'quote_requested',
+                    'quote_submitted', 'accepted', 'rejected', 'cancelled'
+                ))
+        );
+
+        -- Safe additive ALTERs: a company that already created a
+        -- partial ops_inquiries by hand keeps its data and gains any
+        -- missing columns.
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS inquiry_type TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS vendor_id INT NULL;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS customer_id INT NULL;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS inquiry_no TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS title TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS description TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS scope_of_work TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS status TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS token TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS token_hash TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS token_expires_at TIMESTAMPTZ;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS recipient_name TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS recipient_email TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS recipient_phone TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS response_text TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS response_lead_time TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS response_availability TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS responded_at TIMESTAMPTZ;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS responded_by_name TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS responded_by_email TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_requested_at TIMESTAMPTZ;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_request_notes TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_required_by_date DATE;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_template_items JSONB;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_reference TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_amount NUMERIC(18,2);
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_currency TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_valid_until DATE;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_payment_terms TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_delivery_terms TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_details JSONB;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_file_url TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_file_name TEXT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS quote_submitted_at TIMESTAMPTZ;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS created_by_user_id INT;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ;
+        ALTER TABLE {schema}.ops_inquiries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+
+        ALTER TABLE {schema}.ops_inquiries
+            ALTER COLUMN quote_template_items SET DEFAULT '[]'::jsonb;
+        ALTER TABLE {schema}.ops_inquiries
+            ALTER COLUMN quote_details SET DEFAULT '{{}}'::jsonb;
+        ALTER TABLE {schema}.ops_inquiries
+            ALTER COLUMN status SET DEFAULT 'sent';
+        ALTER TABLE {schema}.ops_inquiries
+            ALTER COLUMN inquiry_type SET DEFAULT 'vendor';
+
+        UPDATE {schema}.ops_inquiries
+        SET quote_template_items = '[]'::jsonb
+        WHERE quote_template_items IS NULL;
+
+        UPDATE {schema}.ops_inquiries
+        SET quote_details = '{{}}'::jsonb
+        WHERE quote_details IS NULL;
+
+        CREATE UNIQUE INDEX IF NOT EXISTS {schema}_ops_inq_no_uq
+            ON {schema}.ops_inquiries(company_id, inquiry_no);
+
+        CREATE UNIQUE INDEX IF NOT EXISTS {schema}_ops_inq_token_uq
+            ON {schema}.ops_inquiries(company_id, token);
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_company_idx
+            ON {schema}.ops_inquiries(company_id, created_at DESC);
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_status_idx
+            ON {schema}.ops_inquiries(company_id, status);
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_type_idx
+            ON {schema}.ops_inquiries(company_id, inquiry_type);
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_vendor_idx
+            ON {schema}.ops_inquiries(company_id, vendor_id);
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_customer_idx
+            ON {schema}.ops_inquiries(company_id, customer_id);
+
+        CREATE TABLE IF NOT EXISTS {schema}.ops_inquiry_documents (
+            id BIGSERIAL PRIMARY KEY,
+            company_id INT NOT NULL DEFAULT {company_id},
+            inquiry_id BIGINT NOT NULL,
+
+            uploaded_by_party TEXT NOT NULL DEFAULT 'company',
+            document_type TEXT NOT NULL DEFAULT 'attachment',
+
+            file_name TEXT NOT NULL,
+            file_url TEXT NOT NULL,
+            file_size_bytes BIGINT NULL,
+            content_type TEXT NULL,
+
+            created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+
+            CONSTRAINT {schema}_ops_inq_doc_inq_fk
+                FOREIGN KEY (inquiry_id)
+                REFERENCES {schema}.ops_inquiries(id)
+                ON DELETE CASCADE
+        );
+
+        ALTER TABLE {schema}.ops_inquiry_documents
+            ADD COLUMN IF NOT EXISTS uploaded_by_party TEXT;
+        ALTER TABLE {schema}.ops_inquiry_documents
+            ADD COLUMN IF NOT EXISTS document_type TEXT;
+        ALTER TABLE {schema}.ops_inquiry_documents
+            ADD COLUMN IF NOT EXISTS file_size_bytes BIGINT;
+        ALTER TABLE {schema}.ops_inquiry_documents
+            ADD COLUMN IF NOT EXISTS content_type TEXT;
+
+        ALTER TABLE {schema}.ops_inquiry_documents
+            ALTER COLUMN uploaded_by_party SET DEFAULT 'company';
+        ALTER TABLE {schema}.ops_inquiry_documents
+            ALTER COLUMN document_type SET DEFAULT 'attachment';
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_doc_inq_idx
+            ON {schema}.ops_inquiry_documents(inquiry_id);
+
+        CREATE INDEX IF NOT EXISTS {schema}_ops_inq_doc_company_idx
+            ON {schema}.ops_inquiry_documents(company_id, inquiry_id);
 
         """
 
@@ -187521,6 +187725,10 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         """
         company_id=int(company_id)
         employee_id=int(employee_id)
+        # Self-heal: the archive writer calls ensure_schema, but a
+        # company that has not archived any payslips yet does not have
+        # the table at all — the employee-facing list must not 500.
+        self.payroll_payslip_files_ensure_schema(company_id)
         schema=self.company_schema(company_id)
 
         return self.fetch_all(f"""
@@ -187562,6 +187770,8 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         """One archived payslip file row (download authorises later)."""
         company_id=int(company_id)
         file_id=int(file_id)
+        # Self-heal the table on reads too (see payroll_payslip_files_list).
+        self.payroll_payslip_files_ensure_schema(company_id)
         schema=self.company_schema(company_id)
 
         return self.fetch_one(f"""

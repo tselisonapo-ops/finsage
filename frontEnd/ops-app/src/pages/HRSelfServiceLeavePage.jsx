@@ -68,6 +68,10 @@ export default function HRSelfServiceLeavePage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  // Set when the self-service dashboard itself fails to load — e.g. a
+  // non-owner user who is not linked to an employee record gets a 403
+  // with an actionable message from the backend.
+  const [loadError, setLoadError] = useState("");
 
   const [showForm, setShowForm] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -93,30 +97,48 @@ export default function HRSelfServiceLeavePage() {
       setSession(ctx);
 
       // Entitlement balances + employee identity + length of service.
-      const data = await hrApi.selfService(companyId);
-      setDashboard(data);
-
-      // Leave types HR Office configured for me (from my entitlement),
-      // including which ones require proof documents.
+      // A signed-in owner / admin who is not on the payroll gets the
+      // company-wide owner overview instead (employee: null); a
+      // non-owner with no employee record gets a 403 here.
+      let data = null;
       try {
-        const types = await hrApi.selfServiceLeaveTypes(companyId);
-        setLeaveTypes(types?.leave_types || []);
-      } catch (_) {
-        setLeaveTypes(
-          (data?.leave_entitlement?.entitlements || []).map(e => ({
-            id: e.leave_type_id,
-            code: e.code,
-            name: e.name,
-            is_paid: e.is_paid,
-            requires_document: e.requires_document,
-          }))
+        data = await hrApi.selfService(companyId);
+        setDashboard(data);
+        setLoadError("");
+      } catch (dashErr) {
+        setDashboard(null);
+        setLoadError(
+          dashErr.message || "Could not load your details."
         );
       }
 
-      const lv = await hrApi.listLeaveRequests(companyId, {
-        status: statusFilter || undefined,
-      });
-      setRequests(lv?.leave_requests || []);
+      // Leave types HR Office configured for me (from my entitlement),
+      // including which ones require proof documents. Only meaningful
+      // when the viewer is linked to an employee record.
+      if (data?.employee) {
+        try {
+          const types = await hrApi.selfServiceLeaveTypes(companyId);
+          setLeaveTypes(types?.leave_types || []);
+        } catch (_) {
+          setLeaveTypes(
+            (data?.leave_entitlement?.entitlements || []).map(e => ({
+              id: e.leave_type_id,
+              code: e.code,
+              name: e.name,
+              is_paid: e.is_paid,
+              requires_document: e.requires_document,
+            }))
+          );
+        }
+
+        const lv = await hrApi.listLeaveRequests(companyId, {
+          status: statusFilter || undefined,
+        });
+        setRequests(lv?.leave_requests || []);
+      } else {
+        setLeaveTypes([]);
+        setRequests([]);
+      }
     } catch (err) {
       setError(err.message || "Could not load your leave requests.");
     } finally {
@@ -310,6 +332,16 @@ export default function HRSelfServiceLeavePage() {
     lt => String(lt.id) === String(form.leave_type_id)
   );
 
+  // Linked = the signed-in user maps to a payroll employee record.
+  // Owners / admins who are not on the payroll get the company-wide
+  // owner overview (employee: null) — there is no personal leave to
+  // request for them here, so the page explains the two ways forward
+  // instead of failing endpoints.
+  const linked = Boolean(dashboard?.employee);
+  const showLinkageHelp =
+    (dashboard && !linked) ||
+    (!dashboard && /not linked/i.test(loadError || ""));
+
   return (
     <Shell session={session} active="hr-self-service">
       <div className="page-head">
@@ -320,12 +352,14 @@ export default function HRSelfServiceLeavePage() {
             track their approval.
           </p>
         </div>
-        <button
-          className="btn btn-primary"
-          onClick={() => setShowForm(true)}
-        >
-          <CalendarPlus size={16} /> New leave request
-        </button>
+        {linked && (
+          <button
+            className="btn btn-primary"
+            onClick={() => setShowForm(true)}
+          >
+            <CalendarPlus size={16} /> New leave request
+          </button>
+        )}
       </div>
 
       {error && (
@@ -342,31 +376,53 @@ export default function HRSelfServiceLeavePage() {
         </div>
       )}
 
-      {dashboard?.ok === false && (
+      {showLinkageHelp && (
         <div className="hr-card">
           <div className="hr-card-body">
-            <p className="muted">
-              Your user account is not linked to an employee record, so
-              leave cannot be requested yet. Please contact HR.
+            <p>
+              <strong>
+                Your account is not linked to an employee record.
+              </strong>{" "}
+              {dashboard
+                ? "You are seeing company-wide totals below (owner / administrator view) — there is no personal leave to request here."
+                : "Personal leave, balances and documents are only available once your account is linked."}
             </p>
+            <p className="muted leave-accumulated-note">
+              Two ways forward:
+              <br />
+              1. To apply for leave for an employee, use{" "}
+              <strong>HR → Leave Requests → New Request</strong> — the
+              HR Office can file on anyone's behalf and attach proof
+              documents there.
+              <br />
+              2. To get your own self-service leave, ask an
+              administrator to set your user's{" "}
+              <strong>employee_code</strong> to your payroll employee
+              number — or make your login email match the email on your
+              employee record.
+            </p>
+            {!dashboard && loadError && (
+              <p className="muted">{loadError}</p>
+            )}
           </div>
         </div>
       )}
 
       {dashboard?.ok && (
         <>
-          <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-icon">
-                <CalendarClock size={20} />
+          {linked && (
+            <div className="kpi-grid">
+              <div className="kpi-card">
+                <div className="kpi-icon">
+                  <CalendarClock size={20} />
+                </div>
+                <div className="kpi-body">
+                  <strong className="kpi-value">
+                    {emp.first_name} {emp.last_name}
+                  </strong>
+                  <span className="kpi-label">{emp.employee_no}</span>
+                </div>
               </div>
-              <div className="kpi-body">
-                <strong className="kpi-value">
-                  {emp.first_name} {emp.last_name}
-                </strong>
-                <span className="kpi-label">{emp.employee_no}</span>
-              </div>
-            </div>
 
             <div className="kpi-card">
               <div className="kpi-icon">
@@ -406,11 +462,16 @@ export default function HRSelfServiceLeavePage() {
                 </div>
               </div>
             )}
-          </div>
+            </div>
+          )}
 
           <div className="hr-card">
             <div className="hr-card-head">
-              <h3>Leave Entitlement</h3>
+              <h3>
+                {linked
+                  ? "Leave Entitlement"
+                  : "Company-wide leave totals (owner view)"}
+              </h3>
             </div>
             <div className="hr-card-body">
               {entitlements.length === 0 ? (
@@ -472,10 +533,11 @@ export default function HRSelfServiceLeavePage() {
         </>
       )}
 
-      <div className="hr-card">
-        <div className="hr-card-head">
-          <h3>My Leave Requests</h3>
-        </div>
+      {linked && (
+        <div className="hr-card">
+          <div className="hr-card-head">
+            <h3>My Leave Requests</h3>
+          </div>
         <div className="hr-card-body">
           <div className="hr-filter-row">
             <select
@@ -592,6 +654,7 @@ export default function HRSelfServiceLeavePage() {
           </p>
         </div>
       </div>
+      )}
 
       {/* Hidden input used by per-row "Attach document" */}
       <input

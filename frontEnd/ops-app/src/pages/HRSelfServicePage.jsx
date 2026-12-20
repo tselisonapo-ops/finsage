@@ -119,6 +119,11 @@ export default function HRSelfServicePage() {
   const recentLeave = dashboard?.recent_leave_requests || [];
   const currency = getCompanyCurrency(session);
 
+  // Owners / admins who are not on the payroll get the company-wide
+  // owner overview (employee: null) — the personal cards below don't
+  // apply to them, so they see a guidance card instead.
+  const linked = Boolean(dashboard?.employee);
+
   const annualRow =
     entitlements.find(e => e.code === "ANNUAL") ||
     entitlements.find(e => Number(e.accumulated_days || 0) > 0) ||
@@ -163,27 +168,47 @@ export default function HRSelfServicePage() {
       {dashboard?.ok && (
         <>
           <div className="kpi-grid">
-            <div className="kpi-card">
-              <div className="kpi-icon">
-                <CalendarClock size={20} />
-              </div>
-              <div className="kpi-body">
-                <strong className="kpi-value">
-                  {emp.first_name} {emp.last_name}
-                </strong>
-                <span className="kpi-label">{emp.employee_no}</span>
-              </div>
-            </div>
+            {linked ? (
+              <>
+                <div className="kpi-card">
+                  <div className="kpi-icon">
+                    <CalendarClock size={20} />
+                  </div>
+                  <div className="kpi-body">
+                    <strong className="kpi-value">
+                      {emp.first_name} {emp.last_name}
+                    </strong>
+                    <span className="kpi-label">{emp.employee_no}</span>
+                  </div>
+                </div>
 
-            <div className="kpi-card">
-              <div className="kpi-icon">
-                <Clock size={20} />
+                <div className="kpi-card">
+                  <div className="kpi-icon">
+                    <Clock size={20} />
+                  </div>
+                  <div className="kpi-body">
+                    <strong className="kpi-value">{emp.employment_status}</strong>
+                    <span className="kpi-label">Employment Status</span>
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div className="kpi-card">
+                <div className="kpi-icon">
+                  <CalendarClock size={20} />
+                </div>
+                <div className="kpi-body">
+                  <strong className="kpi-value">Owner view</strong>
+                  <span className="kpi-label">
+                    Company-wide totals — your account isn't linked to an
+                    employee record, so personal leave / payslips /
+                    attendance are hidden. Ask an admin to set your
+                    user's employee_code (or match your login email to
+                    your employee record) to unlock them.
+                  </span>
+                </div>
               </div>
-              <div className="kpi-body">
-                <strong className="kpi-value">{emp.employment_status}</strong>
-                <span className="kpi-label">Employment Status</span>
-              </div>
-            </div>
+            )}
 
             <div className="kpi-card">
               <div className="kpi-icon">
@@ -200,41 +225,45 @@ export default function HRSelfServicePage() {
               </div>
             </div>
 
-            <div className="kpi-card">
-              <div className="kpi-icon">
-                <CalendarClock size={20} />
+            {linked && (
+              <div className="kpi-card">
+                <div className="kpi-icon">
+                  <CalendarClock size={20} />
+                </div>
+                <div className="kpi-body">
+                  <strong className="kpi-value">
+                    {service
+                      ? `${service.years}y ${service.months}m`
+                      : "—"}
+                  </strong>
+                  <span className="kpi-label">
+                    {service
+                      ? `In service since ${fmtDate(service.start_date)}`
+                      : "Length of Service"}
+                  </span>
+                </div>
               </div>
-              <div className="kpi-body">
-                <strong className="kpi-value">
-                  {service
-                    ? `${service.years}y ${service.months}m`
-                    : "—"}
-                </strong>
-                <span className="kpi-label">
-                  {service
-                    ? `In service since ${fmtDate(service.start_date)}`
-                    : "Length of Service"}
-                </span>
-              </div>
-            </div>
+            )}
 
-            <div className="kpi-card">
-              <div className="kpi-icon">
-                <CalendarClock size={20} />
+            {linked && annualRow && (
+              <div className="kpi-card">
+                <div className="kpi-icon">
+                  <CalendarClock size={20} />
+                </div>
+                <div className="kpi-body">
+                  <strong className="kpi-value">
+                    {annualRow
+                      ? Number(annualRow.accumulated_available_days || 0)
+                      : "—"}
+                  </strong>
+                  <span className="kpi-label">
+                    {annualRow
+                      ? `${annualRow.name} days accumulated since first day of employment`
+                      : "Accumulated Leave Days"}
+                  </span>
+                </div>
               </div>
-              <div className="kpi-body">
-                <strong className="kpi-value">
-                  {annualRow
-                    ? Number(annualRow.accumulated_available_days || 0)
-                    : "—"}
-                </strong>
-                <span className="kpi-label">
-                  {annualRow
-                    ? `${annualRow.name} days accumulated since first day of employment`
-                    : "Accumulated Leave Days"}
-                </span>
-              </div>
-            </div>
+            )}
           </div>
 
           <div className="hr-card">

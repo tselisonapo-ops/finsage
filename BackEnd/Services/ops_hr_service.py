@@ -935,6 +935,48 @@ class OpsHRService:
     # ============================================================
     # LEAVE REQUESTS  (reuses payroll_leave_requests)
     # ============================================================
+
+    def _ensure_leave_request_columns(self, company_id: int) -> None:
+        """
+        Make sure the extended payroll_leave_requests columns exist
+        (supporting_documents, submitted_at, submission_note,
+        approved_by_user_id, approved_at, approval_note, updated_at).
+
+        The ALTER lives in the big payroll schema ensure in
+        db_service.py, but companies created BEFORE that block was
+        added never pick it up (the ensure only runs on schema setup),
+        so a plain INSERT with supporting_documents crashed with
+        UndefinedColumn (company 8 in production). This lazy, idempotent
+        ensure runs on first use instead and costs one cheap
+        information_schema probe.
+        """
+        schema = self.db.company_schema(int(company_id))
+
+        col = self.db.fetch_one(
+            """
+            SELECT 1
+            FROM information_schema.columns
+            WHERE table_schema = %s
+              AND table_name = 'payroll_leave_requests'
+              AND column_name = 'supporting_documents'
+            LIMIT 1
+            """,
+            (schema,),
+        )
+        if col:
+            return
+
+        self.db.execute_ddl(f"""
+            ALTER TABLE {schema}.payroll_leave_requests
+            ADD COLUMN IF NOT EXISTS supporting_documents JSONB,
+            ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS submission_note TEXT,
+            ADD COLUMN IF NOT EXISTS approved_by_user_id BIGINT,
+            ADD COLUMN IF NOT EXISTS approved_at TIMESTAMPTZ,
+            ADD COLUMN IF NOT EXISTS approval_note TEXT,
+            ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ;
+        """)
+
     @_requires_hr_schema
     def list_leave_requests(
         self,
@@ -945,6 +987,7 @@ class OpsHRService:
         status: Optional[str] = None,
         limit: int = 100,
     ) -> List[Dict[str, Any]]:
+        self._ensure_leave_request_columns(company_id)
         schema = self.db.company_schema(company_id)
         where = ["lr.company_id = %s"]
         params: List[Any] = [int(company_id)]
@@ -1135,6 +1178,8 @@ class OpsHRService:
         if not files:
             raise ValueError("No documents were supplied")
 
+        self._ensure_leave_request_columns(company_id)
+
         leave_request = self.get_leave_request(
             company_id, int(leave_request_id)
         )
@@ -1238,6 +1283,8 @@ class OpsHRService:
         user_agent: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Remove one attached document (drafts / awaiting approval)."""
+        self._ensure_leave_request_columns(company_id)
+
         leave_request = self.get_leave_request(
             company_id, int(leave_request_id)
         )
@@ -1381,6 +1428,8 @@ class OpsHRService:
         if not lt:
             raise ValueError("Leave type not found")
 
+        self._ensure_leave_request_columns(company_id)
+
         start = _safe_date(date_from)
         end = _safe_date(date_to) or start
         if not start:
@@ -1434,6 +1483,7 @@ class OpsHRService:
         actor_user_id: Optional[int] = None,
         comment: Optional[str] = None,
     ) -> Dict[str, Any]:
+        self._ensure_leave_request_columns(company_id)
         schema = self.db.company_schema(company_id)
         before = self.db.fetch_one(
             f"SELECT * FROM {schema}.payroll_leave_requests WHERE id=%s AND company_id=%s",
@@ -1533,6 +1583,7 @@ class OpsHRService:
         if decision not in ("approved", "rejected"):
             raise ValueError("decision must be 'approved' or 'rejected'")
 
+        self._ensure_leave_request_columns(company_id)
         schema = self.db.company_schema(company_id)
         before = self.db.fetch_one(
             f"SELECT * FROM {schema}.payroll_leave_requests WHERE id=%s AND company_id=%s",
