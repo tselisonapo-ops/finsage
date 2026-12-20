@@ -2300,6 +2300,25 @@ class PayrollEmployeeRecord(TypedDict):
     is_director: bool
     is_non_resident: bool
     
+
+def _safe_json(obj, dumps=None):
+    """JSONB adapter that never crashes on DB-native row types.
+
+    psycopg2.extras.Json defaults to plain json.dumps, which raises
+    TypeError on Decimal / datetime / date / UUID values that come
+    back from RETURNING * rows (ops requests, approvals, budget
+    checks). This wrapper serialises exactly like the ops inquiry
+    event logs already do: json.dumps(obj, default=str). An explicit
+    dumps= is forwarded unchanged.
+    """
+    return Json(
+        obj,
+        dumps=dumps
+        if dumps is not None
+        else (lambda o: json.dumps(o, default=str)),
+    )
+
+
 class DatabaseService:
     """
     Thin Postgres helper focused on users, companies, per-company COA/ledger,
@@ -12326,7 +12345,7 @@ class DatabaseService:
 
     def save_vat_settings(self, company_id: int, settings: dict) -> bool:
         sql = "UPDATE public.companies SET vat_settings=%s WHERE id=%s;"
-        self.execute_sql(sql, (Json(settings), company_id))
+        self.execute_sql(sql, (_safe_json(settings), company_id))
 
         return True
 
@@ -12559,7 +12578,7 @@ class DatabaseService:
             or choose_layout("pnl", profile)
         )
 
-        pnl_labels_json = Json(
+        pnl_labels_json = _safe_json(
             profile.get("pnl_labels") or {}
         )
 
@@ -12577,13 +12596,13 @@ class DatabaseService:
             )
 
         reg_json = (
-            Json(registered_address_json)
+            _safe_json(registered_address_json)
             if registered_address_json is not None
             else None
         )
 
         post_json = (
-            Json(postal_address_json)
+            _safe_json(postal_address_json)
             if postal_address_json is not None
             else None
         )
@@ -14990,7 +15009,7 @@ class DatabaseService:
         if not profile:
             raise ValueError("Create the group reporting profile first.")
 
-        value = Json(setting_value)
+        value = _safe_json(setting_value)
 
         with self._conn_cursor() as (conn, cur):
             cur.execute("""
@@ -20078,7 +20097,7 @@ class DatabaseService:
                     c["status"],
                     c["message"],
                     c["blocking"],
-                    Json(c["details"]),
+                    _safe_json(c["details"]),
                 ))
 
             blocking_failures = [
@@ -21010,7 +21029,7 @@ class DatabaseService:
                 if v is None:
                     pass
                 elif isinstance(v, dict):
-                    v = Json(v)
+                    v = _safe_json(v)
                 else:
                     raise ValueError(f"{k} must be an object (dict) or null")
 
@@ -85288,7 +85307,7 @@ class DatabaseService:
             "classification_reason": (
                 payload.get("classification_reason")
             ),
-            "classification_payload": Json(
+            "classification_payload": _safe_json(
                 payload.get("classification_payload") or {}
             ),
             "manufacturer_dealer_lessor": (payload.get("manufacturer_dealer_lessor", False)),
@@ -86664,7 +86683,7 @@ class DatabaseService:
                 result.get("discount_rate"),
                 result.get("major_part_threshold"),
                 result.get("substantially_all_threshold"),
-                Json(result),
+                _safe_json(result),
                 user_id,
                 int(company_id),
                 int(lessor_lease_id),
@@ -86898,7 +86917,7 @@ class DatabaseService:
                     if preview.get("gain_loss_amount") is not None
                     else preview.get("modification_gain_loss", 0)
                 ),
-                "preview_json": Json(preview),
+                "preview_json": _safe_json(preview),
                 "user_id": user_id,
             },
             cur=cur,
@@ -86965,7 +86984,7 @@ class DatabaseService:
                     preview.get("gain_loss_amount")
                     if preview.get("gain_loss_amount") is not None
                     else preview.get("termination_gain_loss",0),
-                "calculation_payload":Json(preview),
+                "calculation_payload":_safe_json(preview),
                 "user_id":user_id,
             },
             cur=cur,
@@ -88990,7 +89009,7 @@ class DatabaseService:
             status,
             error,
             int(created_by) if created_by is not None else None,
-            psycopg2.extras.Json(preview_json) if preview_json is not None else None,
+            _safe_json(preview_json) if preview_json is not None else None,
         )) or 0)
 
     def set_pos_import_mapping(self, company_id: int, import_id: int, mapping: dict) -> None:
@@ -89001,7 +89020,7 @@ class DatabaseService:
         WHERE id=%s AND company_id=%s;
         """
         with self._conn_cursor() as (conn, cur):
-            cur.execute(sql, (psycopg2.extras.Json(mapping), int(import_id), int(company_id)))
+            cur.execute(sql, (_safe_json(mapping), int(import_id), int(company_id)))
             conn.commit()
 
     def get_pos_import(self, company_id: int, import_id: int) -> dict | None:
@@ -90305,7 +90324,7 @@ class DatabaseService:
             merged_meta = {**existing_meta, **incoming_meta}
 
             sets.append("meta=%s")
-            params.append(Json(merged_meta))
+            params.append(_safe_json(merged_meta))
                 
         for k, v in (patch or {}).items():
             if k not in field_map:
@@ -90547,7 +90566,7 @@ class DatabaseService:
                 bool(is_taxable),
                 bool(is_active),
 
-                Json(meta),
+                _safe_json(meta),
             )
 
             _cur.execute(sql, params)
@@ -108788,7 +108807,7 @@ class DatabaseService:
             data.get("starts_at"),
             data.get("ends_at"),
             bool(data.get("is_active", True)),
-            Json(data.get("rules_json") or {}),
+            _safe_json(data.get("rules_json") or {}),
         ))
 
         return int(row["id"])
@@ -108838,7 +108857,7 @@ class DatabaseService:
             data.get("starts_at"),
             data.get("ends_at"),
             bool(data.get("is_active", True)),
-            Json(data.get("rules_json") or {}),
+            _safe_json(data.get("rules_json") or {}),
         ))
 
         return int(row["id"])
@@ -108945,7 +108964,7 @@ class DatabaseService:
             int(company_id),
             data.get("terminal_id"),
             data.get("batch_uuid"),
-            Json(data.get("payload_json") or {}),
+            _safe_json(data.get("payload_json") or {}),
         ))
 
         return int(row["id"])
@@ -114264,7 +114283,7 @@ class DatabaseService:
                 data.get("updated_by_user_id"),
 
                 (data.get("agreement_reference") or "").strip() or None,
-                Json(data.get("meta_json") or {}),
+                _safe_json(data.get("meta_json") or {}),
                 user_id,
             ))
             row = cur.fetchone()
@@ -114599,7 +114618,7 @@ class DatabaseService:
                 schedule_version,
                 (data.get("notes") or "").strip() or None,
                 (data.get("agreement_reference") or "").strip() or None,
-                Json(data.get("meta_json")) if "meta_json" in data else Json(existing.get("meta_json") or {}),
+                _safe_json(data.get("meta_json")) if "meta_json" in data else _safe_json(existing.get("meta_json") or {}),
                 final_status,
                 final_status,
                 company_id,
@@ -115043,7 +115062,7 @@ class DatabaseService:
                 "draft",
                 user_id,
                 (data.get("notes") or "").strip() or None,
-                Json(data.get("meta_json") or {}),
+                _safe_json(data.get("meta_json") or {}),
             ))
 
             row = cur.fetchone()
@@ -116439,7 +116458,7 @@ class DatabaseService:
             pick("onHold", "on_hold", "onHold"),
             pick("notes"),
             pick("tags"),
-            psycopg2.extras.Json(data.get("contacts") or []),
+            _safe_json(data.get("contacts") or []),
             data.get("is_active", True),
             data.get("approved_by_user_id"),
             data.get("approved_at"),
@@ -116574,7 +116593,7 @@ class DatabaseService:
                 value = float(value)
 
             if key == "contacts":
-                value = psycopg2.extras.Json(value or [])
+                value = _safe_json(value or [])
 
             if key == "is_active":
                 if isinstance(value, str):
@@ -116915,7 +116934,7 @@ class DatabaseService:
             pick("onHold", "on_hold", default="no"),
             pick("notes", default=""),
             pick("tags", default=""),
-            psycopg2.extras.Json(data.get("contacts") or []),
+            _safe_json(data.get("contacts") or []),
             bool(data.get("is_active", True)),
             data.get("approved_by_user_id"),
             data.get("approved_at"),
@@ -116930,7 +116949,7 @@ class DatabaseService:
 
             compliance_status,
             compliance_required,
-            psycopg2.extras.Json(missing_docs),
+            _safe_json(missing_docs),
         )
 
         row = self.fetch_one(sql, params) or {}
@@ -117015,10 +117034,10 @@ class DatabaseService:
                 value = float(value)
 
             if col == "contacts":
-                value = psycopg2.extras.Json(value or [])
+                value = _safe_json(value or [])
 
             if col == "missing_docs":
-                value = psycopg2.extras.Json(value or [])
+                value = _safe_json(value or [])
 
             if col == "is_active":
                 if isinstance(value, str):
@@ -120897,7 +120916,7 @@ class DatabaseService:
             payload.get("approvedTerms"),
             created_by_user_id,
             created_by_role,
-            psycopg2.extras.Json(payload),
+            _safe_json(payload),
         )
 
         profile_id = self.execute_sql(sql, params) or 0
@@ -121053,7 +121072,7 @@ class DatabaseService:
             (risk_band or None),
             approved_limit,
             (approved_terms or None),
-            psycopg2.extras.Json(decision_payload or {}),
+            _safe_json(decision_payload or {}),
             int(reviewer_user_id),
             str(role),
             int(company_id),
@@ -158425,8 +158444,8 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 pick("location"),
                 pick("description"),
                 pick("notes"),
-                psycopg2.extras.Json(data.get("meta") or {}),
-                psycopg2.extras.Json(pick("project_settings", "projectSettings", default={}) or {}),
+                _safe_json(data.get("meta") or {}),
+                _safe_json(pick("project_settings", "projectSettings", default={}) or {}),
                 pick("created_by", "createdBy"),
             ),
         ) or {}
@@ -159191,7 +159210,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 value = bool(value)
 
             if col in {"meta", "project_settings"}:
-                value = psycopg2.extras.Json(value or {})
+                value = _safe_json(value or {})
 
             sets.append(f"{col} = %s")
             params.append(value)
@@ -159346,7 +159365,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 float(pick("budget_value", "budgetValue", default=0) or 0),
                 progress,
                 pick("notes"),
-                psycopg2.extras.Json(data.get("meta") or {}),
+                _safe_json(data.get("meta") or {}),
             ),
         ) or {}
 
@@ -160659,7 +160678,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 data.get("proposed_end_date")
                     or data.get("proposedEndDate"),
                 data.get("notes"),
-                psycopg2.extras.Json(
+                _safe_json(
                     data.get("meta") or {}
                 ),
             ),
@@ -161205,7 +161224,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 action,
                 description,
                 user_id,
-                psycopg2.extras.Json(meta or {}),
+                _safe_json(meta or {}),
             ),
         )
 
@@ -163114,7 +163133,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 value = bool(value)
 
             if col == "meta":
-                value = psycopg2.extras.Json(value or {})
+                value = _safe_json(value or {})
 
             sets.append(f"{col} = %s")
             params.append(value)
@@ -165476,7 +165495,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                             f"revenue mirror for {contract_number}. "
                             "Do not post this item separately."
                         ),
-                        Json(payload_json),
+                        _safe_json(payload_json),
                         int(user_id) if user_id else None,
                         int(company_id),
                         item_id,
@@ -165590,7 +165609,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                             f"revenue mirror for {contract_number}. "
                             "Do not post this item separately."
                         ),
-                        Json(payload_json),
+                        _safe_json(payload_json),
                         int(user_id) if user_id else None,
                         int(user_id) if user_id else None,
                     ),
@@ -166288,7 +166307,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
 
                 payload.get("approval_status") or "draft",
                 payload.get("notes"),
-                Json(payload.get("payload_json") or {}),
+                _safe_json(payload.get("payload_json") or {}),
                 user_id,
                 user_id,
             ))
@@ -166329,7 +166348,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 payload.get("source_payment_id"),
                 payload.get("source_journal_id"),
                 payload.get("notes"),
-                Json(payload.get("payload_json") or {}),
+                _safe_json(payload.get("payload_json") or {}),
                 user_id,
             ))
 
@@ -166434,7 +166453,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     opening,
                     recognition_amount,
                     closing,
-                    Json({}),
+                    _safe_json({}),
                 ))
 
                 opening = closing
@@ -166670,7 +166689,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             )
 
         if "payload_json" in payload:
-            payload["payload_json"] = Json(
+            payload["payload_json"] = _safe_json(
                 payload.get("payload_json") or {}
             )
 
@@ -167036,7 +167055,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 period_end,
                 payload.get("run_reason") or "period_end",
                 user_id,
-                Json(payload.get("payload_json") or {}),
+                _safe_json(payload.get("payload_json") or {}),
             ))
 
             run = cur.fetchone()
@@ -167251,7 +167270,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     entry.get("currency") or "USD",
                     journal_id,
                     "Initial recognition posted",
-                    Json(payload or {}),
+                    _safe_json(payload or {}),
                     user_id,
                 ))
 
@@ -167554,7 +167573,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         e["closing_balance"],
                         e["debit_account"],
                         e["credit_account"],
-                        Json({}),
+                        _safe_json({}),
                     ))
 
                     cur.execute(f"""
@@ -200631,7 +200650,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         employer_amount,
                         total_amount,
 
-                        Json(
+                        _safe_json(
                             row.get("metadata") or {}
                         ),
                     ),
@@ -242511,7 +242530,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
 
         for k,v in data.items():
             cols.append(f"{k}=%s")
-            vals.append(psycopg2.extras.Json(v) if k=="settings_json" else v)
+            vals.append(_safe_json(v) if k=="settings_json" else v)
 
         vals.append(company_id)
 
@@ -243386,7 +243405,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 WHERE id=%s
                 """,
                 (
-                    psycopg2.extras.Json(product_access),
+                    _safe_json(product_access),
                     ops_enabled,
                     company_user_id,
                 ),
@@ -243491,7 +243510,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     event_uuid,
                     str(company_user_id),
                     actor_user_id,
-                    psycopg2.extras.Json(payload),
+                    _safe_json(payload),
                 ),
             )
 
@@ -243534,7 +243553,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 branch_id,
                 manager_user_id,
                 (ops_role_code or "").strip().upper() or None,
-                psycopg2.extras.Json(product_access or {}),
+                _safe_json(product_access or {}),
                 token,
             ),
         )
@@ -243583,7 +243602,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     WHERE id=%s;
                     """,
                     (
-                        psycopg2.extras.Json(product_access),
+                        _safe_json(product_access),
                         bool(product_access.get("FinSage Nexus")),
                         int(company_user_id),
                     ),
@@ -243800,9 +243819,9 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 entity_ref,
                 int(actor_user_id) if actor_user_id else None,
                 action,
-                psycopg2.extras.Json(before_json or {},dumps=lambda obj: json.dumps(obj,default=str)),
-                psycopg2.extras.Json(after_json or {},dumps=lambda obj: json.dumps(obj,default=str)),
-                psycopg2.extras.Json(metadata_json or {},dumps=lambda obj: json.dumps(obj,default=str)),
+                _safe_json(before_json or {},dumps=lambda obj: json.dumps(obj,default=str)),
+                _safe_json(after_json or {},dumps=lambda obj: json.dumps(obj,default=str)),
+                _safe_json(metadata_json or {},dumps=lambda obj: json.dumps(obj,default=str)),
                 ip_address,
                 user_agent,
             ),
@@ -244127,7 +244146,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     (payload.get("emergency_reason") or "").strip() or None,
 
                     actor_user_id,
-                    psycopg2.extras.Json(
+                    _safe_json(
                         payload.get("metadata_json") or {}
                     ),
                 ),
@@ -244175,7 +244194,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         total,
                         item.get("preferred_vendor_id"),
                         item.get("gl_account_id"),
-                        psycopg2.extras.Json(
+                        _safe_json(
                             item.get("metadata_json") or {}
                         ),
                     ),
@@ -244198,7 +244217,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(request_id),
                     request_no,
                     actor_user_id,
-                    psycopg2.extras.Json(request_row),
+                    _safe_json(request_row),
                 ),
             )
 
@@ -244484,7 +244503,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         item["cost_centre_id"],
                         item["financial_classification"],
                         item["tax_treatment"],
-                        psycopg2.extras.Json(
+                        _safe_json(
                             item["metadata_json"]
                         ),
                     ),
@@ -244515,8 +244534,8 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(request_id),
                     req["request_no"],
                     actor_user_id,
-                    psycopg2.extras.Json(before),
-                    psycopg2.extras.Json({
+                    _safe_json(before),
+                    _safe_json({
                         **updated,
                         "items":clean_items,
                     }),
@@ -245281,7 +245300,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         int(user_id) if user_id else None,
                         bool(item.get("allow_delegation",mode!="controlled")),
                         bool(item.get("allow_reassignment",mode=="flexible")),
-                        psycopg2.extras.Json({
+                        _safe_json({
                             "required":bool(item.get("required",True)),
                         }),
                     ),
@@ -245354,7 +245373,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     mode,
                     allow_owner_override,
                     require_override_reason,
-                    psycopg2.extras.Json(governance_json),
+                    _safe_json(governance_json),
                     company_id,
                 ),
             )
@@ -245376,7 +245395,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(uuid.uuid4()),
                     str(workflow_id),
                     actor_user_id,
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "mode":mode,
                         "workflow_version":version_no,
                         "steps":steps,
@@ -246028,7 +246047,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(request_id),
                     req["request_no"],
                     actor_user_id,
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "workflow_instance_id":workflow_instance_id,
                         "workflow_version_id":wf["workflow_version_id"],
                         "governance_mode":governance["mode"],
@@ -246387,7 +246406,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     decision,
                     actor_user_id,
                     comment,
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "step_no":task["step_no"],
                         "step_name":task["step_name"],
                     }),
@@ -246518,7 +246537,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     task["request_no"],
                     actor_user_id,
                     decision,
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "approval_task_id":task_id,
                         "step_no":task["step_no"],
                         "step_name":task["step_name"],
@@ -246849,7 +246868,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     rule.get("control_mode") if rule else "none",
                     result=="fail",
                     message,
-                    psycopg2.extras.Json(financial),
+                    _safe_json(financial),
                     actor_user_id,
                 ),
             )
@@ -246870,7 +246889,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(request_id),
                     req["request_no"],
                     actor_user_id,
-                    psycopg2.extras.Json(row),
+                    _safe_json(row),
                     int(req.get("revision_no") or 1),
                 ),
             )
@@ -247418,7 +247437,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 document_status,
                 actor_user_id,
 
-                psycopg2.extras.Json(payload),
+                _safe_json(payload),
             ),
         )
 
@@ -247442,7 +247461,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 str(request_id),
                 payload["document"]["number"],
                 actor_user_id,
-                psycopg2.extras.Json({
+                _safe_json({
                     "document_id":row["id"],
                     "document_type":document_type,
                     "revision_no":revision_no,
@@ -247677,7 +247696,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 snapshot["document_status"],
                 actor_user_id,
 
-                psycopg2.extras.Json(payload),
+                _safe_json(payload),
             ),
         )
 
@@ -247859,7 +247878,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(uuid.uuid4()),
                     str(company_id),
                     actor_user_id,
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "template_key":template["key"],
                         "template_version":template["version"],
                         "departments":[d["code"] for d in template["departments"]],
@@ -248263,7 +248282,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     bool(payload.get("tax_verified")),
                     bool(payload.get("documents_verified")),
 
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "classification":classification,
                         "account_code":account["code"],
                         "account_name":account["name"],
@@ -248344,8 +248363,8 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(uuid.uuid4()),
                     str(request_id),
                     actor_user_id,
-                    psycopg2.extras.Json(before or {}),
-                    psycopg2.extras.Json(review),
+                    _safe_json(before or {}),
+                    _safe_json(review),
                     request_id,
                 ),
             )
@@ -248954,7 +248973,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     bool(payload.get("preferred")),
                     bool(payload.get("portal_enabled",True)),
 
-                    psycopg2.extras.Json(
+                    _safe_json(
                         payload.get("category_tags")
                         or []
                     ),
@@ -249016,10 +249035,10 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(vendor_id),
                     vendor.get("name"),
                     actor_user_id,
-                    psycopg2.extras.Json(
+                    _safe_json(
                         dict(before or {})
                     ),
-                    psycopg2.extras.Json(
+                    _safe_json(
                         profile
                     ),
                 ),
@@ -249178,7 +249197,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(vendor_id),
                     vendor["name"],
                     actor_user_id,
-                    psycopg2.extras.Json(row),
+                    _safe_json(row),
                 ),
             )
 
@@ -249561,8 +249580,8 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(policy_id),
                     row["code"],
                     actor_user_id,
-                    psycopg2.extras.Json(dict(current)),
-                    psycopg2.extras.Json(row),
+                    _safe_json(dict(current)),
+                    _safe_json(row),
                 ),
             )
 
@@ -250206,7 +250225,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 str(row["id"]),
                 row["case_no"],
                 actor_user_id,
-                psycopg2.extras.Json(row),
+                _safe_json(row),
             ),
         )
 
@@ -250713,8 +250732,8 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(uuid.uuid4()),
                     str(saved["id"]),
                     actor_user_id,
-                    psycopg2.extras.Json(before_audit),
-                    psycopg2.extras.Json(after_audit),
+                    _safe_json(before_audit),
+                    _safe_json(after_audit),
                 ),
             )
 
@@ -251038,7 +251057,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 recipient_name,
                 subject,
                 actor_user_id,
-                psycopg2.extras.Json(
+                _safe_json(
                     metadata or {}
                 ),
             ),
@@ -251529,7 +251548,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(event["id"]),
                     sourcing_no,
                     actor_user_id,
-                    psycopg2.extras.Json(event),
+                    _safe_json(event),
                 ),
             )
 
@@ -252332,7 +252351,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 rfq_no,
                 version_no,
                 status,
-                psycopg2.extras.Json(payload),
+                _safe_json(payload),
                 actor_user_id,
             ),
         )
@@ -253815,7 +253834,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                         )
                         or 1
                     ),
-                    psycopg2.extras.Json(
+                    _safe_json(
                         payload
                     ),
                 ),
@@ -255351,7 +255370,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(award["id"]),
                     award["award_no"],
                     actor_user_id,
-                    psycopg2.extras.Json(
+                    _safe_json(
                         award
                     ),
                 ),
@@ -256285,7 +256304,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 award_id,
                 award["award_no"],
                 version_no,
-                psycopg2.extras.Json(
+                _safe_json(
                     payload
                 ),
                 actor_user_id,
@@ -256443,7 +256462,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 str(award_id),
                 award["award_no"],
                 actor_user_id,
-                psycopg2.extras.Json(
+                _safe_json(
                     award
                 ),
             ),
@@ -256946,7 +256965,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(po["id"]),
                     po["po_no"],
                     actor_user_id,
-                    psycopg2.extras.Json(po),
+                    _safe_json(po),
                 ),
             )
 
@@ -257294,7 +257313,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 po["po_no"],
                 revision_no,
                 status,
-                psycopg2.extras.Json(
+                _safe_json(
                     payload
                 ),
                 actor_user_id,
@@ -257436,7 +257455,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     str(po["id"]),
                     po["po_no"],
                     actor_user_id,
-                    psycopg2.extras.Json(
+                    _safe_json(
                         po
                     ),
                 ),
@@ -257871,7 +257890,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     po["po_no"],
                     decision,
 
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "portal_user_id":
                             portal_user_id,
 
@@ -258414,7 +258433,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                             or "good",                                # default matches CHECK constraint
                         (line.get("rejection_reason") or "").strip() or None,
                         (line.get("batch_number") or "").strip() or None,  # batch_number
-                        psycopg2.extras.Json(                         # serial_numbers (TEXT[])
+                        _safe_json(                         # serial_numbers (TEXT[])
                             line.get("serial_numbers") or []
                         ),
                         (line.get("notes") or "").strip() or None,
@@ -259503,7 +259522,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 receipt_id,
                 receipt["receipt_no"],
                 version_no,
-                psycopg2.extras.Json(
+                _safe_json(
                     payload
                 ),
                 actor_user_id,
@@ -260403,7 +260422,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     variance,
                     variance_pct,
 
-                    psycopg2.extras.Json({
+                    _safe_json({
                         "exception_count": len(exceptions),
                     }),
 
