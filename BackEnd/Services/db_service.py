@@ -186575,26 +186575,38 @@ Intangible assets are derecognised on disposal or when no future economic benefi
 
             # 6. Recurring deductions starting or stopping in the period.
             changed = self.fetch_all(f"""
-                SELECT e.id AS employee_id, e.employee_no,
-                       e.first_name, e.last_name,
-                       bt.name AS benefit_name,
-                       rd.effective_from, rd.effective_to,
-                       rd.employee_amount, rd.is_active
+                SELECT
+                    e.id AS employee_id,
+                    e.employee_no,
+                    e.first_name,
+                    e.last_name,
+                    dt.name AS deduction_name,
+                    rd.effective_from,
+                    rd.effective_to,
+                    rd.amount,
+                    rd.is_active
                 FROM {schema}.payroll_employee_recurring_deductions rd
-                JOIN {schema}.payroll_benefit_types bt
-                  ON bt.id = rd.benefit_type_id
-                 AND bt.company_id = rd.company_id
+                JOIN {schema}.payroll_deduction_types dt
+                ON dt.id = rd.deduction_type_id
+                AND dt.company_id = rd.company_id
                 JOIN {schema}.payroll_employees e
-                  ON e.id = rd.employee_id AND e.company_id = rd.company_id
+                ON e.id = rd.employee_id
+                AND e.company_id = rd.company_id
                 WHERE rd.company_id = %s
-                  AND rd.employee_id = ANY(%s)
-                  AND (
+                AND rd.employee_id = ANY(%s)
+                AND (
                         (rd.effective_from BETWEEN %s AND %s)
-                     OR (rd.effective_to IS NOT NULL
-                         AND rd.effective_to BETWEEN %s AND %s)
-                  );
-            """, (company_id, ids, run["period_start"], run["period_end"],
-                  run["period_start"], run["period_end"])) or []
+                    OR (rd.effective_to IS NOT NULL
+                        AND rd.effective_to BETWEEN %s AND %s)
+                );
+            """, (
+                company_id,
+                ids,
+                run["period_start"],
+                run["period_end"],
+                run["period_start"],
+                run["period_end"]
+            )) or []
             for row in changed:
                 direction = (
                     "started this period" if row.get("is_active")
