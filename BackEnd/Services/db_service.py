@@ -244561,7 +244561,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 d.name AS department_name,
                 b.name AS branch_name,
                 cc.code AS cost_centre_code,
-                cc.name AS cost_centre_name
+                cc.name AS cost_centre_name,
                 trim(concat_ws(
                     ' ',
                     u.first_name,
