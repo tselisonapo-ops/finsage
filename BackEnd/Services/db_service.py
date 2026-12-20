@@ -244074,10 +244074,10 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                     branch_id,
                     project_id,
                     cost_center_id,
-                    document_type
-                    business_purpose
-                    primary_gl_account_code
-                    primary_gl_account_name
+                    document_type,
+                    business_purpose,
+                    primary_gl_account_code,
+                    primary_gl_account_name,
                     gl_account_id,
                     currency_code,
                     estimated_amount,
@@ -244092,7 +244092,7 @@ Intangible assets are derecognised on disposal or when no future economic benefi
                 VALUES(
                     %s,%s,%s,%s,%s,%s,%s,
                     %s,%s,%s,%s,%s,%s,%s,
-                    %s,%s,%s,%s,%s,%s,%s
+                    %s,%s,%s,%s,%s,%s,%s,
                     'draft',%s,%s
                 )
                 RETURNING *;
