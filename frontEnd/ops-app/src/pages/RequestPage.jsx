@@ -15,6 +15,30 @@ const money=(value,currency="")=>
 
 const today=()=>new Date().toISOString().slice(0,10);
 
+const toDateInputValue = (value) => {
+  if (!value) return "";
+
+  const raw = String(value).trim();
+
+  // Already in the format required by <input type="date">
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    return raw;
+  }
+
+  // Convert a full date string such as "Thu, 24 Dec 2026"
+  const parsed = new Date(raw);
+
+  if (Number.isNaN(parsed.getTime())) {
+    return "";
+  }
+
+  const year = parsed.getFullYear();
+  const month = String(parsed.getMonth() + 1).padStart(2, "0");
+  const day = String(parsed.getDate()).padStart(2, "0");
+
+  return `${year}-${month}-${day}`;
+};
+
 const assetUrl=url=>{
   if(!url) return "";
   if(/^https?:\/\//i.test(url)) return url;
@@ -172,7 +196,7 @@ export default function RequestPage(){
           title:row.title||"",
           business_purpose:row.business_purpose||"",
           description:row.description||"",
-          required_date:row.required_date?String(row.required_date).slice(0,10):"",
+          required_date:toDateInputValue(row.required_date),
           priority:row.priority||"normal",
           estimated_amount:Number(row.estimated_amount||0),
           items:(row.items?.length?row.items:[emptyLine()]).map(line=>({
@@ -292,9 +316,7 @@ export default function RequestPage(){
         title:row.title||"",
         business_purpose:row.business_purpose||"",
         description:row.description||"",
-        required_date:row.required_date
-          ?String(row.required_date).slice(0,10)
-          :"",
+        required_date:toDateInputValue(row.required_date),
         priority:row.priority||"normal",
         primary_gl_account_code:row.primary_gl_account_code||"",
         primary_gl_account_name:row.primary_gl_account_name||"",
