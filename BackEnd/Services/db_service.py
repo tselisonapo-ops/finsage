@@ -144994,83 +144994,94 @@ Intangible assets are derecognised on disposal or when no future economic benefi
         return cur.fetchone()
 
 
+
     def create_risk_independence_assessment(
-        self,
-        cur,
-        company_id: int,
-        *,
-        engagement_id: int,
-        assessment_type: str = "acceptance",
-        status: str = "draft",
-        assigned_partner_user_id: int = None,
-        risk_level: str = "normal",
-        independence_cleared: bool = False,
-        conflicts_checked: bool = False,
-        competence_confirmed: bool = False,
-        capacity_confirmed: bool = False,
-        client_risk_notes: str = None,
-        service_complexity_notes: str = None,
-        preconditions_notes: str = None,
-        decision_notes: str = None,
-        valid_from=None,
-        valid_to=None,
-        requested_by_user_id: int = None,
-        created_by_user_id: int = None,
-        updated_by_user_id: int = None,
-    ):
-        schema = self.company_schema(company_id)
+            self,
+            cur,
+            company_id: int,
+            *,
+            engagement_id: int,
+            assessment_type: str = "acceptance",
+            status: str = "draft",
+            assigned_partner_user_id: int = None,
+            risk_level: str = "normal",
+            independence_cleared: bool = False,
+            conflicts_checked: bool = False,
+            competence_confirmed: bool = False,
+            capacity_confirmed: bool = False,
+            client_risk_notes: str = None,
+            service_complexity_notes: str = None,
+            preconditions_notes: str = None,
+            decision_notes: str = None,
+            valid_from=None,
+            valid_to=None,
+            requested_by_user_id: int = None,
+            created_by_user_id: int = None,
+            updated_by_user_id: int = None,
+        ):
+            schema = self.company_schema(company_id)
 
-        cur.execute(
-            f"""
-            INSERT INTO {schema}.risk_independence_assessments (
-                company_id,
-                engagement_id,
-                assessment_type,
-                status,
-                requested_by_user_id,
-                assigned_partner_user_id,
-                risk_level,
-                independence_cleared,
-                conflicts_checked,
-                competence_confirmed,
-                capacity_confirmed,
-                client_risk_notes,
-                service_complexity_notes,
-                preconditions_notes,
-                decision_notes,
-                valid_from,
-                valid_to,
-                created_by_user_id,
-                updated_by_user_id
+            # -------------------------------------------------
+            # Validate assessment validity dates
+            # -------------------------------------------------
+            if valid_from and valid_to and valid_from > valid_to:
+                raise ValueError(
+                    "The assessment start date cannot be later "
+                    "than the assessment end date. Please review "
+                    "the validity dates."
+                )
+
+            cur.execute(
+                f"""
+                INSERT INTO {schema}.risk_independence_assessments (
+                    company_id,
+                    engagement_id,
+                    assessment_type,
+                    status,
+                    requested_by_user_id,
+                    assigned_partner_user_id,
+                    risk_level,
+                    independence_cleared,
+                    conflicts_checked,
+                    competence_confirmed,
+                    capacity_confirmed,
+                    client_risk_notes,
+                    service_complexity_notes,
+                    preconditions_notes,
+                    decision_notes,
+                    valid_from,
+                    valid_to,
+                    created_by_user_id,
+                    updated_by_user_id
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                RETURNING id
+                """,
+                (
+                    company_id,
+                    engagement_id,
+                    (assessment_type or "acceptance").strip().lower(),
+                    (status or "draft").strip().lower(),
+                    requested_by_user_id,
+                    assigned_partner_user_id,
+                    (risk_level or "normal").strip().lower(),
+                    bool(independence_cleared),
+                    bool(conflicts_checked),
+                    bool(competence_confirmed),
+                    bool(capacity_confirmed),
+                    client_risk_notes,
+                    service_complexity_notes,
+                    preconditions_notes,
+                    decision_notes,
+                    valid_from,
+                    valid_to,
+                    created_by_user_id,
+                    updated_by_user_id,
+                ),
             )
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-            RETURNING id
-            """,
-            (
-                company_id,
-                engagement_id,
-                (assessment_type or "acceptance").strip().lower(),
-                (status or "draft").strip().lower(),
-                requested_by_user_id,
-                assigned_partner_user_id,
-                (risk_level or "normal").strip().lower(),
-                bool(independence_cleared),
-                bool(conflicts_checked),
-                bool(competence_confirmed),
-                bool(capacity_confirmed),
-                client_risk_notes,
-                service_complexity_notes,
-                preconditions_notes,
-                decision_notes,
-                valid_from,
-                valid_to,
-                created_by_user_id,
-                updated_by_user_id,
-            ),
-        )
-        row = cur.fetchone()
-        return row["id"] if row else None
 
+            row = cur.fetchone()
+            return row["id"] if row else None
 
     def update_risk_independence_assessment(
         self,

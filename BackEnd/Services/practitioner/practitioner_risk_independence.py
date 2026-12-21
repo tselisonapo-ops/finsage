@@ -19,6 +19,95 @@ def _parse_int(v):
     return int(v)
 
 
+def _handle_practitioner_route_error(exc, route_name, company_id):
+    """
+    Centralised, user-friendly error handling for Practitioner routes.
+
+    Technical details remain in server logs.
+    Raw database and application exceptions are never exposed.
+    """
+
+    current_app.logger.exception(
+        "%s failed (company_id=%s, error_type=%s)",
+        route_name,
+        company_id,
+        type(exc).__name__,
+    )
+
+    pgcode = getattr(exc, "pgcode", None)
+    diag = getattr(exc, "diag", None)
+    constraint = getattr(diag, "constraint_name", None)
+
+    # Known business validation constraints.
+    if constraint and constraint.endswith("ria_validity_chk"):
+        return _json_err(
+            "The assessment validity dates are inconsistent. "
+            "Please ensure the start date is not later than "
+            "the end date.",
+            400,
+        )
+
+    # PostgreSQL integrity violations.
+    if pgcode:
+
+        # Unique constraint violation.
+        if pgcode == "23505":
+            return _json_err(
+                "This record already exists. Please review the "
+                "existing records before creating another.",
+                409,
+            )
+
+        # Foreign key violation.
+        if pgcode == "23503":
+            return _json_err(
+                "One of the selected records is no longer available "
+                "or is not valid. Please refresh and try again.",
+                400,
+            )
+
+        # Check constraint violation.
+        if pgcode == "23514":
+            return _json_err(
+                "Some information does not meet the required "
+                "validation rules. Please review your entries.",
+                400,
+            )
+
+        # NOT NULL violation.
+        if pgcode == "23502":
+            return _json_err(
+                "Some required information is missing. "
+                "Please review your entries.",
+                400,
+            )
+
+        # Other integrity constraint violations.
+        if pgcode.startswith("23"):
+            return _json_err(
+                "The information provided could not be saved "
+                "because it conflicts with existing records "
+                "or validation rules.",
+                400,
+            )
+
+        # PostgreSQL data exceptions.
+        if pgcode.startswith("22"):
+            return _json_err(
+                "Some of the information provided is in an "
+                "invalid format. Please review your entries.",
+                400,
+            )
+
+    # Unexpected application/database errors.
+    return _json_err(
+        "We couldn't complete your request at this time. "
+        "Your request could not be processed. Please try again "
+        "shortly. If the problem persists, contact your "
+        "system administrator.",
+        500,
+    )
+
 # ============================================================
 # Risk & Independence
 # ============================================================
@@ -113,14 +202,23 @@ def risk_independence_collection_route(cid: int):
 
         return _json_ok(row or {}, 201)
 
+
     except KeyError as e:
-        return _json_err(f"Missing required field: {e}", 400)
+        field = str(e).strip("'\"")
+        return _json_err(
+            f"Please provide the required field: {field}.",
+            400,
+        )
+
     except ValueError as e:
         return _json_err(str(e), 400)
-    except Exception as e:
-        current_app.logger.exception("risk_independence_collection_route failed")
-        return _json_err(str(e), 500)
 
+    except Exception as e:
+        return _handle_practitioner_route_error(
+            e,
+            "risk_independence_collection_route",
+            cid,
+        )
 
 @risk_independence_bp.route(
     "/api/companies/<int:cid>/risk-independence/<int:assessment_id>",
@@ -191,10 +289,13 @@ def risk_independence_item_route(cid: int, assessment_id: int):
 
     except ValueError as e:
         return _json_err(str(e), 400)
-    except Exception as e:
-        current_app.logger.exception("risk_independence_item_route failed")
-        return _json_err(str(e), 500)
 
+    except Exception as e:
+        return _handle_practitioner_route_error(
+            e,
+            "risk_independence_item_route",
+            cid,
+        )
 
 @risk_independence_bp.route(
     "/api/companies/<int:cid>/risk-independence/<int:assessment_id>/decision",
@@ -271,9 +372,13 @@ def risk_independence_decision_route(cid: int, assessment_id: int):
 
     except ValueError as e:
         return _json_err(str(e), 400)
+
     except Exception as e:
-        current_app.logger.exception("risk_independence_decision_route failed")
-        return _json_err(str(e), 500)
+        return _handle_practitioner_route_error(
+            e,
+            "risk_independence_decision_route",
+            cid,
+        )
 
 
 # ============================================================
@@ -357,12 +462,21 @@ def engagement_acceptance_collection_route(cid: int):
         return _json_ok(row or {}, 201)
 
     except KeyError as e:
-        return _json_err(f"Missing required field: {e}", 400)
+        field = str(e).strip("'\"")
+        return _json_err(
+            f"Please provide the required field: {field}.",
+            400,
+        )
+
     except ValueError as e:
         return _json_err(str(e), 400)
+
     except Exception as e:
-        current_app.logger.exception("engagement_acceptance_collection_route failed")
-        return _json_err(str(e), 500)
+        return _handle_practitioner_route_error(
+            e,
+            "engagement_acceptance_collection_route",
+            cid,
+        )
 
 
 @risk_independence_bp.route(
@@ -426,9 +540,13 @@ def engagement_acceptance_item_route(cid: int, acceptance_id: int):
 
     except ValueError as e:
         return _json_err(str(e), 400)
+
     except Exception as e:
-        current_app.logger.exception("engagement_acceptance_item_route failed")
-        return _json_err(str(e), 500)
+        return _handle_practitioner_route_error(
+            e,
+            "engagement_acceptance_item_route",
+            cid,
+        )
 
 
 @risk_independence_bp.route(
@@ -525,7 +643,7 @@ def engagement_acceptance_decision_route(cid: int, acceptance_id: int):
             if not updated:
                 return _json_err("Acceptance item not found", 404)
 
-            conn.commit()
+            
 
             row = db_service.get_engagement_acceptance_detail(
                 cur,
@@ -533,10 +651,16 @@ def engagement_acceptance_decision_route(cid: int, acceptance_id: int):
                 acceptance_id=acceptance_id,
             )
 
+            conn.commit()
+            
         return _json_ok(row or {})
 
     except ValueError as e:
         return _json_err(str(e), 400)
+
     except Exception as e:
-        current_app.logger.exception("engagement_acceptance_decision_route failed")
-        return _json_err(str(e), 500)
+        return _handle_practitioner_route_error(
+            e,
+            "engagement_acceptance_decision_route",
+            cid,
+        )
