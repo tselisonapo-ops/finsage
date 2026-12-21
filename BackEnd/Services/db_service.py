@@ -243362,6 +243362,390 @@ Intangible assets are derecognised on disposal or when no future economic benefi
             (company_id,),
         ) or []
 
+    # ============================================================
+    # FinSage Nexus — EMPLOYEE ONBOARDING (batch)
+    #
+    # Employees already exist in FinSage Accounting's payroll module
+    # (payroll_employees). These helpers let a super user grant Nexus
+    # access to many employees at once WITHOUT the old one-by-one
+    # accept-invite flow:
+    #   * list_ops_onboarding_employees -> who cannot sign in yet
+    #   * onboard_employee_access       -> create the missing user
+    #     account (temporary password + force_password_change), grant
+    #     the Nexus membership, and optionally apply an organisation
+    #     assignment + Nexus ops roles.
+    # ============================================================
+
+    def list_ops_onboarding_employees(self, company_id:int):
+        """
+        Payroll employees (FinSage Accounting) with their Nexus
+        onboarding state:
+            no_account : no public.users row yet -> the batch flow will
+                         create one with a temporary password
+            linked     : user account exists but the member is not an
+                         active Nexus member yet (or has no
+                         company_users row at all)
+            member     : already an active FinSage Nexus member
+        Employees without an email address are skipped (email is the
+        username).
+        """
+        company_id=int(company_id)
+        schema=self.company_schema(company_id)
+
+        rows=self.fetch_all(
+            f"""
+            SELECT
+                e.id AS employee_id,
+                e.employee_no,
+                e.first_name,
+                e.last_name,
+                LOWER(TRIM(e.email)) AS email,
+                e.phone,
+                e.employment_status,
+                e.department_id,
+                pd.name AS payroll_department_name,
+                e.position_id,
+                pp.title AS payroll_position_title,
+
+                u.id AS user_id,
+                cu.id AS company_user_id,
+                cu.is_active AS membership_active,
+                COALESCE(cu.ops_is_active,FALSE) AS ops_is_active,
+                COALESCE(cu.role,'') AS company_role,
+
+                ARRAY(
+                    SELECT r.code
+                    FROM {schema}.ops_user_roles ur
+                    JOIN {schema}.ops_roles r ON r.id=ur.role_id
+                    WHERE ur.company_user_id=cu.id
+                    AND ur.is_active=TRUE
+                    ORDER BY r.authority_rank DESC
+                ) AS ops_roles
+
+            FROM {schema}.payroll_employees e
+            LEFT JOIN {schema}.payroll_departments pd ON pd.id=e.department_id
+            LEFT JOIN {schema}.payroll_positions   pp ON pp.id=e.position_id
+            LEFT JOIN public.users u
+                   ON u.email IS NOT NULL
+                  AND LOWER(TRIM(u.email))=LOWER(TRIM(e.email))
+            LEFT JOIN public.company_users cu
+                   ON cu.user_id=u.id
+                  AND cu.company_id=%s
+                  AND cu.is_active=TRUE
+            WHERE e.company_id=%s
+              AND COALESCE(TRIM(e.email),'')<>''
+            ORDER BY e.last_name,e.first_name;
+            """,
+            (company_id,company_id),
+        ) or []
+
+        for row in rows:
+            if not row.get("user_id"):
+                row["onboarding_state"]="no_account"
+            elif not row.get("company_user_id") or not row.get("ops_is_active"):
+                row["onboarding_state"]="linked"
+            else:
+                row["onboarding_state"]="member"
+
+        return rows
+
+    def onboard_employee_access(
+        self,
+        company_id:int,
+        *,
+        employee_id:int,
+        actor_user_id:int,
+        position_payload:Optional[dict]=None,
+    ) -> Dict[str, Any]:
+        """
+        Grant one FinSage Accounting payroll employee access to FinSage
+        Nexus.
+
+        - No user account yet  -> create one (confirmed + active) with
+          a generated temporary password and
+          force_password_change=TRUE, so Nexus walks the existing
+          expired-password flow at first sign-in (email code -> set
+          your own password). status="created", temp_password set.
+        - Account exists but is not an active Nexus member -> flip
+          ops_is_active / product_access / create the membership.
+          status="granted" (NO new password, NO invite email needed —
+          they already sign in with their FinSage credentials).
+        - Already an active Nexus member -> status="already_member"
+          (position/roles below are still applied when provided).
+
+        position_payload (optional, from the "position" access mode):
+            department_id / position_id / branch_id /
+            manager_user_id / ops_role_codes
+
+        The organisation assignment and Nexus roles are applied for
+        BOTH new and existing users, so the super user can onboard a
+        FinSage Accounting user into a real ops position without ever
+        re-inviting them.
+        """
+        company_id=int(company_id)
+        employee_id=int(employee_id)
+        actor_user_id=int(actor_user_id)
+        schema=self.company_schema(company_id)
+        position_payload=dict(position_payload or {})
+
+        employee=self.fetch_one(
+            f"""
+            SELECT id,employee_no,first_name,last_name,
+                   LOWER(TRIM(email)) AS email
+            FROM {schema}.payroll_employees
+            WHERE id=%s AND company_id=%s
+            LIMIT 1;
+            """,
+            (employee_id,company_id),
+        )
+
+        if not employee:
+            raise ValueError("Employee not found in FinSage Accounting payroll.")
+
+        email=(employee.get("email") or "").strip().lower()
+        if not email:
+            raise ValueError(
+                "This employee has no email address stored in FinSage "
+                "Accounting; add one there before onboarding."
+            )
+
+        result:Dict[str, Any]={
+            "employee_id":employee_id,
+            "employee_no":employee.get("employee_no"),
+            "email":email,
+            "name":f"{employee.get('first_name') or ''} "
+                   f"{employee.get('last_name') or ''}".strip(),
+        }
+
+        user=self.fetch_one(
+            """
+            SELECT id,email,is_active
+            FROM public.users
+            WHERE LOWER(email)=LOWER(%s)
+            LIMIT 1;
+            """,
+            (email,),
+        )
+
+        temp_password=None
+        company_user_id=None
+
+        if not user:
+            # ----------------------------------------------------
+            # NEW ACCOUNT: username = the payroll email, temporary
+            # password, must change at first sign-in.
+            # ----------------------------------------------------
+            temp_password="".join(
+                secrets.choice(
+                    "ABCDEFGHJKLMNPQRSTUVWXYZ"
+                    "abcdefghijkmnpqrstuvwxyz"
+                    "23456789"
+                ) for _ in range(12)
+            )
+
+            today=date.today()
+            user_id=self.insert_user(
+                email=email,
+                password_hash=generate_password_hash(temp_password),
+                user_type="Enterprise",
+                first_name=employee.get("first_name") or "",
+                last_name=employee.get("last_name") or "",
+                user_role="viewer",
+                is_confirmed=True,
+                confirmation_token=None,
+                trial_start_date=today,
+                trial_end_date=today,
+                company_id=company_id,
+            )
+
+            if not user_id:
+                raise ValueError("Could not create the user account.")
+
+            self.execute_sql(
+                """
+                UPDATE public.users
+                SET force_password_change=TRUE,
+                    password_updated_at=NOW()
+                WHERE id=%s;
+                """,
+                (int(user_id),),
+            )
+
+            result["status"]="created"
+            result["temp_password"]=temp_password
+
+        else:
+            user_id=int(user["id"])
+            result["status"]="linked"
+
+        # --------------------------------------------------------
+        # MEMBERSHIP: make this user an active FinSage Nexus member.
+        # --------------------------------------------------------
+        membership=self.fetch_one(
+            """
+            SELECT id,is_active,ops_is_active
+            FROM public.company_users
+            WHERE company_id=%s AND user_id=%s
+            LIMIT 1;
+            """,
+            (company_id,user_id),
+        )
+
+        product_access_json=json.dumps({
+            "finsage":True,
+            "FinSage Nexus":True,
+            "finpos":False,
+        })
+
+        if membership:
+            company_user_id=int(membership["id"])
+            self.execute_sql(
+                """
+                UPDATE public.company_users
+                SET is_active=TRUE,
+                    ops_is_active=TRUE,
+                    product_access=COALESCE(product_access,'{}'::jsonb)
+                        || %s::jsonb
+                WHERE id=%s;
+                """,
+                (product_access_json,company_user_id),
+            )
+
+            if membership.get("is_active") and membership.get("ops_is_active"):
+                result["status"]="already_member"
+            else:
+                result["status"]="granted"
+        else:
+            has_other_primary=self.fetch_val(
+                """
+                SELECT 1
+                FROM public.company_users
+                WHERE user_id=%s
+                  AND is_active=TRUE
+                  AND is_primary=TRUE
+                LIMIT 1;
+                """,
+                (user_id,),
+            )
+
+            # viewer is NOT a FinSage accounting ops role, so the member
+            # signs in at the self-service level unless ops roles are
+            # assigned below.
+            self.upsert_company_user(
+                company_id=company_id,
+                user_id=user_id,
+                role="viewer",
+                access_scope="core",
+                membership_kind=(
+                    "primary" if not has_other_primary else "secondary"
+                ),
+                is_primary=not has_other_primary,
+            )
+
+            company_user_id=self.fetch_val(
+                """
+                SELECT id
+                FROM public.company_users
+                WHERE company_id=%s AND user_id=%s
+                LIMIT 1;
+                """,
+                (company_id,user_id),
+            )
+
+            self.execute_sql(
+                """
+                UPDATE public.company_users
+                SET ops_is_active=TRUE,
+                    product_access=COALESCE(product_access,'{}'::jsonb)
+                        || %s::jsonb
+                WHERE id=%s;
+                """,
+                (product_access_json,int(company_user_id)),
+            )
+
+            if result["status"]=="linked":
+                result["status"]="granted"
+
+        result["user_id"]=user_id
+
+        # --------------------------------------------------------
+        # ORGANISATION ASSIGNMENT + NEXUS ROLES ("position" mode)
+        # --------------------------------------------------------
+        assignment_keys=(
+            "department_id","position_id","branch_id","manager_user_id"
+        )
+        has_assignment=any(
+            position_payload.get(k) not in (None,"",0)
+            for k in assignment_keys
+        )
+
+        role_codes=[
+            str(x).strip().upper()
+            for x in (position_payload.get("ops_role_codes") or [])
+            if str(x).strip()
+        ]
+
+        if has_assignment and company_user_id:
+            self.execute_sql(
+                """
+                UPDATE public.company_user_assignments
+                SET is_primary=FALSE,is_active=FALSE,
+                    effective_to=CURRENT_DATE,updated_at=NOW()
+                WHERE company_id=%s
+                AND company_user_id=%s
+                AND is_primary=TRUE
+                AND is_active=TRUE;
+                """,
+                (company_id,company_user_id),
+            )
+
+            self.execute_sql(
+                """
+                INSERT INTO public.company_user_assignments(
+                    company_id,company_user_id,
+                    department_id,position_id,branch_id,manager_user_id,
+                    is_primary,effective_from,is_active,created_by_user_id
+                )
+                VALUES(%s,%s,%s,%s,%s,%s,TRUE,CURRENT_DATE,TRUE,%s);
+                """,
+                (
+                    company_id,
+                    company_user_id,
+                    position_payload.get("department_id") or None,
+                    position_payload.get("position_id") or None,
+                    position_payload.get("branch_id") or None,
+                    position_payload.get("manager_user_id") or None,
+                    actor_user_id,
+                ),
+            )
+
+            result["position_applied"]=True
+
+        if role_codes and company_user_id:
+            assigned=[]
+            for code in role_codes:
+                inserted=self.fetch_val(
+                    f"""
+                    INSERT INTO {schema}.ops_user_roles(
+                        company_user_id,role_id,
+                        scope_type,scope_id,assigned_by_user_id
+                    )
+                    SELECT %s,r.id,'company',0,%s
+                    FROM {schema}.ops_roles r
+                    WHERE r.code=%s AND r.is_active=TRUE
+                    ON CONFLICT (company_user_id,role_id,scope_type,scope_id)
+                    DO UPDATE SET is_active=TRUE,revoked_at=NULL
+                    RETURNING role_id;
+                    """,
+                    (company_user_id,actor_user_id,code),
+                )
+                if inserted:
+                    assigned.append(code)
+
+            result["roles_assigned"]=assigned
+
+        return result
+
     def set_ops_user_access(
         self,
         company_id:int,

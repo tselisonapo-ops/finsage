@@ -1,6 +1,10 @@
 import {BrowserRouter,Navigate,Route,Routes} from "react-router-dom";
 import {useEffect,useState} from "react";
-import {getCompanyId,getToken,opsApi} from "./api/api";
+import {
+  getCompanyId,getToken,opsApi,
+  hasPageAccess,firstAccessiblePath,
+  updateAccessCache,getAccessCache,
+} from "./api/api";
 
 import SecurityGuard from "./components/settings/SecurityGuard";
 
@@ -65,47 +69,44 @@ function Protected({children}){
 }
 
 // ============================================================
-// SELF-SERVICE ACCESS GATE
+// PERMISSION ROUTE GATE
 //
-// FinSage Nexus members without a FinSage Accounting role sign in at
-// the self-service level: their own Requests page and HR > My
-// Self-Service. The sidebar hides everything else (see Shell.jsx);
-// this gate additionally catches those URLs when typed by hand and
-// quietly returns the user to their Requests page. The backend keeps
-// enforcing its permission guards regardless.
+// Every restricted page is wrapped in <PageRoute page="...">. The
+// backend resolves, per session, which pages the member may open
+// (`session.nav`, mirrored into a local access cache); a member who
+// types a URL they have no permission for is quietly redirected to
+// the first page they CAN open. Pages they do have permission for
+// render normally — nothing hidden is reachable, nothing reachable
+// is hidden. The backend permission guards keep enforcing anyway.
+//
+// Self-service members keep access to their Requests pages and HR >
+// My Self-Service via plain <Protected> routes.
 // ============================================================
 
-function SelfServiceOnly({children}){
+function PageRoute({page,children}){
   const companyId=getCompanyId();
-  const [level,setLevel]=useState("loading");
+  const [access,setAccess]=useState(getAccessCache());
 
   useEffect(()=>{
     let alive=true;
     opsApi.session(companyId)
       .then(ctx=>{
-        if(!alive) return;
-        setLevel(
-          ctx?.self_service || ctx?.ops_access_level==="self_service"
-            ? "self_service"
-            : "full"
-        );
+        if(!alive||!ctx) return;
+        setAccess(updateAccessCache(ctx));
       })
-      .catch(()=>{ if(alive) setLevel("full"); });
+      .catch(()=>{});
     return ()=>{alive=false;};
   },[companyId]);
 
-  if(level==="loading") return <div className="loading-screen">Loading…</div>;
-  if(level==="self_service") return <Navigate to="/requests" replace/>;
-  return children;
-}
+  if(!getToken()||!getCompanyId()) return <Navigate to="/signin" replace/>;
 
-// Protected + restricted to FinSage accounting (full-access) users.
-function FullRoute({children}){
-  return (
-    <Protected>
-      <SelfServiceOnly>{children}</SelfServiceOnly>
-    </Protected>
-  );
+  const source=access||getAccessCache();
+
+  if(source && !hasPageAccess(source,page)){
+    return <Navigate to={firstAccessiblePath(source)} replace/>;
+  }
+
+  return children;
 }
 
 export default function App(){
@@ -118,78 +119,78 @@ export default function App(){
         <Route path="/accept-invite" element={<AcceptInvitePage/>}/>
         <Route path="/ops/accept-invite" element={<AcceptInvitePage/>}/>
 
-        {/* Self-service landing: their Requests page. */}
-        <Route path="/" element={<FullRoute><DashboardPage/></FullRoute>}/>
+        {/* Overview — full-access members */}
+        <Route path="/" element={<PageRoute page="dashboard"><DashboardPage/></PageRoute>}/>
 
-        <Route path="/setup" element={<FullRoute><SetupPage/></FullRoute>}/>
+        <Route path="/setup" element={<PageRoute page="setup"><SetupPage/></PageRoute>}/>
 
-        <Route path="/people" element={<FullRoute><PeoplePage/></FullRoute>}/>
-        <Route path="/organisation" element={<FullRoute><OrganisationPage/></FullRoute>}/>
-        <Route path="/governance" element={<FullRoute><GovernancePage/></FullRoute>}/>
+        <Route path="/people" element={<PageRoute page="people"><PeoplePage/></PageRoute>}/>
+        <Route path="/organisation" element={<PageRoute page="organisation"><OrganisationPage/></PageRoute>}/>
+        <Route path="/governance" element={<PageRoute page="governance"><GovernancePage/></PageRoute>}/>
 
         {/* ── REQUESTS — every Nexus member (self-service included) ── */}
         <Route path="/requests" element={<Protected><RequestsPage/></Protected>}/>
         <Route path="/requests/new" element={<Protected><RequestPage/></Protected>}/>
         <Route path="/requests/:requestId" element={<Protected><RequestPage/></Protected>}/>
 
-        <Route path="/approvals" element={<FullRoute><ApprovalsPage/></FullRoute>}/>
-        <Route path="/budget" element={<FullRoute><BudgetPage/></FullRoute>}/>
+        <Route path="/approvals" element={<PageRoute page="approvals"><ApprovalsPage/></PageRoute>}/>
+        <Route path="/budget" element={<PageRoute page="budget"><BudgetPage/></PageRoute>}/>
 
-        <Route path="/procurement" element={<FullRoute><ProcurementPage/></FullRoute>}/>
-        <Route path="/procurement/policies" element={<FullRoute><ProcurementPoliciesPage/></FullRoute>}/>
-        <Route path="/procurement/vendors" element={<FullRoute><ProcurementVendorsPage/></FullRoute>}/>
-        <Route path="/procurement/settings" element={<FullRoute><ProcurementSettingsPage/></FullRoute>}/>
-        <Route path="/procurement/:caseId/evaluation" element={<FullRoute><QuoteEvaluationPage/></FullRoute>}/>
-        <Route path="/procurement/:caseId/award" element={<FullRoute><AwardPage/></FullRoute>}/>
-        <Route path="/procurement/:caseId/purchase-order/:poId" element={<FullRoute><PurchaseOrderPage/></FullRoute>}/>
-        <Route path="/procurement/:caseId/receipts/:receiptId" element={<FullRoute><ReceiptPage/></FullRoute>}/>
+        <Route path="/procurement" element={<PageRoute page="procurement"><ProcurementPage/></PageRoute>}/>
+        <Route path="/procurement/policies" element={<PageRoute page="procurement"><ProcurementPoliciesPage/></PageRoute>}/>
+        <Route path="/procurement/vendors" element={<PageRoute page="procurement"><ProcurementVendorsPage/></PageRoute>}/>
+        <Route path="/procurement/settings" element={<PageRoute page="procurement"><ProcurementSettingsPage/></PageRoute>}/>
+        <Route path="/procurement/:caseId/evaluation" element={<PageRoute page="procurement"><QuoteEvaluationPage/></PageRoute>}/>
+        <Route path="/procurement/:caseId/award" element={<PageRoute page="procurement"><AwardPage/></PageRoute>}/>
+        <Route path="/procurement/:caseId/purchase-order/:poId" element={<PageRoute page="procurement"><PurchaseOrderPage/></PageRoute>}/>
+        <Route path="/procurement/:caseId/receipts/:receiptId" element={<PageRoute page="procurement"><ReceiptPage/></PageRoute>}/>
 
         {/* Phase 5 - Returns, Contracts, Dashboard */}
-        <Route path="/procurement/receipts/:receiptId/returns" element={<FullRoute><ReturnsPage/></FullRoute>}/>
-        <Route path="/procurement/receipts/:receiptId/returns/:returnId" element={<FullRoute><ReturnsPage/></FullRoute>}/>
-        <Route path="/procurement/contracts" element={<FullRoute><ContractsPage/></FullRoute>}/>
-        <Route path="/procurement/contracts/:contractId" element={<FullRoute><ContractsPage/></FullRoute>}/>
-        <Route path="/procurement/dashboard" element={<FullRoute><ProcurementDashboardPage/></FullRoute>}/>
+        <Route path="/procurement/receipts/:receiptId/returns" element={<PageRoute page="procurement"><ReturnsPage/></PageRoute>}/>
+        <Route path="/procurement/receipts/:receiptId/returns/:returnId" element={<PageRoute page="procurement"><ReturnsPage/></PageRoute>}/>
+        <Route path="/procurement/contracts" element={<PageRoute page="procurement"><ContractsPage/></PageRoute>}/>
+        <Route path="/procurement/contracts/:contractId" element={<PageRoute page="procurement"><ContractsPage/></PageRoute>}/>
+        <Route path="/procurement/dashboard" element={<PageRoute page="procurement"><ProcurementDashboardPage/></PageRoute>}/>
 
-        <Route path="/accounts-payable/invoices/:invoiceId" element={<FullRoute><VendorInvoicePage/></FullRoute>}/>
+        <Route path="/accounts-payable/invoices/:invoiceId" element={<PageRoute page="finance_payables"><VendorInvoicePage/></PageRoute>}/>
 
         {/* ── Phase 7 Stage 2: Inquiries ── */}
-        <Route path="/inquiries" element={<FullRoute><InquiriesPage/></FullRoute>}/>
-        <Route path="/inquiries/:inquiryId" element={<FullRoute><InquiryDetailPage/></FullRoute>}/>
+        <Route path="/inquiries" element={<PageRoute page="inquiries"><InquiriesPage/></PageRoute>}/>
+        <Route path="/inquiries/:inquiryId" element={<PageRoute page="inquiries"><InquiryDetailPage/></PageRoute>}/>
 
-        <Route path="/finance" element={<FullRoute><FinanceOverviewPage/></FullRoute>}/>
-        <Route path="/finance/my-work" element={<FullRoute><FinanceMyWorkPage/></FullRoute>}/>
-        <Route path="/finance/payables/invoices" element={<FullRoute><PayablesQueuePage queue="inbox"/></FullRoute>}/>
-        <Route path="/finance/payables/matching" element={<FullRoute><PayablesQueuePage queue="matching"/></FullRoute>}/>
-        <Route path="/finance/payables/exceptions" element={<FullRoute><PayablesQueuePage queue="exceptions"/></FullRoute>}/>
-        <Route path="/finance/payables/ready" element={<FullRoute><PayablesQueuePage queue="ready"/></FullRoute>}/>
-        <Route path="/finance/payables/invoices/:invoiceId" element={<FullRoute><VendorInvoicePage/></FullRoute>}/>
-        <Route path="/finance/payables/invoices/:invoiceId/payment-voucher" element={<FullRoute><PaymentVoucherPage/></FullRoute>}/>
-        <Route path="/finance/payables/payment-vouchers" element={<FullRoute><PaymentVouchersPage/></FullRoute>}/>
+        <Route path="/finance" element={<PageRoute page="finance"><FinanceOverviewPage/></PageRoute>}/>
+        <Route path="/finance/my-work" element={<PageRoute page="finance_my_work"><FinanceMyWorkPage/></PageRoute>}/>
+        <Route path="/finance/payables/invoices" element={<PageRoute page="finance_payables"><PayablesQueuePage queue="inbox"/></PageRoute>}/>
+        <Route path="/finance/payables/matching" element={<PageRoute page="finance_payables"><PayablesQueuePage queue="matching"/></PageRoute>}/>
+        <Route path="/finance/payables/exceptions" element={<PageRoute page="finance_payables"><PayablesQueuePage queue="exceptions"/></PageRoute>}/>
+        <Route path="/finance/payables/ready" element={<PageRoute page="finance_payables"><PayablesQueuePage queue="ready"/></PageRoute>}/>
+        <Route path="/finance/payables/invoices/:invoiceId" element={<PageRoute page="finance_payables"><VendorInvoicePage/></PageRoute>}/>
+        <Route path="/finance/payables/invoices/:invoiceId/payment-voucher" element={<PageRoute page="finance_payment_vouchers"><PaymentVoucherPage/></PageRoute>}/>
+        <Route path="/finance/payables/payment-vouchers" element={<PageRoute page="finance_payment_vouchers"><PaymentVouchersPage/></PageRoute>}/>
 
-        <Route path="/settings/company" element={<FullRoute><SettingsPage section="company"/></FullRoute>}/>
-        <Route path="/settings/email" element={<FullRoute><SettingsPage section="email"/></FullRoute>}/>
-        <Route path="/settings/users" element={<FullRoute><SettingsPage section="users"/></FullRoute>}/>
-        <Route path="/settings" element={<FullRoute><SettingsPage/></FullRoute>}/>
-        <Route path="/procurement/:caseId" element={<FullRoute><ProcurementCasePage/></FullRoute>}/>
-        <Route path="/sourcing/:eventId" element={<FullRoute><ProcurementCasePage/></FullRoute>}/>
+        <Route path="/settings/company" element={<PageRoute page="settings"><SettingsPage section="company"/></PageRoute>}/>
+        <Route path="/settings/email" element={<PageRoute page="settings"><SettingsPage section="email"/></PageRoute>}/>
+        <Route path="/settings/users" element={<PageRoute page="people"><SettingsPage section="users"/></PageRoute>}/>
+        <Route path="/settings" element={<PageRoute page="settings"><SettingsPage/></PageRoute>}/>
+        <Route path="/procurement/:caseId" element={<PageRoute page="procurement"><ProcurementCasePage/></PageRoute>}/>
+        <Route path="/sourcing/:eventId" element={<PageRoute page="procurement"><ProcurementCasePage/></PageRoute>}/>
 
         {/* ============================================================
          * PHASE 6: INVENTORY & WAREHOUSE MANAGEMENT ROUTES
          * ============================================================ */}
 
         {/* Warehouse / Inventory Main Shell - Inventory Dashboard */}
-        <Route path="/inventory" element={<FullRoute><WarehousePage/></FullRoute>}/>
+        <Route path="/inventory" element={<PageRoute page="inventory"><WarehousePage/></PageRoute>}/>
 
         {/* Warehouses (sites, zones, storage locations) */}
-        <Route path="/inventory/warehouses" element={<FullRoute><WarehousesPage/></FullRoute>}/>
+        <Route path="/inventory/warehouses" element={<PageRoute page="warehouses"><WarehousesPage/></PageRoute>}/>
 
         {/* Stock Movements (Transaction Journal) */}
-        <Route path="/inventory/movements" element={<FullRoute><StockMovementsPage companyId={getCompanyId()}/></FullRoute>}/>
-        <Route path="/inventory/movements/new" element={<FullRoute><StockMovementsPage companyId={getCompanyId()}/></FullRoute>}/>
+        <Route path="/inventory/movements" element={<PageRoute page="stock_movements"><StockMovementsPage companyId={getCompanyId()}/></PageRoute>}/>
+        <Route path="/inventory/movements/new" element={<PageRoute page="stock_movements"><StockMovementsPage companyId={getCompanyId()}/></PageRoute>}/>
 
         {/* Stocktake / Cycle Counting */}
-        <Route path="/inventory/stocktake" element={<FullRoute><StocktakePage companyId={getCompanyId()}/></FullRoute>}/>
+        <Route path="/inventory/stocktake" element={<PageRoute page="stocktake"><StocktakePage companyId={getCompanyId()}/></PageRoute>}/>
 
         {/* ============================================================
          * HR MODULE ROUTES
@@ -200,21 +201,22 @@ export default function App(){
          * NOT render a sidenav. The sidenav comes from <Shell> inside
          * each page component.
          *
-         * Self-service members only get /hr/self-service (and the
-         * leave requester page under it). The internal HR Office pages
-         * (overview, directory, org leave flow, attendance, payroll)
-         * stay full-access.
+         * HR Office pages (overview, directory, org leave flow,
+         * attendance, payroll) are permission-gated per page. The
+         * employee-facing self-service pages stay open to every
+         * Nexus member.
          * ============================================================ */}
 
-        <Route path="/hr" element={<FullRoute><HRDashboardPage/></FullRoute>}/>
-        <Route path="/hr/directory" element={<FullRoute><HRDirectoryPage/></FullRoute>}/>
-        <Route path="/hr/leave" element={<FullRoute><HRLeaveRequestsPage/></FullRoute>}/>
-        <Route path="/hr/attendance" element={<FullRoute><HRAttendancePage/></FullRoute>}/>
+        <Route path="/hr" element={<PageRoute page="hr"><HRDashboardPage/></PageRoute>}/>
+        <Route path="/hr/directory" element={<PageRoute page="hr_directory"><HRDirectoryPage/></PageRoute>}/>
+        <Route path="/hr/leave" element={<PageRoute page="hr_leave"><HRLeaveRequestsPage/></PageRoute>}/>
+        <Route path="/hr/attendance" element={<PageRoute page="hr_attendance"><HRAttendancePage/></PageRoute>}/>
         <Route path="/hr/self-service" element={<Protected><HRSelfServicePage/></Protected>}/>
         <Route path="/hr/self-service/leave" element={<Protected><HRSelfServiceLeavePage/></Protected>}/>
-        <Route path="/hr/payroll" element={<FullRoute><HRPayrollRunsPage/></FullRoute>}/>
+        <Route path="/hr/payroll" element={<PageRoute page="hr_payroll"><HRPayrollRunsPage/></PageRoute>}/>
 
-        <Route path="*" element={<Navigate to="/" replace/>}/>
+        {/* Unknown URL: land on the first page this member can open. */}
+        <Route path="*" element={<Navigate to={firstAccessiblePath()} replace/>}/>
       </Routes>
 
       {/* Idle session lock — inert unless the user enabled it in

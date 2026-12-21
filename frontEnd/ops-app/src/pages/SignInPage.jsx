@@ -2,7 +2,10 @@
 import {useState, useEffect, useRef} from "react";
 import {ArrowLeft,Eye,EyeOff,LockKeyhole,Sparkles,ShieldCheck} from "lucide-react";
 import {useNavigate, useLocation} from "react-router-dom";
-import {authApi,opsApi,setSession,setAccessLevel,toRouterPath} from "../api/api";
+import {
+  authApi,opsApi,setSession,setAccessLevel,toRouterPath,
+  hasPageAccess,firstAccessiblePath,updateAccessCache,
+} from "../api/api";
 
 export default function SignInPage(){
   const nav=useNavigate();
@@ -24,6 +27,18 @@ export default function SignInPage(){
   const [resending,setResending]=useState(false);
   const [resendIn,setResendIn]=useState(0);
   const otpInputRef=useRef(null);
+
+  // TEMPORARY PASSWORD (first sign-in) FLOW
+  //
+  // Batch-onboarded employees receive a temporary password. The
+  // backend flags their account force_password_change, so their
+  // signin answer carries password_expired:true — after the email
+  // verification code they MUST set their own password here, and the
+  // same call finalizes their session.
+  const [passwordExpired,setPasswordExpired]=useState(false);
+  const [newPassword,setNewPassword]=useState("");
+  const [confirmNewPassword,setConfirmNewPassword]=useState("");
+  const [showNew,setShowNew]=useState(false);
 
   // Check for next parameter in URL (from token expiration redirect)
   useEffect(() => {
@@ -70,14 +85,23 @@ export default function SignInPage(){
     // this user may see.
     setAccessLevel(ctx?.ops_access_level || "full");
 
+    // Persist the page-access map (nav + permissions) resolved by the
+    // backend, so the sidebar hides every page this member cannot
+    // open and the landing lands on a page they CAN open.
+    updateAccessCache(ctx);
+
     // Check for intended destination from token expiration
     const intendedDest = localStorage.getItem("ops:intended_destination");
     if (intendedDest) {
       localStorage.removeItem("ops:intended_destination");
-      // nav() is basename-aware ("/ops" in prod) — the destination must
-      // be router-relative, hence toRouterPath.
-      nav(toRouterPath(intendedDest), {replace:true});
-      return;
+      // Only honour the intended destination when this member may
+      // actually open it.
+      const destPath=toRouterPath(intendedDest);
+      const destPage=pageKeyForPath(destPath);
+      if(!destPage||hasPageAccess(ctx,destPage)){
+        nav(destPath,{replace:true});
+        return;
+      }
     }
 
     // Self-service members only see HR self-service, Requests and My
@@ -88,10 +112,48 @@ export default function SignInPage(){
       return;
     }
 
-    nav(
-      ctx.settings?.setup_completed?"/":"/setup",
-      {replace:true}
-    );
+    // Setup incomplete AND this profile may open the setup wizard ->
+    // finish setup first. A profile WITHOUT setup access (e.g. an
+    // admin/super user whose configuration excludes it) is never sent
+    // to a page that would 403 them — that was the stuck-on-loading
+    // bug right after sign-in.
+    if(ctx?.settings?.setup_completed===false && hasPageAccess(ctx,"setup")){
+      nav("/setup",{replace:true});
+      return;
+    }
+
+    nav(firstAccessiblePath(ctx),{replace:true});
+  }
+
+  // Minimal URL -> page key mapping for the intended-destination
+  // permission check (matches the App.jsx route gates).
+  function pageKeyForPath(path){
+    const p=(path||"").split("?")[0];
+    if(p==="/") return "dashboard";
+    if(p.startsWith("/setup")) return "setup";
+    if(p.startsWith("/people")||p.startsWith("/settings/users")) return "people";
+    if(p.startsWith("/requests")) return "requests";
+    if(p.startsWith("/approvals")) return "approvals";
+    if(p.startsWith("/budget")) return "budget";
+    if(p.startsWith("/procurement")||p.startsWith("/sourcing")||p.startsWith("/inquiries")) return "procurement";
+    if(p.startsWith("/finance/payables/payment-vouchers")) return "finance_payment_vouchers";
+    if(p.startsWith("/finance/payables")) return "finance_payables";
+    if(p.startsWith("/finance/my-work")) return "finance_my_work";
+    if(p.startsWith("/finance")) return "finance";
+    if(p.startsWith("/inventory/warehouses")) return "warehouses";
+    if(p.startsWith("/inventory/movements")) return "stock_movements";
+    if(p.startsWith("/inventory/stocktake")) return "stocktake";
+    if(p.startsWith("/inventory")) return "inventory";
+    if(p.startsWith("/hr/directory")) return "hr_directory";
+    if(p.startsWith("/hr/leave")) return "hr_leave";
+    if(p.startsWith("/hr/attendance")) return "hr_attendance";
+    if(p.startsWith("/hr/payroll")) return "hr_payroll";
+    if(p.startsWith("/hr/self-service")) return "hr_self_service";
+    if(p.startsWith("/hr")) return "hr";
+    if(p.startsWith("/organisation")) return "organisation";
+    if(p.startsWith("/governance")) return "governance";
+    if(p.startsWith("/settings")) return "settings";
+    return null;
   }
 
   async function submit(e){
@@ -104,7 +166,10 @@ export default function SignInPage(){
 
       if(data.otp_required&&data.challenge_id){
         setChallenge(data.challenge_id);
+        setPasswordExpired(data.password_expired===true);
         setCode("");
+        setNewPassword("");
+        setConfirmNewPassword("");
         setOtpError("");
         setResendIn(data.resend_after||60);
         return;
@@ -129,6 +194,29 @@ export default function SignInPage(){
     setVerifying(true);
 
     try{
+      if(passwordExpired){
+        // First sign-in with a temporary password: verify the emailed
+        // code and set the user's own password in one call.
+        if(!newPassword||newPassword.length<8){
+          setOtpError("Your new password must be at least 8 characters.");
+          return;
+        }
+        if(newPassword!==confirmNewPassword){
+          setOtpError("The two passwords do not match.");
+          return;
+        }
+
+        const data=await authApi.forceChangePassword({
+          challenge_id:challenge,
+          code:code.trim(),
+          newPassword,
+        });
+
+        setPasswordExpired(false);
+        await completeSignin(data);
+        return;
+      }
+
       const data=await authApi.verifySigninOtp(challenge,code.trim());
       await completeSignin(data);
     }catch(err){
@@ -151,6 +239,7 @@ export default function SignInPage(){
       const data=await authApi.signin(email,password);
       if(data.otp_required&&data.challenge_id){
         setChallenge(data.challenge_id);
+        setPasswordExpired(data.password_expired===true);
         setResendIn(data.resend_after||60);
       }else if(data.token){
         // OTP flag was turned off between steps.
@@ -195,10 +284,19 @@ export default function SignInPage(){
           <form className="auth-form" onSubmit={verifyOtp}>
             <div className="form-heading">
               <div className="mini-icon"><ShieldCheck size={20}/></div>
-              <h2>Verify it's you</h2>
+              <h2>
+                {passwordExpired
+                  ?"Set your new password"
+                  :"Verify it's you"}
+              </h2>
               <p>
-                We emailed a 6-digit verification code to
-                {" "}<strong>{email}</strong>. Enter it to continue.
+                {passwordExpired
+                  ?"Your account uses a temporary password. We emailed a 6-digit verification code to "
+                  :"We emailed a 6-digit verification code to "}
+                {" "}<strong>{email}</strong>
+                {passwordExpired
+                  ?". Enter the code and choose your own password to continue."
+                  :". Enter it to continue."}
               </p>
             </div>
 
@@ -214,10 +312,53 @@ export default function SignInPage(){
               required
             />
 
+            {passwordExpired&&(
+              <>
+                <label>New password</label>
+                <div className="password-field">
+                  <input
+                    type={showNew?"text":"password"}
+                    value={newPassword}
+                    onChange={e=>setNewPassword(e.target.value)}
+                    autoComplete="new-password"
+                    placeholder="At least 8 characters"
+                    minLength={8}
+                    required
+                  />
+                  <button type="button" onClick={()=>setShowNew(v=>!v)}>
+                    {showNew?<EyeOff size={18}/>:<Eye size={18}/>}
+                  </button>
+                </div>
+
+                <label>Confirm new password</label>
+                <input
+                  type="password"
+                  value={confirmNewPassword}
+                  onChange={e=>setConfirmNewPassword(e.target.value)}
+                  autoComplete="new-password"
+                  placeholder="Repeat your new password"
+                  minLength={8}
+                  required
+                />
+              </>
+            )}
+
             {otpError&&<div className="alert error">{otpError}</div>}
 
-            <button className="primary-btn wide" disabled={verifying||code.length<6}>
-              {verifying?"Verifying...":"Verify and sign in"}
+            <button
+              className="primary-btn wide"
+              disabled={
+                verifying||
+                code.length<6||
+                (passwordExpired&&
+                  (!newPassword||newPassword.length<8))
+              }
+            >
+              {verifying
+                ?"Verifying..."
+                :passwordExpired
+                  ?"Verify and set password"
+                  :"Verify and sign in"}
             </button>
 
             <button
@@ -238,7 +379,7 @@ export default function SignInPage(){
               type="button"
               className="center-link"
               style={{background:"none",border:"none",cursor:"pointer"}}
-              onClick={()=>{setChallenge(null);setCode("");setOtpError("");}}
+              onClick={()=>{setChallenge(null);setCode("");setOtpError("");setPasswordExpired(false);}}
             >
               Back to sign in
             </button>

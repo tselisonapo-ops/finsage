@@ -19,7 +19,14 @@ from BackEnd.Services.ops_auth import (
     require_vendor_portal_auth,
     require_finsage_accounting_access,
 )
-from BackEnd.Services.ops_access import compute_ops_access
+from BackEnd.Services.ops_access import (
+    compute_ops_access,
+    resolve_ops_nav,
+    all_ops_permission_codes,
+    OPS_SELF_SERVICE_PERMISSIONS,
+)
+from BackEnd.Services.emailer import send_company_mail
+import os
 
 ops_bp=Blueprint(
     "ops",
@@ -143,21 +150,40 @@ def ops_session(company_id):
         ctx={"data":ctx}
 
     effective=access.get("permissions")
+    wildcard=effective is None
 
-    if effective is None:
-        # Full access via accounting role without an explicit
-        # configuration: keep the role permissions db_service resolved.
-        ctx.setdefault("permissions",[])
+    if wildcard:
+        # Full access via an accounting role without an explicit
+        # configuration: materialise the wildcard into the concrete
+        # code list so the SPA's permission checks (page visibility,
+        # HR duty split) work uniformly.
+        ctx["permissions"]=sorted(
+            set(all_ops_permission_codes(company_id))
+            | set(OPS_SELF_SERVICE_PERMISSIONS)
+        )
     else:
         try:
-            existing=set(ctx.get("permissions") or [])
+            effective_set=set(effective)
         except Exception:
-            existing=set()
-        ctx["permissions"]=sorted(existing | set(effective))
+            effective_set=set()
+
+        # REPLACE (not union) the db_service context permissions:
+        # get_ops_user_permissions appends auto-provisioned read-only
+        # fallback codes that would leak pages the member was never
+        # granted. compute_ops_access has already applied the
+        # self-service / core-view baselines where they belong.
+        ctx["permissions"]=sorted(effective_set)
 
     ctx["ops_access_level"]=access.get("level") or "self_service"
     ctx["self_service"]=ctx["ops_access_level"]=="self_service"
+    ctx["ops_is_full"]=bool(access.get("is_full"))
+    ctx["ops_permissions_wildcard"]=bool(wildcard)
     ctx["finsage_role"]=access.get("role")
+
+    # Page-visibility map for the SPA sidebar + route gates: pages the
+    # member has no permission for are HIDDEN, everything shown is
+    # reachable.
+    ctx["nav"]=resolve_ops_nav(company_id,_uid(),access)
     ctx.setdefault("ops_roles",[])
 
     return jsonify(ctx),200
@@ -518,6 +544,224 @@ def update_user_access(company_id,user_id):
         return jsonify({"error":str(e)}),400
 
     return jsonify(row),200
+
+# ============================================================
+# EMPLOYEE ONBOARDING (batch) — FinSage Accounting -> Nexus
+# ============================================================
+#
+# Employees already exist in FinSage Accounting's payroll module
+# (payroll_employees). They must NOT have to be re-invited one by one
+# through the accept-invite page. Instead the super user:
+#
+#   1. previews which payroll employees cannot yet sign in to Nexus
+#      (no user account, or no active Nexus membership);
+#   2. picks an access mode per batch:
+#        "self_service" -> minimal access (HR self-service +
+#                          attendance + own requests);
+#        "position"     -> a real organisation assignment
+#                          (department / position / branch / manager)
+#                          plus FinSage Nexus ops roles;
+#   3. sends the batch. For employees WITHOUT a user account the
+#      backend creates one (email = username), generates a temporary
+#      password, flags force_password_change so Nexus asks them to
+#      set their own password at first sign-in, and emails them the
+#      username + temporary password + sign-in link. Employees who
+#      already have an account (FinSage Accounting users) are simply
+#      granted Nexus access — no re-invitation.
+
+_FRONTEND_BASE=os.getenv("FRONTEND_BASE","http://127.0.0.1:5500")
+
+_TEMP_PASSWORD_ALPHABET=(
+    "ABCDEFGHJKLMNPQRSTUVWXYZ"   # no I / O
+    "abcdefghijkmnpqrstuvwxyz"   # no l / o
+    "23456789"                   # no 0 / 1
+)
+
+def _generate_temp_password(length=12):
+    import secrets as _secrets
+    return "".join(
+        _secrets.choice(_TEMP_PASSWORD_ALPHABET)
+        for _ in range(max(8,int(length or 12)))
+    )
+
+@ops_bp.get("/employees/onboarding-preview")
+@require_auth
+@require_ops_permission("team.manage")
+def ops_onboarding_preview(company_id):
+    """
+    Payroll employees (FinSage Accounting) with their Nexus onboarding
+    state, so the People page can show exactly who still needs access:
+      - "no_account"    : no user account exists yet -> batch flow
+                          will create one + temp password;
+      - "linked"        : user account exists but is not an active
+                          Nexus member yet -> grant, no re-invite;
+      - "member"        : already an active Nexus member.
+    """
+    rows=db_service.list_ops_onboarding_employees(company_id)
+
+    summary={
+        "total":len(rows),
+        "no_account":sum(1 for r in rows if r["onboarding_state"]=="no_account"),
+        "linked":sum(1 for r in rows if r["onboarding_state"]=="linked"),
+        "member":sum(1 for r in rows if r["onboarding_state"]=="member"),
+    }
+
+    return jsonify({"rows":rows,"summary":summary}),200
+
+
+@ops_bp.post("/employees/onboard-batch")
+@require_auth
+@require_ops_permission("team.manage")
+def ops_onboard_batch(company_id):
+    """
+    Grant FinSage Nexus access to a batch of FinSage Accounting
+    payroll employees.
+
+    Body:
+        employee_ids : [payroll_employee_id, ...]   (required)
+        access_mode  : "self_service" | "position"  (default self_service)
+        department_id / position_id / branch_id / manager_user_id
+                     : applied when access_mode == "position"
+        ops_role_codes : [OPS role code, ...] (access_mode == "position")
+        send_email   : bool (default true) — email username + temp
+                       password + sign-in link to newly created users
+    """
+    payload=request.get_json(silent=True) or {}
+
+    employee_ids=payload.get("employee_ids") or []
+    if not isinstance(employee_ids,list) or not employee_ids:
+        return jsonify({"error":"employee_ids is required."}),400
+
+    access_mode=str(payload.get("access_mode") or "self_service").strip().lower()
+    if access_mode not in ("self_service","position"):
+        return jsonify({"error":"access_mode must be 'self_service' or 'position'."}),400
+
+    send_email=payload.get("send_email",True)
+    send_email=bool(send_email)
+
+    position_payload={
+        "department_id":payload.get("department_id"),
+        "position_id":payload.get("position_id"),
+        "branch_id":payload.get("branch_id"),
+        "manager_user_id":payload.get("manager_user_id"),
+        "ops_role_codes":payload.get("ops_role_codes") or [],
+    } if access_mode=="position" else {}
+
+    company=db_service.fetch_one(
+        "SELECT id,name FROM public.companies WHERE id=%s LIMIT 1;",
+        (int(company_id),),
+    ) or {}
+    company_name=company.get("name") or "FinSage Nexus"
+    signin_link=f"{_FRONTEND_BASE}/ops/signin"
+
+    results=[]
+
+    for raw_id in employee_ids:
+        try:
+            employee_id=int(raw_id)
+        except (TypeError,ValueError):
+            results.append({
+                "employee_id":raw_id,
+                "status":"failed",
+                "error":"Invalid employee id.",
+            })
+            continue
+
+        try:
+            outcome=db_service.onboard_employee_access(
+                company_id,
+                employee_id=employee_id,
+                actor_user_id=_uid(),
+                position_payload=position_payload,
+            )
+        except ValueError as e:
+            results.append({
+                "employee_id":employee_id,
+                "status":"failed",
+                "error":str(e),
+            })
+            continue
+        except Exception as e:
+            results.append({
+                "employee_id":employee_id,
+                "status":"failed",
+                "error":f"Onboarding failed: {e}",
+            })
+            continue
+
+        email_sent=None
+
+        # Welcome email for NEWLY created accounts: username (their
+        # FinSage Accounting email) + temporary password + sign-in
+        # link. Existing users are not emailed credentials.
+        if outcome["status"]=="created" and send_email:
+            temp_pw=outcome.get("temp_password") or ""
+            subject=f"You now have access to {company_name} on FinSage Nexus"
+            html=f"""
+              <div style="font-family:system-ui,Segoe UI,Arial;line-height:1.5">
+                <h2>Welcome to {company_name} on FinSage Nexus</h2>
+                <p>Your FinSage Nexus account has been created.</p>
+                <p><b>Sign-in link:</b>
+                   <a href="{signin_link}">{signin_link}</a></p>
+                <p><b>Username:</b> {outcome["email"]}<br>
+                   <b>Temporary password:</b> <code>{temp_pw}</code></p>
+                <p>
+                  When you sign in for the first time, FinSage Nexus
+                  will verify it is you with an email code and ask you
+                  to set your own password.
+                </p>
+              </div>
+            """
+            text=(
+                f"Welcome to {company_name} on FinSage Nexus.\n\n"
+                f"Sign in: {signin_link}\n"
+                f"Username: {outcome['email']}\n"
+                f"Temporary password: {temp_pw}\n\n"
+                "On your first sign-in the app will ask you to verify a "
+                "code sent to this address and to set your own password."
+            )
+
+            try:
+                send_company_mail(
+                    company_id=int(company_id),
+                    to_email=outcome["email"],
+                    subject=subject,
+                    html_body=html,
+                    text_body=text,
+                )
+                email_sent=True
+            except Exception as e:
+                email_sent=False
+                outcome["email_error"]=str(e)
+                # Surface the temporary password ONLY when the email
+                # failed, so the super user can still hand it over.
+                outcome["temp_password_returned"]=temp_pw
+
+        if email_sent is not None:
+            outcome["email_sent"]=email_sent
+
+        results.append(outcome)
+
+    created=sum(1 for r in results if r.get("status")=="created")
+    granted=sum(1 for r in results if r.get("status")=="granted")
+    already=sum(1 for r in results if r.get("status")=="already_member")
+    failed=sum(1 for r in results if r.get("status")=="failed")
+
+    return jsonify({
+        "message":(
+            f"Onboarding complete: {created} account(s) created, "
+            f"{granted} existing user(s) granted Nexus access, "
+            f"{already} already member(s), {failed} failed."
+        ),
+        "access_mode":access_mode,
+        "summary":{
+            "created":created,
+            "granted":granted,
+            "already_member":already,
+            "failed":failed,
+        },
+        "results":results,
+    }),200
 
 # ============================================================
 # AUDIT

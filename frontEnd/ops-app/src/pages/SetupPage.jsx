@@ -5,7 +5,10 @@ import {
   GripVertical,Plus,ShieldCheck,Trash2,UserPlus,Users
 } from "lucide-react";
 import {useNavigate} from "react-router-dom";
-import {getCompanyId,opsApi} from "../api/api";
+import {
+  getCompanyId,opsApi,
+  firstAccessiblePath,clearSession,
+} from "../api/api";
 import Shell from "../components/Shell";
 
 export default function SetupPage(){
@@ -17,6 +20,12 @@ export default function SetupPage(){
   const [step,setStep]=useState(1);
   const [busy,setBusy]=useState(false);
   const [error,setError]=useState("");
+
+  // TRUE when the setup payload could not be loaded (403 for
+  // profiles without setup.view, network failure, ...). The page
+  // then shows a clear blocked screen instead of hanging on the
+  // "Preparing your workspace…" loader forever.
+  const [loadFailed,setLoadFailed]=useState(false);
 
   const [governance,setGovernance]=useState(null);
   const [governanceSaved,setGovernanceSaved]=useState(true);
@@ -88,6 +97,7 @@ export default function SetupPage(){
         opsApi.session(companyId),
         opsApi.setup(companyId)
       ]);
+      setLoadFailed(false);
 
   setSession(ctx);
   setData(setup);
@@ -142,6 +152,7 @@ export default function SetupPage(){
   }
     }catch(err){
       setError(err.message);
+      setLoadFailed(true);
     }
   }
 
@@ -633,6 +644,48 @@ export default function SetupPage(){
       nav("/",{replace:true});
     }catch(err){setError(err.message);}
     finally{setBusy(false);}
+  }
+
+  if(loadFailed){
+    return (
+      <div className="loading-screen access-blocked">
+        <div className="access-blocked-card">
+          <ShieldCheck size={30}/>
+          <h2>Setup isn’t available for your profile</h2>
+          <p>
+            {error||
+             "You do not have permission to open the FinSage Nexus setup wizard."}
+          </p>
+          <p className="access-blocked-help">
+            If you believe this is a mistake, ask your company owner to
+            grant your profile the <strong>setup.view</strong> permission
+            (People → your profile → Nexus roles), or simply continue to
+            the pages you do have access to.
+          </p>
+
+          <div className="access-blocked-actions">
+            <button
+              type="button"
+              className="primary-btn"
+              onClick={()=>nav(firstAccessiblePath(),{replace:true})}
+            >
+              Go to my workspace
+            </button>
+
+            <button
+              type="button"
+              className="ghost-btn"
+              onClick={()=>{
+                clearSession();
+                nav("/signin",{replace:true});
+              }}
+            >
+              Sign out
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   }
 
   if(!session||!data)

@@ -50,6 +50,177 @@ export function clearSession() {
   localStorage.removeItem(COMPANY_KEY);
   localStorage.removeItem(ISSUED_AT_KEY);
   localStorage.removeItem(ACCESS_LEVEL_KEY);
+  localStorage.removeItem(ACCESS_CACHE_KEY);
+}
+
+// ============================================================
+// PAGE ACCESS (permission-driven navigation)
+// ------------------------------------------------------------
+// The backend resolves, per sign-in, which FinSage Nexus pages the
+// member may open. The session response now carries:
+//
+//   nav                     { pageKey: true|false }  (authoritative)
+//   permissions             [code, ...]              (effective set)
+//   ops_permissions_wildcard true  -> every permission granted
+//   ops_is_full             "full" vs self-service tier
+//
+// The cache below lets the sidebar, the route gates and the sign-in
+// landing decide WITHOUT an extra round trip (and before the first
+// session fetch resolves). The backend guards remain the authority —
+// this only controls what is SHOWN.
+// ============================================================
+
+export const ACCESS_CACHE_KEY = "finsphere_ops_access_cache";
+
+// Mirror of the backend OPS_PAGE_PERMISSIONS map ("any of" semantics).
+// Only used when a session has no `nav` map (older backend).
+export const PAGE_PERMISSIONS = {
+  dashboard:                ["overview.view"],
+  setup:                    ["setup.view"],
+  people:                   ["team.view"],
+  requests:                 [],
+  approvals:                ["approvals.view"],
+  procurement:              ["procurement.view"],
+  inquiries:                ["procurement.view"],
+  budget:                   ["budget.view"],
+  organisation:             ["departments.view", "positions.view"],
+  governance:               ["governance.view"],
+  settings:                 ["setup.view"],
+  finance:                  ["finance.view"],
+  finance_my_work:          ["finance.work.view"],
+  finance_payment_vouchers: ["payment_voucher.view"],
+  finance_payables:         ["invoice.view"],
+  inventory:                ["inventory.view"],
+  warehouses:               ["inventory.view"],
+  stock_movements:          ["inventory.view"],
+  stocktake:                ["inventory.stocktake"],
+  hr:                       ["hr.employees.view"],
+  hr_directory:             ["hr.employees.view"],
+  hr_leave:                 ["hr.leave.view", "hr.leave.approve"],
+  hr_attendance:            ["hr.attendance.view", "hr.attendance.manage"],
+  hr_payroll:               ["payroll.runs.view"],
+  hr_self_service:          [],
+};
+
+export function updateAccessCache(ctx) {
+  if (!ctx) return null;
+
+  const cache = {
+    nav: ctx.nav || null,
+    permissions: ctx.permissions || [],
+    wildcard: ctx.ops_permissions_wildcard === true,
+    is_full: ctx.ops_is_full !== false,
+    access_level: ctx.ops_access_level || "full",
+  };
+
+  try {
+    localStorage.setItem(ACCESS_CACHE_KEY, JSON.stringify(cache));
+  } catch (_) {}
+
+  return cache;
+}
+
+export function getAccessCache() {
+  try {
+    const raw = localStorage.getItem(ACCESS_CACHE_KEY);
+    return raw ? JSON.parse(raw) : null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function codesInclude(codes, code) {
+  return Array.isArray(codes) && codes.includes(code);
+}
+
+/**
+ * Wildcard-aware permission check. A wildcard session (FinSage
+ * accounting role without an explicit configuration) grants every
+ * permission code.
+ */
+export function hasPermission(session, code) {
+  const source = session || getAccessCache() || {};
+
+  if (
+    source.ops_permissions_wildcard === true ||
+    source.wildcard === true
+  ) return true;
+
+  if (codesInclude(source.permissions, code)) return true;
+
+  // Legacy shape: ops_roles carrying OWNER/ADMIN.
+  if (
+    Array.isArray(source.ops_roles) &&
+    source.ops_roles.some(r => ["OWNER", "ADMIN"].includes(r?.code || r))
+  ) return true;
+
+  return false;
+}
+
+/**
+ * May the member OPEN this page? Decided from the session's `nav`
+ * map when present, otherwise from the effective permission set.
+ * Pages every member keeps (requests, my self-service) map to [].
+ */
+export function hasPageAccess(session, pageKey) {
+  const required = PAGE_PERMISSIONS[pageKey];
+  if (!required) return true; // unknown page: do not block in the UI
+
+  const source = session || getAccessCache() || {};
+
+  // Authoritative backend map wins when present.
+  if (source.nav && typeof source.nav === "object") {
+    return source.nav[pageKey] !== false;
+  }
+
+  // Self-service members: only requests + self-service (+ account).
+  const isSelfService =
+    source.self_service === true ||
+    source.access_level === "self_service" ||
+    source.ops_access_level === "self_service";
+
+  if (isSelfService) {
+    return pageKey === "requests" || pageKey === "hr_self_service";
+  }
+
+  if (
+    source.ops_permissions_wildcard === true ||
+    source.wildcard === true
+  ) return true;
+
+  if (!required.length) return true;
+
+  return required.some(code => hasPermission(source, code));
+}
+
+/**
+ * First page this member can actually open — used as the post-sign-in
+ * landing and as the redirect target when a guarded route is denied.
+ */
+export function firstAccessiblePath(session) {
+  const candidates = [
+    ["dashboard", "/"],
+    ["requests", "/requests"],
+    ["hr_self_service", "/hr/self-service"],
+    ["approvals", "/approvals"],
+    ["procurement", "/procurement"],
+    ["hr_directory", "/hr/directory"],
+    ["inventory", "/inventory"],
+    ["finance", "/finance"],
+    ["budget", "/budget"],
+    ["inquiries", "/inquiries"],
+    ["organisation", "/organisation"],
+    ["governance", "/governance"],
+    ["people", "/people"],
+    ["settings", "/settings"],
+    ["setup", "/setup"],
+  ];
+
+  for (const [page, path] of candidates) {
+    if (hasPageAccess(session, page)) return path;
+  }
+
+  return "/signin";
 }
 
 // ============================================================
@@ -453,6 +624,16 @@ export const authApi = {
       body: payload,
     }),
 
+  // Complete a temporary-password first sign-in: verifies the email
+  // code AND sets the user's own password in one call. The response
+  // is a finalized session (token + user), same shape as signin.
+  forceChangePassword: (payload) =>
+    request("/api/auth/signin/force-change-password", {
+      method: "POST",
+      auth: false,
+      body: payload,
+    }),
+
   // Look up an invitation by its email-link token (public endpoint;
   // same data the standalone accept-invite.html page uses).
   inviteInfo: (token) =>
@@ -560,6 +741,21 @@ export const opsApi = {
   updateUserAccess: (companyId, userId, payload) =>
     request(`${base(companyId)}/users/${encodeURIComponent(userId)}/access`, {
       method: "PATCH",
+      body: payload,
+    }),
+
+  // ── Batch employee onboarding (FinSage Accounting → Nexus) ──────
+  // Payroll employees who cannot sign in to Nexus yet, with their
+  // onboarding state (no_account / linked / member).
+  onboardingPreview: (companyId) =>
+    request(`${base(companyId)}/employees/onboarding-preview`),
+
+  // Grant Nexus access to a batch of payroll employees. access_mode:
+  // "self_service" (minimal HR self-service + attendance) or
+  // "position" (department/position/branch/manager + ops roles).
+  onboardBatch: (companyId, payload) =>
+    request(`${base(companyId)}/employees/onboard-batch`, {
+      method: "POST",
       body: payload,
     }),
 
@@ -1961,13 +2157,12 @@ export const hrApi = {
 // user's permission codes (`ops_permissions` via their roles). HR
 // Office duties are gated by hr.*, Payroll Administrator duties by
 // payroll.*.
-export const hasPermission = (session, code) =>
-  Boolean(
-    session?.permissions?.includes?.(code) ||
-      session?.ops_roles?.some?.(
-        r => ["OWNER", "ADMIN"].includes(r?.code || "")
-      )
-  );
+//
+// The wildcard-aware implementation lives near the top of this file
+// (see hasPermission above) — it understands
+// `ops_permissions_wildcard` sessions (FinSage accounting roles) and
+// falls back to the persisted access cache when no session object is
+// passed.
 
 // ============================================================
 // CUSTOMER PORTAL ADMIN API  —  used by internal OPS users to

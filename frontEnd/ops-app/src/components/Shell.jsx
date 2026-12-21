@@ -31,7 +31,11 @@ import {
 
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { clearSession, hasPermission } from "../api/api";
+import {
+  clearSession,
+  hasPermission,
+  hasPageAccess,
+} from "../api/api";
 
 export default function Shell({
   session,
@@ -58,17 +62,49 @@ export default function Shell({
     session?.ops_access_level === "self_service";
 
   // ============================================================
+  // PAGE ACCESS — hide what this member cannot open
+  //
+  // The backend resolves a page map (`session.nav`) per sign-in;
+  // hasPageAccess falls back to the effective permission set for
+  // older sessions. Every sidebar entry below is filtered through
+  // it, so a member only sees the pages they can actually reach.
+  // ============================================================
+
+  const can = pageKey => hasPageAccess(session, pageKey);
+
+  // ============================================================
   // DUTY SPLIT — HR Office vs Payroll Administrator
   // ============================================================
 
-  const canViewEmployees = hasPermission(session, "hr.employees.view");
-  const canViewLeave =
-    hasPermission(session, "hr.leave.view") ||
-    hasPermission(session, "hr.leave.decide");
-  const canViewAttendance =
-    hasPermission(session, "hr.attendance.view") ||
-    hasPermission(session, "hr.attendance.manage");
-  const canViewPayroll = hasPermission(session, "payroll.runs.view");
+  const canViewEmployees = can("hr_directory");
+  const canViewLeave = can("hr_leave");
+  const canViewAttendance = can("hr_attendance");
+  const canViewPayroll = can("hr_payroll");
+
+  // ============================================================
+  // FINANCE / WAREHOUSE VISIBILITY — sections with no reachable
+  // child are hidden entirely.
+  // ============================================================
+
+  const financeOverviewVisible = can("finance");
+  const financeMyWorkVisible = can("finance_my_work");
+  const financeVouchersVisible = can("finance_payment_vouchers");
+  const financePayablesVisible = can("finance_payables");
+  const financeVisible =
+    financeOverviewVisible ||
+    financeMyWorkVisible ||
+    financeVouchersVisible ||
+    financePayablesVisible;
+
+  const inventoryDashboardVisible = can("inventory");
+  const warehousesVisible = can("warehouses");
+  const movementsVisible = can("stock_movements");
+  const stocktakeVisible = can("stocktake");
+  const warehouseVisible =
+    inventoryDashboardVisible ||
+    warehousesVisible ||
+    movementsVisible ||
+    stocktakeVisible;
 
   // ============================================================
   // FINANCE STATE
@@ -130,9 +166,10 @@ export default function Shell({
   // MAIN WORKSPACE ITEMS
   // ============================================================
 
+  // [pageKey, icon, label, path] — pageKey is the backend `nav` key.
   const items = [
     ["dashboard", LayoutDashboard, "Overview", "/"],
-    ["team", Users, "People", "/people"],
+    ["people", Users, "People", "/people"],
     ["requests", FileText, "Requests", "/requests"],
     ["approvals", CheckSquare, "Approvals", "/approvals"],
     ["procurement", ShoppingCart, "Procurement", "/procurement"],
@@ -143,16 +180,14 @@ export default function Shell({
     ["settings", Settings, "Settings", "/settings"],
   ];
 
-  // Self-service members: their workspace is Requests + My
-  // Self-Service. No Overview, People, Procurement, Finance,
-  // Warehouse, Governance or Settings entries.
-  const topItems = selfService
+  // Permission-driven: only pages this member can open are shown.
+  // Self-service members keep Requests + My Self-Service only.
+  const visibleItems = selfService
     ? items.filter(([key]) => key === "requests")
-    : items.slice(0, 5);
+    : items.filter(([key]) => can(key));
 
-  const bottomItems = selfService
-    ? []
-    : items.slice(5);
+  const topItems = visibleItems.slice(0, 5);
+  const bottomItems = visibleItems.slice(5);
 
   // ============================================================
   // LOGOUT
@@ -305,7 +340,7 @@ export default function Shell({
             >
               <div className="nav-children">
 
-                {!selfService && (
+                {can("hr") && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -320,7 +355,7 @@ export default function Shell({
                   </button>
                 )}
 
-                {!selfService && canViewEmployees && (
+                {can("hr_directory") && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -335,7 +370,7 @@ export default function Shell({
                   </button>
                 )}
 
-                {!selfService && canViewLeave && (
+                {can("hr_leave") && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -350,7 +385,7 @@ export default function Shell({
                   </button>
                 )}
 
-                {!selfService && canViewAttendance && (
+                {can("hr_attendance") && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -378,7 +413,7 @@ export default function Shell({
                   <span>My Self-Service</span>
                 </button>
 
-                {!selfService && canViewPayroll && (
+                {can("hr_payroll") && (
                   <button
                     type="button"
                     className={`nav-sub-item ${
@@ -401,6 +436,7 @@ export default function Shell({
               FINANCE
           ==================================================== */}
 
+          {financeVisible && (
           <div
             className={`nav-section ${
               financeOpen ? "open" : ""
@@ -450,6 +486,7 @@ export default function Shell({
             >
               <div className="nav-children">
 
+                {financeOverviewVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -462,7 +499,9 @@ export default function Shell({
                   <CircleDollarSign size={15} />
                   <span>Overview</span>
                 </button>
+                )}
 
+                {financeMyWorkVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -477,7 +516,9 @@ export default function Shell({
                   <ListTodo size={15} />
                   <span>My Work</span>
                 </button>
+                )}
 
+                {financeVouchersVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -494,9 +535,11 @@ export default function Shell({
                   <ClipboardCheck size={15} />
                   <span>Payment Vouchers</span>
                 </button>
+                )}
 
                 {/* PAYABLES */}
 
+                {financePayablesVisible && (
                 <div
                   className={`nav-sub-group ${
                     payablesOpen ? "open" : ""
@@ -603,15 +646,18 @@ export default function Shell({
                     </div>
                   </div>
                 </div>
+                )}
 
               </div>
             </div>
           </div>
+          )}
 
           {/* ====================================================
               WAREHOUSE / INVENTORY
           ==================================================== */}
 
+          {warehouseVisible && (
           <div
             className={`nav-section ${
               warehouseOpen ? "open" : ""
@@ -662,6 +708,7 @@ export default function Shell({
               <div className="nav-children">
 
                 {/* INVENTORY DASHBOARD */}
+                {inventoryDashboardVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -674,8 +721,10 @@ export default function Shell({
                   <LayoutDashboard size={15} />
                   <span>Inventory Dashboard</span>
                 </button>
+                )}
 
                 {/* WAREHOUSES (sites, zones, locations) */}
+                {warehousesVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -686,8 +735,10 @@ export default function Shell({
                   <Warehouse size={15} />
                   <span>Warehouses</span>
                 </button>
+                )}
 
                 {/* STOCK MOVEMENTS */}
+                {movementsVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -700,8 +751,10 @@ export default function Shell({
                   <ArrowLeftRight size={15} />
                   <span>Stock Movements</span>
                 </button>
+                )}
 
                 {/* STOCKTAKE */}
+                {stocktakeVisible && (
                 <button
                   type="button"
                   className={`nav-sub-item ${
@@ -714,10 +767,12 @@ export default function Shell({
                   <ClipboardCheck size={15} />
                   <span>Stocktake</span>
                 </button>
+                )}
 
               </div>
             </div>
           </div>
+          )}
 
           {/* ----------------------------------------------------
               REMAINING WORKSPACE
