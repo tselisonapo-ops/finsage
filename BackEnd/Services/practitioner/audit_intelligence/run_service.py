@@ -46,6 +46,9 @@ from BackEnd.Services.practitioner.audit_intelligence.permissions import engagem
 from BackEnd.Services.practitioner.audit_intelligence.preliminary_analytics import (
     has_usable_financials, run_preliminary_analytics, run_workbook_preaudit,
 )
+from BackEnd.Services.practitioner.audit_intelligence.relationship_engine import (
+    run_business_understanding,
+)
 from BackEnd.Services.practitioner.audit_intelligence.risk_engine import apply_risk_scoring
 from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import create_snapshot
 
@@ -218,6 +221,27 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
             except Exception as exc:  # analytics enhancement must not fail the run
                 outcome["preliminary_analytics"] = {"status": "error", "error": str(exc)}
 
+        # ── BUSINESS UNDERSTANDING + RELATIONSHIP ENGINE (review Phase 1+2) ──
+        # One engine for BOTH information channels: integrated module data
+        # (extras) or uploaded documents. Always runs — the information-status
+        # mechanism reports what is missing (awaiting_information) instead of
+        # reading absent data as a satisfactory result. Never breaks the run.
+        try:
+            docs = ai_data.list_documents(firm_cid, engagement_id) or []
+            bu = run_business_understanding(dataset, extras, docs,
+                                            materiality=materiality,
+                                            period_label=str(dataset.get("period_end") or ""))
+            outcome["results"].extend(bu["results"])
+            outcome["findings"].extend(bu["findings"])
+            outcome["business_profile"] = bu["profile"]
+            outcome["relationship_analysis"] = {
+                "relationships": bu["relationships"],
+                "coverage": bu["coverage"],
+                "operational_datasets": bu["operational_datasets"],
+            }
+        except Exception as exc:  # analytics enhancement must not fail the run
+            outcome["business_profile"] = {"status": "error", "error": str(exc)}
+
         # ── AI EXPLANATION: Use Copilot Bridge ──
         # This integrates with NVIDIA/Gemini/Groq providers configured in ai_copilot_service.py
         # Falls back to rule-based if AI providers are unavailable
@@ -251,6 +275,8 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         run_summary["dataset_fingerprint"] = dataset.get("fingerprint")
         run_summary["ai_status"] = get_audit_ai_status()
         run_summary["preliminary_analytics"] = outcome.get("preliminary_analytics")
+        run_summary["business_profile"] = outcome.get("business_profile")
+        run_summary["relationship_analysis"] = outcome.get("relationship_analysis")
 
         # persist: results + findings joined to the run (transactional)
         if db_service is not None:

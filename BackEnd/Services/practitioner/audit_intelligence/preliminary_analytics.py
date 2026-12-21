@@ -1214,6 +1214,19 @@ def _pa06_finding(comparisons: list, identity: dict, extraction: dict, period_la
         ai_confidence=72.0), fig
 
 
+def statement_items_for_analysis(dataset: dict, documents: list) -> dict:
+    """Financial-statement items for the business-understanding / relationship
+    layer: structured workbook statements when the dataset carries them (frozen
+    at snapshot assembly — consistent with PA-06), else the text-extracted items.
+    Integrated engagements (no documents) return {} — relationships use the
+    classified trial balance instead."""
+    dataset = dataset or {}
+    statements = _merge_dataset_statements(dataset, documents or [])
+    if statements:
+        return _statements_to_items(statements, "current_first")
+    return parse_financial_statements(documents or [])["items"]
+
+
 def run_workbook_preaudit(documents: list, dataset: dict,
                           materiality: Optional[dict] = None,
                           period_label: str = "") -> dict:
