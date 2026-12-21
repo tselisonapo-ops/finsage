@@ -215,9 +215,12 @@ def ai_document_reparse(cid: int, doc_id: int):
         path = doc.get("file_path")
         if not path or not os.path.exists(path):
             return _json_err("Stored file is no longer available on the server.", 404)
-        from BackEnd.Services.practitioner.audit_intelligence.ingestion import parse_document
+        # deterministic parse first; the LLM rescue layer (opt-in via
+        # AUDIT_AI_PARSE_RESCUE=1) only runs when the quality gate fires
+        from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
+            parse_document_with_rescue)
         with open(path, "rb") as fh:
-            result = parse_document(doc.get("file_name"), fh.read())
+            result = parse_document_with_rescue(doc.get("file_name"), fh.read())
         actor = _actor(payload)
         ai_data.update_document(cid, doc_id, {
             "parse_status": result.get("parse_status") or "pending",

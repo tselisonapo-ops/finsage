@@ -319,6 +319,36 @@ class IntelligenceDataService:
     def get_finding(self, company_id, row_id, cur=None):
         return self._get_row(company_id, "audit_ai_findings", row_id, cur=cur)
 
+    def deactivate_superseded_findings(self, company_id, engagement_id, run_id,
+                                       keep_refs, actor, cur=None):
+        """Archive run-generated findings from EARLIER runs that this run did
+        not reproduce.
+
+        finding_ref hashes the supporting figures, so when a test's inputs
+        change (e.g. the same test now runs on parsed trial-balance data
+        instead of a text-only snapshot) it produces a NEW ref and a NEW row
+        while the stale row from the earlier run stays active — the Findings
+        screen then shows both, with the old row carrying its outdated text.
+        Rows kept: this run's own findings (any ref) and every manually
+        created finding (run_id IS NULL — auditor-created items are never
+        touched). Returns the number of rows archived."""
+        sch = self._sch(company_id)
+        refs = [str(r) for r in (keep_refs or []) if r]
+        if refs:
+            placeholders = ",".join(["%s"] * len(refs))
+            where_refs = f"AND finding_ref NOT IN ({placeholders})"
+            params = [company_id, engagement_id, run_id, actor] + refs
+        else:
+            where_refs = ""
+            params = [company_id, engagement_id, run_id, actor]
+        cur.execute(
+            f"UPDATE {sch}.audit_ai_findings "
+            f"SET is_active=FALSE, updated_at=NOW(), updated_by=%s "
+            f"WHERE company_id=%s AND engagement_id=%s AND run_id IS NOT NULL "
+            f"AND run_id<>%s AND COALESCE(is_active,TRUE)=TRUE {where_refs}",
+            params)
+        return cur.rowcount
+
     def find_finding_by_ref(self, company_id, engagement_id, finding_ref, cur=None):
         """Active finding carrying this deterministic reference.
 

@@ -68,7 +68,13 @@ LINE_SPECS = [
     ("income_tax", "pl", "item", [r"^income tax expense\b", r"^tax(ation)?\b"]),
     ("profit_for_year", "pl", "subtotal", [r"^profit for the (year|period)\b",
                                            r"^loss for the (year|period)\b",
-                                           r"^net (profit|income)\b"]),
+                                           r"^net (profit|income)\b",
+                                           # IFRS for SMEs single-statement
+                                           # presentation: the bottom line is
+                                           # labelled "Profit/(loss) and total
+                                           # comprehensive income for the year"
+                                           r"^profit (and|&) total comprehensive income\b",
+                                           r"^loss (and|&) total comprehensive income\b"]),
     # statement of financial position — assets
     ("ppe", "bs", "item", [r"^property,? plant (and|&) equipment\b", r"^ppe\b",
                            r"^fixed assets\b"]),

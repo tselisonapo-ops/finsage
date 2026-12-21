@@ -286,6 +286,13 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
                     f.pop("finding", None)
                     f["run_id"] = run_id  # findings are queried per-run (list_findings)
                     _persist_finding(firm_cid, engagement_id, f, actor, cur=cur)
+                # supersede: archive earlier runs' findings this run did not
+                # reproduce (their refs hash the figures — a changed figure
+                # means a new row, and the stale row would otherwise keep
+                # showing its outdated text next to the current one)
+                ai_data.deactivate_superseded_findings(
+                    firm_cid, engagement_id, run_id,
+                    [f.get("finding_ref") for f in findings], actor, cur=cur)
                 ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary,
                                           len(results), cur=cur)
         else:  # pragma: no cover — test harness without db_service

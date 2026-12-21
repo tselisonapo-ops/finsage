@@ -75,7 +75,13 @@ _NAME_RULES = [
     (("accumulat", "provision for deprec"), "accum_depreciation"),
     (("depreciation", "amortisation", "amortization"), "depreciation"),
     (("salary", "salaries", "wages", "payroll", "staff cost"), "payroll"),
-    (("finance cost", "interest expense", "bank charge"), "finance_cost"),
+    (("finance cost", "interest expense"), "finance_cost"),
+    # "bank charges" sit with the admin expenses in the client's draft P&L —
+    # keeping them in the finance_cost class made the draft-vs-records check
+    # (PA-06) report a spurious 96,000 finance-cost difference. An explicit
+    # EARLY rule is required: without it the cash rule ("bank") captures the
+    # Bank charges EXPENSE account, inflating cash and net profit by 96,000.
+    (("bank charge",), "opex"),
     (("tax expense", "income tax", "corporate tax", "vat payable", "vat receivable",
       "vat control"), "tax"),
     (("account receivable", "receivable", "debtors"), "receivables"),
@@ -96,7 +102,8 @@ _NAME_RULES = [
       "advertising", "donation", "sponsorship", "training", "welfare", "subscription",
       "licence", "travel", "printing", "stationery", "entertainment", "penalt",
       "sundry", "repairs", "maintenance", "fuel", "office", "consumable", "cleaning",
-      "security", "marketing", "postage", "courier", "leasing", "hire fee"), "opex"),
+      "security", "marketing", "postage", "courier", "leasing", "hire fee",
+      "bank charge"), "opex"),
 ]
 
 # coa.section values commonly used by the platform (defensive lower-casing).

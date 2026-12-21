@@ -349,9 +349,13 @@ class DocumentLifecycleService:
         ai_data.update_document(company_id, doc_id, updates, actor, cur=cur)
 
         if file_bytes is not None:  # re-parse the replacement (extension-aware)
-            from BackEnd.Services.practitioner.audit_intelligence.ingestion import parse_document
+            # deterministic parse first; the LLM rescue layer (opt-in via
+            # AUDIT_AI_PARSE_RESCUE=1) only runs when the quality gate fires
+            # and never returns a worse result than the deterministic parse
+            from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
+                parse_document_with_rescue)
             try:
-                result = parse_document(file_name, file_bytes)
+                result = parse_document_with_rescue(file_name, file_bytes)
             except Exception as exc:
                 result = {"parse_status": "failed",
                           "parsed_summary": {"error": str(exc)},

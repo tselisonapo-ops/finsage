@@ -853,6 +853,15 @@ def ingest_document(firm_company_id: int, engagement_id: int, actor: int, *,
             result = {"parse_status": "failed",
                       "parsed_summary": {"error": str(exc)}, "data_json": None,
                       "parsed_text": None, "parsed_format": None}
+        # rescue visibility only: initial uploads stay deterministic-only; the
+        # pure helper records WHY when the (opt-in) rescue gate fired so the
+        # document centre can point the auditor at the re-parse endpoint
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
+                attach_gate_note)
+            result = attach_gate_note(file_name, result)
+        except Exception:
+            pass
     ai_data.update_document(firm_company_id, doc_id, {
         "file_path": path,
         "parse_status": result.get("parse_status") or "pending",
