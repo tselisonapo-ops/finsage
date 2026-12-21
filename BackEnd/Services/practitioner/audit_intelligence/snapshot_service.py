@@ -113,6 +113,7 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
     parsed_texts: list[dict] = []
     draft_statements: list[dict] = []
     workbook_sheets: list[dict] = []
+    schedules: dict = {}
     for doc_id in document_ids or []:
         doc = ai_data.get_document(firm_company_id, doc_id, cur=cur)
         if not doc:
@@ -122,6 +123,16 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
             tb_rows.append(dict(r))
         for r in (data.get("journals") or []):
             gl_rows.append(dict(r))
+        # supporting schedules (asset register, loan amortisation, payroll…)
+        # travel with the snapshot so FA-01 / REL-08/09 / LOAN-01 analyse the
+        # document populations instead of reporting them missing
+        for role, chunks in (data.get("schedules") or {}).items():
+            for ch in (chunks or []):
+                schedules.setdefault(role, []).append({
+                    "document_id": doc_id,
+                    "file_name": doc.get("file_name"),
+                    "category": doc.get("category"),
+                    **(ch or {})})
         # multi-sheet workbook: draft statements + per-sheet roles travel with
         # the snapshot so the pre-audit analysis can use them (PA-05/PA-06)
         for st_role, st in (data.get("draft_statements") or {}).items():
@@ -171,6 +182,8 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
         dataset["draft_statements"] = draft_statements
     if workbook_sheets:
         dataset["workbook_sheets"] = workbook_sheets
+    if schedules:
+        dataset["schedules"] = schedules
     # client-supplied statement-group metadata drives classification when the
     # workbook TB provides it (engine classify_account applies manual first)
     manual = _workbook_manual_classifications(tb_rows)

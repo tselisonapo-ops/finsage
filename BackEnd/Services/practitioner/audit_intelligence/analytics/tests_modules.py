@@ -16,6 +16,9 @@ from BackEnd.Services.practitioner.audit_intelligence.analytics.common import (
 from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
     class_total, compute_ratio_set,
 )
+from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
+    assets_from_dataset, loan_schedule_summary,
+)
 
 ISA_ESTIMATES = [{"standard": "ISA 540", "reference": "par. 5-14",
                   "note": "auditing accounting estimates and related disclosures"}]
@@ -34,10 +37,18 @@ def test_fixed_assets(dataset: dict, classified: dict, extras: dict,
                       prior_classified: Optional[dict]) -> dict:
     tid = "FA-01"
     assets = extras.get("assets") or []
+    register_source = "module"
+    if not assets:
+        # Mode B engagements: the register arrives as an UPLOADED document and
+        # never populated extras["assets"] — FA-01 then reported "no asset
+        # register exists" against a register the client had actually provided
+        assets = assets_from_dataset(dataset)
+        register_source = "document_register"
     cur_ppe = class_total(classified, "fixed_assets")
     cur_dep_exp = class_total(classified, "depreciation")
     metrics = {"asset_register_count": len(assets),
-               "ppe_balance": cur_ppe, "depreciation_expense": cur_dep_exp}
+               "ppe_balance": cur_ppe, "depreciation_expense": cur_dep_exp,
+               "register_source": register_source}
     issues = []
     active_assets = [a for a in assets if str(a.get("status") or "").lower()
                      not in ("disposed", "sold", "written_off", "retired")]
@@ -92,6 +103,131 @@ def test_fixed_assets(dataset: dict, classified: dict, extras: dict,
                 ai_confidence=65.0))
     return make_result(tid, "Fixed asset analysis", "fixed_assets", "pass", metrics=metrics,
                        message="Fixed asset register is consistent with the ledger.")
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 9.1b Loan amortisation schedules (document tie-out, LOAN-01)
+# ─────────────────────────────────────────────────────────────────────────────
+def test_loan_amortisation(dataset: dict, classified: dict,
+                           prior_classified: Optional[dict] = None) -> dict:
+    """LOAN-01 — loan amortisation schedule vs TB and draft presentation.
+
+    Ties the schedule's own totals to the classified TB (closing balances →
+    loans class, interest charged → finance-cost class), checks the schedule
+    foots month by month, and compares the schedule's current-portion
+    projection to the draft SoFP's 'Borrowings — current portion' line (a
+    mismatch there is a genuine presentation/accuracy finding that TB-only
+    analysis cannot see)."""
+    tid = "LOAN-01"
+    summary = loan_schedule_summary(dataset)
+    loans = class_total(classified, "loans") if classified else None
+    finance = class_total(classified, "finance_cost") if classified else None
+    if not summary or not (loans or finance):
+        return make_result(tid, "Loan amortisation tie-out", "loans", "skipped",
+                           message="No loan amortisation schedule in the snapshot, "
+                                   "or no classified borrowings/finance costs to tie out.")
+
+    issues: list = []
+    notes: list = []
+    metrics = {"schedule_source": summary.get("source_documents") or [],
+               "schedule_sections": [
+                   {k: sec.get(k) for k in ("account_ref", "months", "opening", "closing",
+                                            "drawdowns", "interest", "capital_repaid",
+                                            "installments")}
+                   for sec in summary.get("sections") or []],
+               "schedule_foot_errors": summary.get("foot_errors") or []}
+
+    closing = summary.get("borrowings_total") or summary.get("closing_total")
+    if closing is not None and loans:
+        diff = round(abs(closing) - abs(loans), 2)
+        metrics["closing_borrowings"] = abs(closing)
+        metrics["tb_loans_class"] = abs(loans)
+        if abs(diff) > max(1.0, 0.01 * abs(loans)):
+            issues.append(f"Schedule closing borrowings ({abs(closing):,.2f}) disagree "
+                          f"with the TB loans class ({abs(loans):,.2f}) by {diff:,.2f}")
+        else:
+            notes.append(f"Closing borrowings agree to the TB loans class ({abs(loans):,.2f})")
+
+    interest = summary.get("interest_total")
+    if interest is not None and finance:
+        diff = round(abs(interest) - abs(finance), 2)
+        metrics["schedule_interest"] = abs(interest)
+        metrics["tb_finance_cost_class"] = abs(finance)
+        if abs(diff) > max(1.0, 0.01 * abs(finance)):
+            issues.append(f"Schedule interest charged ({abs(interest):,.2f}) disagrees "
+                          f"with the TB finance-cost class ({abs(finance):,.2f}) by {diff:,.2f}")
+        else:
+            notes.append(f"Interest charged agrees to TB finance costs ({abs(finance):,.2f})")
+
+    # current/non-current split: schedule 2027 projection vs draft presentation
+    draft_current = None
+    for st in (dataset.get("draft_statements") or []):
+        if st.get("role") != "draft_financial_position":
+            continue
+        for it in st.get("items") or []:
+            if str(it.get("label") or "").lower().startswith("borrowings - current"):
+                v = (it.get("values") or {}).get("current")
+                if v is not None:
+                    draft_current = abs(float(v))
+    sched_current = summary.get("current_portion")
+    if sched_current is not None and draft_current is not None:
+        diff = round(draft_current - abs(sched_current), 2)
+        metrics["draft_current_portion"] = draft_current
+        metrics["schedule_current_portion"] = abs(sched_current)
+        metrics["current_portion_difference"] = diff
+        if abs(diff) > max(1.0, 0.01 * draft_current):
+            issues.append(
+                f"Draft presents the current portion of borrowings as {draft_current:,.2f} "
+                f"but the amortisation schedule's next-year capital projection supports "
+                f"{abs(sched_current):,.2f} — current portion "
+                f"{'overstated' if diff > 0 else 'understated'} by {abs(diff):,.2f}")
+        else:
+            notes.append("Current/non-current split agrees to the schedule projection")
+    for e in (summary.get("foot_errors") or [])[:3]:
+        issues.append(f"Schedule does not foot: {e}")
+
+    if issues:
+        sev = "high" if any("disagree" in i for i in issues) else "medium"
+        return make_result(
+            tid, "Loan amortisation tie-out", "loans", "flag", sev,
+            {**metrics, "issues": issues},
+            message="; ".join(issues),
+            finding=finding_payload(
+                tid, "Loan amortisation schedule does not fully agree to the "
+                "records / draft presentation", "loans", sev,
+                "; ".join(issues) + ". The amortisation schedule is the primary "
+                "evidence for borrowings balances, interest accrual and the "
+                "current/non-current split (IAS 1 presentation).",
+                accounts_affected=[a["account_code"] for a in
+                                   (classified.get("loans", {}).get("accounts") or [])][:10],
+                period_label=str(dataset.get("period_end") or ""),
+                supporting_figures={**metrics, "notes": notes},
+                assertions=["accuracy", "valuation", "presentation"],
+                isa_refs=[{"standard": "ISA 520", "reference": "par. 4-6",
+                           "note": "analytical procedures — schedule vs records"},
+                          {"standard": "ISA 500", "reference": "par. 8-11",
+                           "note": "evidence reliability — lender schedules and "
+                                   "confirmations"},
+                          {"standard": "ISA 710", "reference": "par. 6-9",
+                           "note": "presentation consistency with the draft SoFP"}],
+                suggested_procedures=[
+                    "Obtain direct loan confirmations from the lender and agree "
+                    "closing balances to the schedule.",
+                    "Recompute the 2027 capital projection used for the current-"
+                    "portion split and agree the split to the draft SoFP.",
+                    "Reperform interest accruals per facility rate and check "
+                    "repricing dates.",
+                    "Inspect facility agreements for new tranches drawn in the year.",
+                ],
+                missing_evidence="Facility agreements and lender confirmations.",
+                alternative_explanations=[
+                    "Draft split uses a different instalment projection basis.",
+                    "Rounding between the schedule and the statement presentation.",
+                    "Extra borrowings drawn/closed after the schedule was prepared."],
+                ai_confidence=70.0))
+    return make_result(tid, "Loan amortisation tie-out", "loans", "pass", metrics=metrics,
+                       message="Loan amortisation schedule agrees to the TB and the "
+                               "draft presentation. " + "; ".join(notes))
 
 
 # ─────────────────────────────────────────────────────────────────────────────

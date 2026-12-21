@@ -52,7 +52,7 @@ CLASSIFICATIONS = [
     "revenue", "other_income", "cogs", "opex", "payroll", "depreciation",
     "finance_cost", "tax", "receivables", "inventory", "cash", "bank",
     "fixed_assets", "accum_depreciation", "payables", "loans", "provisions",
-    "equity", "other",
+    "equity", "dividends", "contract_liabilities", "other",
 ]
 
 _NAME_RULES = [
@@ -87,9 +87,25 @@ _NAME_RULES = [
     (("account receivable", "receivable", "debtors"), "receivables"),
     (("inventory", "stock"), "inventory"),
     (("loan", "borrowing", "debenture", "lease liab"), "loans"),
-    (("account payable", "payable", "creditors", "contract liab", "advances received",
-      "deferred income", "deferred revenue", "unearned"), "payables"),
-    (("provision", "accrual"), "provisions"),
+    # dividends are a distribution within equity (contra-equity debit) — keep
+    # them OUT of the equity class so an unclosed TB's equity class is not
+    # silently understated; the draft-vs-TB equity check closes on them
+    (("dividend",), "dividends"),
+    # contract liabilities / customer advances are presented as their OWN line
+    # in draft statements ("Contract liabilities — advances received") —
+    # lumping them into payables made the draft-vs-TB payables comparison
+    # report a phantom difference equal to the advances (verified against the
+    # Apex Engineering FY2026 documents: 2,848,385.00)
+    (("contract liab", "advances received", "deferred income", "deferred revenue",
+      "unearned"), "contract_liabilities"),
+    # accrued expenses / accruals are ordinary current liabilities presented
+    # within "Trade and other payables" (draft note 10) — the provisions rule
+    # below captured them first and understated the payables class by the full
+    # accrual amount (verified: 1,132,500.00 in the FY2026 construction TB).
+    # Guarded against "accrued interest receivable"-style ASSET names.
+    (("accrued", "accrual"), "payables"),
+    (("account payable", "payable", "creditors"), "payables"),
+    (("provision",), "provisions"),
     (("share capital", "retained earnings", "shareholder", "equity", "reserves", "drawings"), "equity"),
     (("bank", "cash at bank", "cash on hand", "petty cash", "call account", "deposit account"), "cash"),
     (("motor vehicle", "plant", "machinery", "equipment", "furniture", "building", "property"), "fixed_assets"),

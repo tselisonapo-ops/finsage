@@ -563,6 +563,14 @@ def run_relationship_engine(profile: dict, datasets: dict, classified: dict,
       * sources disagree      → reconciliation_required status → flag.
     """
     ctx = _financial_context(classified, derived, items, tb_rows, prior_tb_rows)
+    # document-supplied asset register overrides the TB-derived context for the
+    # depreciation / repairs / asset-base bands (see run_business_understanding)
+    reg = (datasets or {}).get("asset_register")
+    if reg:
+        if reg.get("depreciation_charge"):
+            ctx["depreciation"] = reg["depreciation_charge"]
+        if reg.get("depreciable_cost"):
+            ctx["fixed_assets"] = reg["depreciable_cost"]
     mat = materiality or {}
     ctx["_materiality"] = mat
     # stocktake variance surfaces through extras → profile dataset value
@@ -735,6 +743,18 @@ def run_business_understanding(dataset: dict, extras: dict, documents: list,
 
     profile = build_business_profile(dataset, extras, documents, financial_items=items)
     datasets = collect_operational_datasets(dataset, extras, documents)
+    # an UPLOADED fixed-asset register is the primary evidence for the
+    # depreciation/repairs plausibility bands: the TB usually carries only the
+    # ADMIN depreciation line (site/plant depreciation is embedded in cost of
+    # sales) and the register's depreciable cost excludes non-depreciable land
+    try:
+        from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
+            register_totals)
+        reg = register_totals(dataset)
+        if reg:
+            datasets["asset_register"] = reg
+    except Exception:  # register extraction must never break the profile
+        pass
     rel_out = run_relationship_engine(profile, datasets, classified, derived, items,
                                       tb_rows, prior_tb_rows, materiality, period_label)
     coverage = rel_out["coverage"]

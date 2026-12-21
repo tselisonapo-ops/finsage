@@ -1323,14 +1323,38 @@ def run_workbook_preaudit(documents: list, dataset: dict,
                 "draft cash balances vs TB cash class")
         compare("payables", _g(items, "payables"), class_total(classified, "payables"),
                 "draft payables and accruals vs TB payables class")
+        compare("contract_liabilities", _g(items, "provisions"),
+                class_total(classified, "contract_liabilities"),
+                "draft contract liabilities (advances received) vs TB "
+                "contract-liabilities class — presented as its own draft line, "
+                "kept out of the payables comparison")
         compare("borrowings", _g(items, "borrowings"), class_total(classified, "loans"),
                 "draft borrowings (incl. leases and overdraft) vs TB loans class")
         compare("inventories", _g(items, "inventories"), class_total(classified, "inventory"),
                 "draft inventories and contract WIP vs TB inventory class")
+        # equity: compare like for like. The draft's retained-earnings line is
+        # CLOSED (includes the year's profit less dividends); a workbook TB
+        # still carries the P&L accounts unclosed and the dividend debit
+        # outside equity — so close the TB the same way before comparing.
+        # Closing on the TB's own derived profit avoids both a phantom
+        # difference and a false agreement.
+        tb_equity = class_total(classified, "equity")
+        # class_total is credit-normalised: the dividend debit comes back
+        # negative, so the closure subtracts its absolute value
+        tb_dividends = abs(class_total(classified, "dividends") or 0.0)
+        tb_profit = derived.get("net_profit")
+        tb_unclosed = bool((class_total(classified, "revenue") or 0)) or bool(tb_dividends)
+        if tb_unclosed and tb_profit is not None:
+            tb_equity_cmp = round(tb_equity + tb_profit - tb_dividends, 2)
+            equity_note = ("draft equity (share capital + closed retained earnings) vs "
+                           "TB equity closed on the same basis — the TB is unclosed, so "
+                           "the comparison adds derived net profit and deducts dividends")
+        else:
+            tb_equity_cmp = tb_equity
+            equity_note = "draft equity (excl. the separate profit line) vs TB equity class"
         compare("equity", _sum_or_none(_g(items, "share_capital"),
                                        _g(items, "retained_earnings")),
-                class_total(classified, "equity"),
-                "draft equity (excl. the separate profit line) vs TB equity class")
+                tb_equity_cmp, equity_note)
 
         identity = _draft_signed_identity(statements.get("draft_financial_position") or {})
         f6, fig6 = _pa06_finding(comparisons, identity, extraction, period_label)
