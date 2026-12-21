@@ -44,7 +44,7 @@ from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_dat
 # routes_core blueprint unregistered (ai-audit/* -> 404).
 from BackEnd.Services.practitioner.audit_intelligence.permissions import engagement_mode
 from BackEnd.Services.practitioner.audit_intelligence.preliminary_analytics import (
-    has_usable_financials, run_preliminary_analytics,
+    has_usable_financials, run_preliminary_analytics, run_workbook_preaudit,
 )
 from BackEnd.Services.practitioner.audit_intelligence.risk_engine import apply_risk_scoring
 from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import create_snapshot
@@ -80,12 +80,14 @@ def _load_dataset_for_snapshot(firm_cid: int, engagement: dict, snapshot: dict,
             "period_end": str(snapshot.get("period_end") or ""),
             "prior_period_ends": snapshot.get("prior_period_ends") or [],
             "coa_map": {},
-            "manual_mappings": {},
+            "manual_mappings": data.get("manual_mappings") or {},
             "trial_balance": data.get("trial_balance") or [],
             "prior_trial_balances": {},
             "journals": data.get("journals") or [],
             "validation": (data.get("reconciliation") or {}),
             "non_financial_indicators": data.get("non_financial_indicators") or [],
+            "draft_statements": data.get("draft_statements") or [],
+            "workbook_sheets": data.get("workbook_sheets") or [],
             "materiality": {},
         }
         return dataset, {}
@@ -178,21 +180,41 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
 
         outcome = run_analysis(dataset, extras=extras, module_set=module_set)
 
-        # ── PRELIMINARY ANALYTICS (ISA 520) — document-only engagements ──
+        # ── PRE-AUDIT ANALYTICS (ISA 520 + ISA 570 GC-02) — document-only ──
         # Non-integrated clients have no TB/GL feed: their financial information
-        # arrives as uploaded documents (draft FS with comparatives). Parse them
-        # and flag fluctuations/ratio shifts so the run produces FINANCIAL
-        # findings too. Skipped when structured financials already feed the
-        # financial test modules, and never allowed to break the run.
+        # arrives as uploaded documents (draft FS with comparatives). GC-01's
+        # financial half cannot run on an empty classified TB, so the going
+        # concern analysis for these engagements would only ever report the
+        # non-financial signals. Parse the documents and run the pre-audit
+        # analysis instead: GC-02 financial going-concern indicators (ISA 570)
+        # consolidated with the document-derived signals, PA-01..PA-04 ISA 520
+        # fluctuation/ratio analytics, PA-05 draft-FS completeness review.
+        # Skipped when structured financials already feed the financial test
+        # modules, and never allowed to break the run.
         if not has_usable_financials(dataset):
             try:
                 docs = ai_data.list_documents(firm_cid, engagement_id) or []
                 pa = run_preliminary_analytics(
                     docs, materiality=materiality,
-                    period_label=str(dataset.get("period_end") or ""))
+                    period_label=str(dataset.get("period_end") or ""),
+                    non_financial_indicators=dataset.get("non_financial_indicators") or [])
                 outcome["results"].extend(pa["results"])
                 outcome["findings"].extend(pa["findings"])
                 outcome["preliminary_analytics"] = pa["extraction"]
+            except Exception as exc:  # analytics enhancement must not fail the run
+                outcome["preliminary_analytics"] = {"status": "error", "error": str(exc)}
+        elif dataset.get("draft_statements") or dataset.get("workbook_sheets"):
+            # ── WORKBOOK PRE-AUDIT PASS — TB sheet parsed, engine runs the full
+            # financial set on it; add the checks the auditor still performs
+            # before fieldwork: draft-FS completeness (PA-05) and draft-vs-TB
+            # agreement incl. the draft's own signed-balance check (PA-06).
+            try:
+                docs = ai_data.list_documents(firm_cid, engagement_id) or []
+                wb = run_workbook_preaudit(docs, dataset, materiality=materiality,
+                                           period_label=str(dataset.get("period_end") or ""))
+                outcome["results"].extend(wb["results"])
+                outcome["findings"].extend(wb["findings"])
+                outcome["preliminary_analytics"] = wb["extraction"]
             except Exception as exc:  # analytics enhancement must not fail the run
                 outcome["preliminary_analytics"] = {"status": "error", "error": str(exc)}
 

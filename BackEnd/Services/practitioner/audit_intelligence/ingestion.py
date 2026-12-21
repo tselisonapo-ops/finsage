@@ -222,12 +222,39 @@ def parse_general_ledger_table(rows: list[list[str]]) -> dict:
 
 
 def parse_tabular_document(file_name: str, file_bytes: bytes) -> dict:
-    """Entry point: parse an uploaded CSV/XLSX into unified structures."""
+    """Entry point: parse an uploaded CSV/XLSX into unified structures.
+
+    CSV (and legacy single-table behaviour) keeps the one-layout classification;
+    XLSX workbooks are parsed SHEET BY SHEET — an audit test pack with a trial
+    balance, ledgers, schedules and draft statements in one file yields all of
+    them, not just the active sheet.
+    """
     ext = os.path.splitext(file_name or "")[1].lower()
     if ext == ".csv":
         rows = _read_csv(file_bytes)
     elif ext in (".xlsx", ".xls"):
-        rows = _read_xlsx(file_bytes)
+        wb = parse_workbook(file_bytes)
+        usable = bool(wb["trial_balance"] or wb["journals"] or wb["draft_statements"])
+        summary = {
+            "layout": "workbook",
+            "sheets": wb["sheets"],
+            "warnings": wb["warnings"] or ["No sheets with content detected"],
+            "totals": {
+                "trial_balance_rows": len(wb["trial_balance"]),
+                "journals": len(wb["journals"]),
+                "statements_found": sorted(wb["draft_statements"] or {}),
+                "schedules_found": sorted(wb["schedules"] or {}),
+            },
+        }
+        return {"parse_status": "parsed" if usable else ("text_parsed" if wb["parsed_text"] else "needs_review"),
+                "parsed_summary": summary,
+                "data_json": {"trial_balance": wb["trial_balance"],
+                              "journals": wb["journals"],
+                              "draft_statements": wb["draft_statements"],
+                              "sheets": wb["sheets"],
+                              "schedules": wb["schedules"]} if (usable or wb["schedules"]) else None,
+                "parsed_text": wb["parsed_text"] or None,
+                "parsed_format": ext.lstrip(".")}
     else:
         return {"parse_status": "skipped",
                 "parsed_summary": {"reason": f"{ext} documents are handled by parse_document(); "
@@ -254,6 +281,320 @@ def parse_tabular_document(file_name: str, file_bytes: bytes) -> dict:
                                             "balance or general ledger — manual review required"]},
             "data_json": None}
 
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Multi-sheet workbook parsing. Audit test packs arrive as ONE workbook with a
+# sheet per statement/schedule; the previous reader took only the ACTIVE sheet
+# and classified the whole document as one layout — a 10-sheet pack parsed to
+# needs_review with zero data. Every sheet is now read, classified and parsed
+# into the structure it actually is.
+# ═════════════════════════════════════════════════════════════════════════════
+SHEET_ROLES = ("trial_balance", "general_ledger", "transaction_register",
+               "draft_income_statement", "draft_financial_position",
+               "draft_cash_flows", "notes", "supporting_schedule",
+               "empty", "unknown")
+
+_YEAR_TOKEN_RE = re.compile(r"20\d{2}")
+_DATE_HEADERS = {"date", "tx date", "transaction date", "posting date"}
+_SCHEDULE_NAME_HINTS = ("ageing", "aged", "ppe", "fixed asset", "wip", "register",
+                        "schedule", "listing", "payroll", "inventory list",
+                        "loan", "lease", "bank recon")
+
+
+def _cell_str(v) -> str:
+    """Cell value → string; datetimes → ISO date (workbook dates are evidence)."""
+    if v is None:
+        return ""
+    if hasattr(v, "isoformat") and not isinstance(v, str):
+        return str(v)[:10]
+    return str(v)
+
+
+def _read_xlsx_sheets(file_bytes: bytes) -> list[dict]:
+    """Every non-empty sheet: [{name, rows: [[str, ...], ...]}]."""
+    openpyxl = _import_openpyxl()
+    wb = openpyxl.load_workbook(io.BytesIO(file_bytes), data_only=True, read_only=True)
+    sheets: list[dict] = []
+    try:
+        for ws in wb.worksheets:
+            rows: list[list[str]] = []
+            for row in ws.iter_rows(values_only=True):
+                cells = [_cell_str(c) for c in row]
+                if any(c.strip() for c in cells):
+                    rows.append(cells)
+            if rows:
+                sheets.append({"name": str(ws.title or ""), "rows": rows})
+    finally:
+        wb.close()
+    return sheets
+
+
+def _body_labels(rows: list[list[str]]) -> list[str]:
+    out = []
+    for r in rows[1:]:
+        label = str(r[0] or "").strip() if r else ""
+        if label and re.search(r"[A-Za-z]", label):
+            out.append(label.lower())
+    return out
+
+
+def classify_sheet_rows(name: str, rows: list[list[str]]) -> str:
+    """Classify one worksheet into a SHEET_ROLE.
+
+    Header-structure signals decide ledger layouts (TB/GL/transaction register);
+    statement sheets are recognised by sheet NAME first, then by the labels of
+    their line items — note/schedule sheets must not be mistaken for statements.
+    """
+    if not rows or not any(any(str(c).strip() for c in r) for r in rows):
+        return "empty"
+    header = [_norm_header(h) for h in rows[0]]
+    joined_header = " ".join(header)
+    nl = (name or "").strip().lower()
+    labels = _body_labels(rows)
+    has_date = any(h in _DATE_HEADERS for h in header)
+    dc_cols = [h for h in header if "debit" in h or "credit" in h]
+    has_account_col = "account" in joined_header
+
+    if has_account_col and dc_cols and not has_date:
+        return "trial_balance"
+    if has_account_col and has_date and dc_cols:
+        return "general_ledger"
+    if has_date and any("amount" in h for h in header):
+        return "transaction_register"
+
+    if ("profit or loss" in nl or "income statement" in nl or "p&l" in nl
+            or (any("revenue" in l for l in labels)
+                and any("cost of sales" in l or "cost of revenue" in l
+                        or "profit" in l for l in labels))):
+        return "draft_income_statement"
+    if ("cash flow" in nl
+            or any("cash flow" in l or "operating activities" in l for l in labels)):
+        return "draft_cash_flows"
+    if ("financial position" in nl or "balance sheet" in nl
+            or any(l.startswith(("current assets", "non-current assets",
+                                 "current liabilities", "non-current liabilities",
+                                 "total assets", "equity")) for l in labels)):
+        return "draft_financial_position"
+    if ("note" in nl
+            or any("basis of preparation" in l or "accounting policies" in l
+                   or "notes to the financial" in l for l in labels)):
+        return "notes"
+    if any(h in nl for h in _SCHEDULE_NAME_HINTS) or any(
+            h in joined_header for h in ("gross balance", "net book value",
+                                         "revenue recognised")):
+        return "supporting_schedule"
+    return "unknown"
+
+
+def parse_statement_sheet(name: str, rows: list[list[str]]) -> dict:
+    """Parse a draft-statement sheet into {items: [{label, values}], year_columns}.
+
+    Column years come from header cells (FY2025 / FY2024 / 2025…); without year
+    headers the numeric columns are read positionally (current, prior). Expense
+    lines keep their signed (negative) presentation — downstream analysis
+    consumes them as magnitudes.
+    """
+    header = rows[0] if rows else []
+    # Section|Line-item layouts ("Current assets | Cash at bank | 1,250,000"):
+    # the LINE ITEM is the label; the section is kept separately
+    low_header = [_norm_header(h) for h in header]
+    section_col = 0 if low_header and low_header[0] in (
+        "section", "group", "category", "classification", "type", "statement group") else None
+    label_col = None
+    if section_col is not None:
+        for i, h in enumerate(low_header[1:], start=1):
+            if h and h not in ("section", "group", "category", "classification"):
+                label_col = i
+                break
+    year_cols: dict[int, int] = {}
+    for i, h in enumerate(header[1:], start=1):
+        if label_col is not None and i == label_col:
+            continue
+        if section_col is not None and i == section_col:
+            continue
+        m = _YEAR_TOKEN_RE.search(_norm_header(h))
+        if m:
+            year_cols[i] = int(m.group(0))
+    items: list[dict] = []
+    for r in rows[1:]:
+        if label_col is not None:
+            label = str(r[label_col] or "").strip() if label_col < len(r) else ""
+            section = str(r[section_col] or "").strip() if section_col is not None else ""
+        else:
+            label = _first_cell(r)
+            section = ""
+        if not label or not re.search(r"[A-Za-z]", label) or len(label) > 90:
+            continue
+        vals: dict = {}
+        if year_cols:
+            for i, yr in year_cols.items():
+                v = _to_float(r[i]) if i < len(r) else None
+                if v is not None:
+                    vals[yr] = v
+        else:
+            start_i = (label_col + 1) if label_col is not None else 1
+            nums = [v for v in (_to_float(c) for c in r[start_i:]) if v is not None]
+            if nums:
+                vals["current"] = nums[0]
+                if len(nums) > 1:
+                    vals["prior"] = nums[1]
+        if vals:
+            item = {"label": label, "values": vals}
+            if section and section.lower() != label.lower():
+                item["section"] = section
+            items.append(item)
+    years = sorted({y for it in items for y in it["values"] if isinstance(y, int)},
+                   reverse=True)
+    return {"sheet": name, "items": items,
+            "current_year": years[0] if years else None,
+            "prior_year": years[1] if len(years) > 1 else None,
+            "positional": not years}
+
+
+def _first_cell(row) -> str:
+    return str(row[0] or "").strip() if row else ""
+
+
+def parse_trial_balance_sheet(rows: list[list[str]]) -> dict:
+    """Parse a TB sheet that may use per-year SIGNED balance columns
+    ('FY2025 debit/(credit)') instead of plain debit/credit pairs.
+
+    Returns the same {trial_balance, warnings, totals} shape as
+    parse_trial_balance_table; rows carry prior_balance and any statement-group
+    metadata so the draft-vs-TB analysis can trace classifications.
+    """
+    if not rows:
+        return {"trial_balance": [], "warnings": ["Empty sheet"], "totals": {}}
+    header = [_norm_header(h) for h in rows[0]]
+    def col_of(pred, default=None):
+        return next((i for i, h in enumerate(header) if pred(h)), default)
+    i_code = col_of(lambda h: h in _AMBIGUOUS_HEADERS, 0)
+    # name column: an explicit name header, else the column right after the code
+    i_name = col_of(lambda h: h in _NAME_HEADERS)
+    if i_name is None:
+        nxt = header[i_code + 1] if (i_code is not None and i_code + 1 < len(header)) else ""
+        if nxt and not _YEAR_TOKEN_RE.search(nxt) and "debit" not in nxt and "credit" not in nxt:
+            i_name = i_code + 1
+        else:
+            i_name = col_of(lambda h: h and h not in _AMBIGUOUS_HEADERS
+                            and not _YEAR_TOKEN_RE.search(h) and "debit" not in h
+                            and "credit" not in h)
+    year_amount_cols = [(i, int(_YEAR_TOKEN_RE.search(h).group(0)))
+                        for i, h in enumerate(header) if _YEAR_TOKEN_RE.search(h)]
+    plain_dc = [i for i, h in enumerate(header) if h in _DEBIT_HEADERS or h in _CREDIT_HEADERS]
+
+    warnings: list[str] = []
+    tb_rows: list[dict] = []
+    for n, r in enumerate(rows[1:], start=2):
+        code = _first_cell(r) if i_code is not None else ""
+        if not code or not re.search(r"[A-Za-z0-9]", code):
+            continue
+        name_v = str(r[i_name]).strip() if (i_name is not None and i_name < len(r)) else code
+        row_out: dict = {"account_code": code, "account_name": name_v}
+        if plain_dc:
+            i_d = next(i for i in plain_dc if header[i] in _DEBIT_HEADERS)
+            i_c = next((i for i in plain_dc if header[i] in _CREDIT_HEADERS), None)
+            debit = _to_float(r[i_d]) if i_d < len(r) else None
+            credit = _to_float(r[i_c]) if (i_c is not None and i_c < len(r)) else None
+            row_out.update({"debit": round(debit or 0.0, 2), "credit": round(credit or 0.0, 2),
+                            "balance": round((debit or 0.0) - (credit or 0.0), 2)})
+        elif year_amount_cols:
+            for i, yr in year_amount_cols:
+                v = _to_float(r[i]) if i < len(r) else None
+                if v is None:
+                    continue
+                key = "balance" if not row_out.get("_year_order") else f"prior_balance_{yr}"
+                # first (latest) year column is the current balance
+                if "balance" not in row_out:
+                    row_out["balance"] = round(v, 2)
+                    row_out["balance_year"] = yr
+                else:
+                    row_out.setdefault("prior_balances", {})[str(yr)] = round(v, 2)
+        else:
+            # single unlabeled amount column
+            nums = [v for v in (_to_float(c) for c in r) if v is not None]
+            if not nums:
+                warnings.append(f"Row '{code}' has no parseable amounts — flagged for review")
+                continue
+            row_out["balance"] = round(nums[0], 2)
+        # metadata passthrough (Type / Statement group columns)
+        for i, h in enumerate(header):
+            if h in ("type", "statement group", "class", "group") and i < len(r) and str(r[i]).strip():
+                row_out[h.replace(" ", "_")] = str(r[i]).strip()
+        row_out.pop("_year_order", None)
+        tb_rows.append(row_out)
+    total = round(sum(float(r.get("balance") or 0.0) for r in tb_rows), 2)
+    if plain_dc:
+        total_d = round(sum(r["debit"] for r in tb_rows), 2)
+        total_c = round(sum(r["credit"] for r in tb_rows), 2)
+        if abs(total_d - total_c) > 0.01:
+            warnings.append(f"Trial balance does not balance: debits {total_d:,.2f} "
+                            f"vs credits {total_c:,.2f}")
+        totals = {"debit": total_d, "credit": total_c}
+    else:
+        if abs(total) > 0.01:
+            warnings.append(f"Signed trial balance does not sum to zero: net {total:,.2f}")
+        totals = {"signed_total": total}
+    totals["rows"] = len(tb_rows)
+    return {"trial_balance": tb_rows, "warnings": warnings, "totals": totals}
+
+
+def parse_workbook(file_bytes: bytes) -> dict:
+    """Parse EVERY sheet of an uploaded workbook into its own structure.
+
+    Returns {sheets: [{sheet, role, rows, headers, parse_status}],
+    trial_balance, journals, draft_statements: {role: statement},
+    schedules: {role: [rows]}, parsed_text, warnings}.
+    """
+    sheets_in = _read_xlsx_sheets(file_bytes)
+    warnings: list[str] = []
+    sheets_meta: list[dict] = []
+    tb_rows: list[dict] = []
+    journals: list[dict] = []
+    draft_statements: dict = {}
+    schedules: dict = {}
+    text_parts: list[str] = []
+    for sh in sheets_in:
+        name, rows = sh["name"], sh["rows"]
+        role = classify_sheet_rows(name, rows)
+        meta = {"sheet": name, "role": role, "rows": len(rows),
+                "headers": [c.strip() for c in rows[0] if str(c).strip()][:10]
+                if rows else [],
+                "parse_status": "detected"}
+        if role == "trial_balance":
+            parsed = parse_trial_balance_sheet(rows)
+            tb_rows.extend(parsed["trial_balance"])
+            warnings.extend(f"{name}: {w}" for w in parsed["warnings"])
+            meta["parse_status"] = "parsed" if parsed["trial_balance"] else "needs_review"
+            meta["rows_parsed"] = len(parsed["trial_balance"])
+        elif role == "general_ledger":
+            parsed = parse_general_ledger_table(rows)
+            journals.extend(parsed["journals"])
+            warnings.extend(f"{name}: {w}" for w in parsed["warnings"])
+            meta["parse_status"] = "parsed" if parsed["journals"] else "needs_review"
+            meta["rows_parsed"] = sum(len(j["lines"]) for j in parsed["journals"])
+        elif role in ("draft_income_statement", "draft_financial_position",
+                      "draft_cash_flows"):
+            parsed = parse_statement_sheet(name, rows)
+            draft_statements[role] = parsed
+            meta["parse_status"] = "parsed" if parsed["items"] else "needs_review"
+            meta["rows_parsed"] = len(parsed["items"])
+        elif role in ("transaction_register", "notes", "supporting_schedule"):
+            schedules.setdefault(role, []).append({"sheet": name, "rows": rows[:400]})
+            meta["parse_status"] = "detected"
+        else:
+            meta["parse_status"] = "unclassified"
+        sheets_meta.append(meta)
+        text_parts.append(f"=== Sheet: {name} [{role}] ===")
+        for r in rows[:600]:
+            line = " | ".join(c for c in r if str(c).strip()).strip()
+            if line:
+                text_parts.append(line)
+    return {"sheets": sheets_meta,
+            "trial_balance": tb_rows, "journals": journals,
+            "draft_statements": draft_statements, "schedules": schedules,
+            "parsed_text": _clip_text("\n".join(text_parts)),
+            "warnings": warnings}
 
 # ═════════════════════════════════════════════════════════════════════════════
 # Unstructured document parsing (plan §5.2): PDF text/tables, DOCX, image OCR.

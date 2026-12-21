@@ -110,6 +110,8 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
     merged_from: list[dict] = []
     fs_texts: list[dict] = []
     parsed_texts: list[dict] = []
+    draft_statements: list[dict] = []
+    workbook_sheets: list[dict] = []
     for doc_id in document_ids or []:
         doc = ai_data.get_document(firm_company_id, doc_id, cur=cur)
         if not doc:
@@ -119,6 +121,18 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
             tb_rows.append(dict(r))
         for r in (data.get("journals") or []):
             gl_rows.append(dict(r))
+        # multi-sheet workbook: draft statements + per-sheet roles travel with
+        # the snapshot so the pre-audit analysis can use them (PA-05/PA-06)
+        for st_role, st in (data.get("draft_statements") or {}).items():
+            if st and st.get("items"):
+                draft_statements.append({"document_id": doc_id,
+                                         "file_name": doc.get("file_name"),
+                                         "role": st_role, **st})
+        for sh in (data.get("sheets") or []):
+            workbook_sheets.append({"document_id": doc_id,
+                                    "sheet": sh.get("sheet"),
+                                    "role": sh.get("role"),
+                                    "parse_status": sh.get("parse_status")})
         merged_from.append({
             "document_id": doc_id,
             "file_name": doc.get("file_name"),
@@ -152,6 +166,19 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
         "reconciliation": reconcile_external_documents(tb_agg, merged_from, gl_rows, fs_texts),
         "non_financial_indicators": extract_non_financial_signals(parsed_texts),
     }
+    if draft_statements:
+        dataset["draft_statements"] = draft_statements
+    if workbook_sheets:
+        dataset["workbook_sheets"] = workbook_sheets
+    # client-supplied statement-group metadata drives classification when the
+    # workbook TB provides it (engine classify_account applies manual first)
+    manual = _workbook_manual_classifications(tb_rows)
+    if manual:
+        dataset["manual_mappings"] = manual
+    if draft_statements or workbook_sheets:
+        dataset["record_counts_workbook"] = {
+            "draft_statements": len(draft_statements),
+            "workbook_sheets": len(workbook_sheets)}
     import hashlib as _hashlib
     import json as _json
     content_hash = _hashlib.sha256(
@@ -165,7 +192,8 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
         "status": "ready",
         "record_counts": {"trial_balance_accounts": len(tb_agg),
                           "journals": len(dataset["journals"]),
-                          "documents": len(merged_from)},
+                          "documents": len(merged_from),
+                          "draft_statements": len(draft_statements)},
         "content_hash": content_hash,
         "source_meta": {"documents": merged_from},
         "data_json": dataset,
@@ -174,6 +202,60 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
     }
     new_id = ai_data.create_snapshot(firm_company_id, engagement["id"], fields, actor, cur=cur)
     return ai_data.get_snapshot(firm_company_id, new_id, cur=cur) or {"id": new_id, **fields}
+
+
+def _workbook_manual_classifications(tb_rows: list[dict]) -> dict:
+    """Workbook TBs that carry Type / Statement-group metadata are classified
+    from that client-supplied structure (auditor-trusted) instead of name
+    guessing — a construction TB's 'Direct materials' or 'Equipment hire income'
+    defeat keyword rules but carry an explicit statement group.
+
+    Returns {account_code: {"classification": cls, "source": ...}} for the
+    engine's manual_mappings (classify_account applies manual first)."""
+    manual: dict = {}
+    for r in tb_rows or []:
+        code = str(r.get("account_code") or "").strip()
+        if not code:
+            continue
+        typ = str(r.get("type") or "").lower()
+        grp = str(r.get("statement_group") or r.get("group") or "").lower()
+        name = str(r.get("account_name") or "").lower()
+        cls = None
+        if "revenue" in grp or typ == "income":
+            cls = "revenue"
+        elif "cost of sales" in grp:
+            cls = "cogs"
+        elif "finance cost" in grp:
+            cls = "finance_cost"
+        elif "taxation" in grp and "payable" not in name:
+            cls = "tax"
+        elif "operating expenses" in grp or "overhead" in grp:
+            cls = ("depreciation" if ("depreciation" in name or "amortisation" in name
+                                      or "amortization" in name) else "opex")
+        elif "equity" in grp or typ == "equity":
+            cls = "equity"
+        elif "non-current liabilities" in grp:
+            cls = "loans"
+        elif "current liabilities" in grp:
+            cls = ("loans" if ("overdraft" in name or "lease liabilit" in name
+                               or "loan" in name or "borrowing" in name) else "payables")
+        elif "non-current assets" in grp:
+            cls = ("accum_depreciation" if "accumulated" in name or "amortised" in name
+                   else "fixed_assets")
+        elif "current assets" in grp:
+            if "allowance" in name or "provision for" in name:
+                cls = "receivables" if ("receivable" in name or "credit loss" in name) \
+                    else None
+            elif "cash" in name or "bank" in name:
+                cls = "cash"
+            elif "receivable" in name or "contract asset" in name or "unbilled" in name:
+                cls = "receivables"
+            elif "inventory" in name or "wip" in name or "work in progress" in name:
+                cls = "inventory"
+        if cls:
+            manual[code] = {"classification": cls,
+                            "source": "workbook_statement_group"}
+    return manual
 
 
 def _aggregate_tb(tb_rows: list[dict]) -> list[dict]:
@@ -189,6 +271,11 @@ def _aggregate_tb(tb_rows: list[dict]) -> list[dict]:
         })
         d = float(r.get("debit") or 0.0)
         c = float(r.get("credit") or 0.0)
+        if d == 0 and c == 0 and r.get("balance") is not None:
+            # signed workbook TB rows ('FY2025 debit/(credit)') carry only the
+            # balance: debits positive, credits negative — derive the columns
+            b = float(r.get("balance") or 0.0)
+            d, c = (b, 0.0) if b >= 0 else (0.0, -b)
         slot["debit"] += d
         slot["credit"] += c
         slot["balance"] += float(r.get("balance") if r.get("balance") is not None else (d - c))
@@ -319,7 +406,8 @@ def reconcile_external_documents(tb_rows: list[dict], merged_from: list[dict],
 
 _NON_FINANCIAL_KEYWORDS = [
     ("litigation", "litigation"), ("lawsuit", "litigation"), ("legal claim", "litigation"),
-    ("going concern", "going_concern_doubt"), ("material uncertainty", "going_concern_doubt"),
+    ("going concern", "going_concern_doubt"), ("going-concern", "going_concern_doubt"),
+    ("material uncertainty", "going_concern_doubt"),
     ("covenant breach", "covenant_breach"), ("breach of covenant", "covenant_breach"),
     ("refinanc", "refinancing_risk"), ("loss of a major customer", "customer_loss"),
     ("major customer", "customer_loss"), ("regulatory action", "regulatory"),

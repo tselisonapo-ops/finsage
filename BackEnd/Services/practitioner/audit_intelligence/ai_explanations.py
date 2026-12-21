@@ -98,12 +98,22 @@ class RuleBasedProvider(AuditAIProvider):
         category = finding.get("risk_category") or "general"
         figures = finding.get("supporting_figures") or {}
         impact = finding.get("financial_impact")
-        base = (self._going_concern_base(figures) if category == "going_concern"
-                else self._CATEGORY_EXPLANATIONS.get(
-                    category,
-                    "The flagged indicator departs from expected accounting relationships "
-                    "and requires corroborative audit evidence before conclusions can "
-                    "be drawn."))
+        # PA-05 is a document-package completeness review, not a fluctuation
+        # flag — the ISA 520 wording of the category explanation would mislabel it
+        if finding.get("test_id") == "PA-05":
+            base = ("The draft financial statement package extracted from the uploaded "
+                    "documents is missing required components — statements, notes, "
+                    "comparatives or the going-concern disclosure. An incomplete draft "
+                    "cannot support reliable risk assessment, materiality or planning "
+                    "conclusions; obtain the missing components before fieldwork (IAS 1, "
+                    "ISA 710).")
+        else:
+            base = (self._going_concern_base(figures) if category == "going_concern"
+                    else self._CATEGORY_EXPLANATIONS.get(
+                        category,
+                        "The flagged indicator departs from expected accounting relationships "
+                        "and requires corroborative audit evidence before conclusions can "
+                        "be drawn."))
         parts = [base]
         if impact:
             parts.append(f"The computed financial impact of the indicator is {impact:,.2f}, "
