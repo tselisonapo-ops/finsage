@@ -25,10 +25,19 @@ Audit-integrity rules (evidence is never silently destroyed):
       /documents/archived. Archiving/soft-deleting both require manage
       permission, like upload and re-parse.
 
-Routes attach to the EXISTING ``routes_data`` blueprint (import-time, before
-app.register_blueprint). Activation:
-    from BackEnd.Services.practitioner.audit_intelligence import document_lifecycle
-    document_lifecycle.register()   # also activates ingestion_extensions
+Routes live on THIS module's own blueprint (``bp`` — additive; routes_core /
+routes_data keep theirs untouched). Activation — add ONE line to the
+_INTELLIGENCE_BLUEPRINTS list in api_server.py:
+
+    _INTELLIGENCE_BLUEPRINTS = [
+        ...existing entries...
+        "BackEnd.Services.practitioner.audit_intelligence.document_lifecycle:bp",
+    ]
+
+register_aar_blueprints() then registers the blueprint and its auth pass wraps
+every endpoint with require_auth (plus the AI rate limiter) exactly like the
+stock intelligence blueprints — no in-module @require_auth needed, and the
+routes' internal _guard() provides the company/engagement RBAC.
 The SQL here mirrors data_service.py conventions (schema scoping, %s
 placeholders, cur-aware joins, CURRENT_TIMESTAMP defaults) so it runs on the
 same PostgreSQL backend; a sqlite variant is included for standalone tests.
@@ -39,6 +48,8 @@ import hashlib
 import json as _json_mod
 import os
 import re
+
+from flask import Blueprint
 
 from BackEnd.Services.practitioner.audit_intelligence import routes_data as _rd
 from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_data
@@ -54,6 +65,15 @@ except Exception:  # pragma: no cover — standalone import for tooling/tests
 
 ENTITY = "audit_ai_document"
 _VERSION_RE = re.compile(r"^(\d+)_v(\d+)_")
+
+
+# ── own blueprint (add-on #3) ────────────────────────────────────────────────
+# Registered through the _INTELLIGENCE_BLUEPRINTS list in api_server.py; the
+# register_aar_blueprints() pass then applies require_auth and the AI rate
+# limiter to every endpoint below (same as routes_core / routes_data / …).
+# The routes reuse routes_data helpers (_guard / _json_ok / _options / …) so
+# RBAC, engagement scoping and CORS behave identically to the stock endpoints.
+bp = Blueprint("aar_intelligence_document_lifecycle_bp", __name__)
 
 
 # ── additive DDL (per company schema, idempotent) ────────────────────────────
@@ -396,7 +416,7 @@ def _parse_lifecycle_body():
     return body, engagement_id
 
 
-@_rd.bp.route("/api/companies/<int:cid>/ai-audit/documents/archived",
+@bp.route("/api/companies/<int:cid>/ai-audit/documents/archived",
               methods=["GET", "OPTIONS"])
 def ai_documents_archived(cid: int):
     if _rd.request.method == "OPTIONS":
@@ -420,7 +440,7 @@ def ai_documents_archived(cid: int):
         return _rd._json_err(str(e), 500)
 
 
-@_rd.bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/update",
+@bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/update",
               methods=["POST", "OPTIONS"])
 def ai_document_update(cid: int, doc_id: int):
     """Replace the file (multipart 'file') and/or edit category/period/notes.
@@ -463,7 +483,7 @@ def ai_document_update(cid: int, doc_id: int):
         return _rd._json_err(str(e), 500)
 
 
-@_rd.bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/archive",
+@bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/archive",
               methods=["POST", "OPTIONS"])
 def ai_document_archive(cid: int, doc_id: int):
     if _rd.request.method == "OPTIONS":
@@ -494,7 +514,7 @@ def ai_document_archive(cid: int, doc_id: int):
         return _rd._json_err(str(e), 500)
 
 
-@_rd.bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/restore",
+@bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/restore",
               methods=["POST", "OPTIONS"])
 def ai_document_restore(cid: int, doc_id: int):
     """Un-archive and/or un-delete (is_active back to TRUE)."""
@@ -528,7 +548,7 @@ def ai_document_restore(cid: int, doc_id: int):
         return _rd._json_err(str(e), 500)
 
 
-@_rd.bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/versions",
+@bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/versions",
               methods=["GET", "OPTIONS"])
 def ai_document_versions(cid: int, doc_id: int):
     if _rd.request.method == "OPTIONS":
@@ -548,7 +568,7 @@ def ai_document_versions(cid: int, doc_id: int):
         return _rd._json_err(str(e), 500)
 
 
-@_rd.bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>",
+@bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>",
               methods=["DELETE", "OPTIONS"])
 def ai_document_delete(cid: int, doc_id: int):
     """Soft delete by default (reversible via /restore). ``?permanent=true``
@@ -601,10 +621,16 @@ def ai_document_delete(cid: int, doc_id: int):
 _REGISTERED = False
 
 
-def register() -> dict:
-    """Attach the lifecycle routes (idempotent) and activate the ingestion
-    extension so update/re-parse benefit from the v2 readers. Call once at app
-    startup BEFORE app.register_blueprint of the routes_data blueprint."""
+def register(app=None) -> dict:
+    """Idempotent activation (tooling / tests / manual wiring).
+
+    Preferred activation is the _INTELLIGENCE_BLUEPRINTS entry in api_server.py
+    (document_lifecycle:bp) — the blueprint is then registered and wrapped with
+    require_auth + the AI rate limiter by register_aar_blueprints() like every
+    other intelligence blueprint. ``register(app)`` additionally registers the
+    blueprint directly on the given app (skipped when already present) and
+    installs the ingestion extensions so update/re-parse use the v2 readers.
+    """
     global _REGISTERED
     report = {"already_registered": False, "routes": [
         "POST    /documents/<id>/update", "POST    /documents/<id>/archive",
@@ -612,11 +638,21 @@ def register() -> dict:
         "GET     /documents/<id>/versions", "GET     /documents/archived"]}
     if _REGISTERED:
         report["already_registered"] = True
-        return report
-    try:
-        from BackEnd.Services.practitioner.audit_intelligence import ingestion_extensions
-        report["ingestion_extensions"] = ingestion_extensions.install()
-    except Exception as exc:  # extension optional for lifecycle operations
-        report["ingestion_extensions"] = {"error": str(exc)}
-    _REGISTERED = True
+    else:
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence import ingestion_extensions
+            report["ingestion_extensions"] = ingestion_extensions.install()
+        except Exception as exc:  # extension optional for lifecycle operations
+            report["ingestion_extensions"] = {"error": str(exc)}
+        _REGISTERED = True
+    if app is not None:
+        try:
+            if bp.name not in {b.name for b in getattr(app, "blueprints", {}).values()}:
+                app.register_blueprint(bp)
+                report["blueprint_registered"] = True
+            else:
+                report["blueprint_registered"] = False
+        except Exception as exc:  # never break caller boot on registration issues
+            report["blueprint_registered"] = False
+            report["blueprint_error"] = str(exc)
     return report

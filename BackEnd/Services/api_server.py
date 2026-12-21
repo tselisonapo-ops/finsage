@@ -1,4 +1,4 @@
-print("[BOOT] api_server.py import started")
+﻿print("[BOOT] api_server.py import started")
 
 # ────────────────────────────────────────────────────────────────
 # Load environment FIRST (before ANY BackEnd.Services imports)
@@ -347,6 +347,7 @@ _INTELLIGENCE_BLUEPRINTS = [
     "BackEnd.Services.practitioner.audit_intelligence.routes_data:bp",
     "BackEnd.Services.practitioner.audit_intelligence.routes_admin:bp",
     "BackEnd.Services.practitioner.audit_intelligence.routes_samples:bp",
+    "BackEnd.Services.practitioner.audit_intelligence.document_lifecycle:bp",
 ]
 
 # Firms whose AAR schema has already been ensured this boot — avoids re-running
