@@ -348,6 +348,16 @@ class IntelligenceDataService:
         })[:12].upper()
         return f"{base}-{h}"
 
+    def finding_ref_for(self, company_id, engagement_id, fields, cur=None) -> str:
+        """Deterministic finding_ref for a CANDIDATE finding (public wrapper).
+
+        The analytics engine does not set finding_ref on its findings, so the
+        persistence layer must compute the ref BEFORE the dedupe lookup —
+        otherwise identical re-runs skip the lookup and create_finding
+        generates the same ref again on a NEW row (the production duplication
+        bug of 2026-12-21: runs 12-16 each re-inserted GC-01 / BU-02)."""
+        return self._finding_ref(company_id, engagement_id, fields, cur=cur)
+
     def update_finding(self, company_id, row_id, fields, actor, cur=None):
         return self._update_row(company_id, "audit_ai_findings", row_id, fields,
                                 actor, FIELDS["audit_ai_findings"], cur=cur)

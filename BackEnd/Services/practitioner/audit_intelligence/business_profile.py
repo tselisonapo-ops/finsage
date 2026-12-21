@@ -370,6 +370,78 @@ def _parse_sales_schedule(rows: list[list[str]]) -> dict:
             "has_qty_column": i_qty is not None}
 
 
+_INV_MOVE_TOKENS = ("opening", "purchases", "receipts", "issues", "closing",
+                    "stocktake", "count")
+
+
+def _parse_inventory_movements(rows: list[list[str]]) -> Optional[dict]:
+    """Inventory schedule → movement / stocktake figures for the stock_movements
+    dataset.
+
+    Handles the common schedule shape (title rows, then a header with opening /
+    purchases / issues / closing value columns, then categories, then totals,
+    often followed by further sections such as closing-stock detail): the FIRST
+    header row that carries movement tokens defines the columns, and only rows
+    below it that look like data rows (label + numbers, not section captions)
+    contribute. Returns None when no movement header exists — the caller then
+    reports the dataset as awaiting_information, never as satisfied.
+    """
+    if not rows:
+        return None
+    hdr_i, cols = None, {}
+    for i, r in enumerate(rows[:25]):
+        cells = [str(c or "").strip().lower() for c in r]
+        joined = " | ".join(cells)
+        if sum(1 for t in _INV_MOVE_TOKENS if t in joined) < 2:
+            continue
+        col = {}
+        for j, h in enumerate(cells):
+            if "opening" in h:
+                col["opening"] = j
+            elif "purchases" in h or "receipts" in h:
+                col["purchases"] = j
+            elif "issue" in h or "consumed" in h or "used" in h:
+                col["issues"] = j
+            elif "closing" in h or "stock on hand" in h:
+                col["closing"] = j
+        if len(col) >= 2:
+            hdr_i, cols = i, col
+            break
+    if hdr_i is None:
+        return None
+    sums = {k: 0.0 for k in ("opening", "purchases", "issues", "closing")}
+    counted = 0
+    for r in rows[hdr_i + 1:]:
+        cells = [str(c or "").strip() for c in r]
+        label = next((c for c in cells if c), "").lower()
+        if not any(c for c in cells):
+            continue
+        if label.startswith(("total", "closing stock detail", "allocation")):
+            break                         # schedule totals / next section
+        nums = {}
+        for k, j in cols.items():
+            if j < len(cells):
+                v = _to_number(str(cells[j]).replace(",", "")
+                               .replace("(", "-").replace(")", ""))
+                if v is not None:
+                    nums[k] = v
+        if not nums:
+            continue                      # caption / new-section header row
+        if label.startswith("total"):
+            break                         # schedule totals — categories are done
+        for k, v in nums.items():
+            sums[k] += v
+        if any("count" in c or "stocktake" in c for c in cells):
+            counted += 1
+    if not any(abs(v) > 0.009 for v in sums.values()):
+        return None
+    out = {k: round(v, 2) for k, v in sums.items() if abs(v) > 0.009}
+    if counted:
+        out["stocktake_lines"] = counted
+    out.setdefault("stocktake_variance_value", 0.0)
+    return out
+
+
 def collect_operational_datasets(dataset: dict, extras: dict, documents: list) -> dict:
     """Collect the standardized operational datasets from BOTH channels.
 
@@ -477,6 +549,18 @@ def collect_operational_datasets(dataset: dict, extras: dict, documents: list) -
                         {"implied": round(parsed["revenue"] / parsed["units"], 2)},
                         source=f"uploaded sheet '{sheet_name}'", confidence=0.6,
                         note="Implied average selling price (schedule revenue ÷ units).")
+        elif any(k in low for k in ("inventory", "stock", "store")):
+            # Inventory schedules carry the stock_movements dataset (REL-07):
+            # without this branch an uploaded inventory listing was parsed into
+            # the schedules but the relationship analysis still reported the
+            # dataset as awaiting_information.
+            parsed = _parse_inventory_movements(rows)
+            if parsed:
+                put("stock_movements", "auditor_verification_required", parsed,
+                    source=f"uploaded sheet '{sheet_name}'", confidence=0.6,
+                    note="Inventory movements / closing stock extracted from the "
+                         "uploaded schedule — verify to count sheets and store "
+                         "issue notes (AI extraction requires auditor review).")
         elif any(k in low for k in ("wip", "project", "contract")):
             parsed = _parse_wip_schedule(rows)
             if parsed:

@@ -809,8 +809,13 @@ def parse_workbook_v2(file_bytes: bytes) -> dict:
                                       if st["role"] != "notes")
         elif role in ("transaction_register", "notes", "supporting_schedule"):
             sched = parse_schedule_rows(rows)
+            # "rows" keeps the RAW cell rows (v1 chunk contract): downstream
+            # consumers — business_profile.collect_operational_datasets (payroll /
+            # sales / inventory extraction) reads entry["rows"] — parse the raw
+            # grid themselves; "schedule" adds the typed rows on top of it.
             schedules.setdefault(role, []).append(
-                {"sheet": name, "kind": kind or "generic", "schedule": sched})
+                {"sheet": name, "kind": kind or "generic", "schedule": sched,
+                 "rows": raw_rows[:400]})
             meta["parse_status"] = sched["parse_status"]
             meta["rows_parsed"] = sched["row_count"]
         else:
@@ -834,9 +839,20 @@ def parse_workbook_envelope(file_bytes: bytes, fmt: str = "xlsx") -> dict:
                            for chunks in wb["schedules"].values() for c in chunks)
     usable = bool(wb["trial_balance"] or wb["journals"] or wb["draft_statements"]
                   or schedules_parsed)
+    # Accurate diagnostics — same fix as ingestion.parse_tabular_document: this
+    # message used to appear even when every sheet was read and classified.
+    warns = list(wb["warnings"])
+    if not wb["sheets"]:
+        warns.append("No sheets with content detected")
+    elif not usable:
+        warns.append(
+            "Sheets were read (" + "; ".join(
+                f"{s.get('sheet')}: {s.get('role')}" for s in wb["sheets"])
+            + ") but no trial balance, general ledger, draft-statement or "
+              "schedule layout was recognised — see the per-sheet roles")
     summary = {"layout": "workbook", "parser": "extension_v2",
                "sheets": wb["sheets"],
-               "warnings": wb["warnings"] or ["No sheets with content detected"],
+               "warnings": warns,
                "totals": {"trial_balance_rows": len(wb["trial_balance"]),
                           "journals": len(wb["journals"]),
                           "statements_found": sorted(wb["draft_statements"] or {}),

@@ -314,8 +314,17 @@ def _persist_finding(firm_cid: int, engagement_id: int, f: dict, actor: int, cur
     existing row instead — the auditor's review state (review_status,
     assignment, linked procedures / risk / workpaper) is preserved."""
     ref = f.get("finding_ref")
+    if not ref:
+        # FIX 2026-12-21 (production): the analytics engine does not set
+        # finding_ref, so this lookup was silently skipped and EVERY re-run
+        # re-inserted identical findings — create_finding regenerated the same
+        # deterministic ref on a new row (runs 12-16 each duplicated GC-01 /
+        # BU-02 on engagement 23). Compute the ref BEFORE the dedupe lookup so
+        # identical re-runs refresh the existing row instead of duplicating it.
+        ref = ai_data.finding_ref_for(firm_cid, engagement_id, f, cur=cur)
     existing = ai_data.find_finding_by_ref(firm_cid, engagement_id, ref, cur=cur) if ref else None
     if not existing:
+        f["finding_ref"] = ref  # insert uses the SAME ref the lookup used
         return ai_data.create_finding(firm_cid, engagement_id, f, actor, cur=cur)
     refresh = {k: f.get(k) for k in (
         "run_id", "title", "risk_rating", "description", "accounts_affected",

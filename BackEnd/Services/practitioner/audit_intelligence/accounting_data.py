@@ -59,21 +59,44 @@ _NAME_RULES = [
     # cost-of-sales keywords must be tested BEFORE the revenue rule, since
     # "cost of sales" contains "sales"
     (("cost of sales", "cost of goods", "cogs", "purchases"), "cogs"),
+    # contract assets (construction WIP / unbilled work) are ASSETS whose names
+    # contain "revenue"-adjacent wording ("unbilled contract revenue") — they
+    # must be tested before the revenue rule or the debit balance lands in the
+    # revenue class and understates profit by the full asset amount
+    (("contract asset", "unbilled contract"), "receivables"),
     (("revenue", "sales", "turnover", "fee income"), "revenue"),
-    (("other income", "interest received", "commission received"), "other_income"),
+    (("other income", "interest received", "interest income", "commission received",
+      "profit on disposal", "gain on disposal"), "other_income"),
+    # contra-asset accounts must be tested BEFORE the depreciation rule, since
+    # "accumulated depreciation" contains "depreciation" — matching the expense
+    # rule first pushed credit-balance accumulated-depreciation accounts into
+    # the depreciation EXPENSE class and overstated net profit by the full
+    # contra-asset amount
+    (("accumulat", "provision for deprec"), "accum_depreciation"),
     (("depreciation", "amortisation", "amortization"), "depreciation"),
     (("salary", "salaries", "wages", "payroll", "staff cost"), "payroll"),
     (("finance cost", "interest expense", "bank charge"), "finance_cost"),
-    (("tax expense", "income tax", "corporate tax", "vat payable", "vat receivable"), "tax"),
+    (("tax expense", "income tax", "corporate tax", "vat payable", "vat receivable",
+      "vat control"), "tax"),
     (("account receivable", "receivable", "debtors"), "receivables"),
     (("inventory", "stock"), "inventory"),
     (("loan", "borrowing", "debenture", "lease liab"), "loans"),
-    (("accumulat", "provision for deprec"), "accum_depreciation"),
-    (("account payable", "payable", "creditors"), "payables"),
+    (("account payable", "payable", "creditors", "contract liab", "advances received",
+      "deferred income", "deferred revenue", "unearned"), "payables"),
     (("provision", "accrual"), "provisions"),
     (("share capital", "retained earnings", "shareholder", "equity", "reserves", "drawings"), "equity"),
-    (("bank", "cash at bank", "cash on hand", "petty cash"), "cash"),
+    (("bank", "cash at bank", "cash on hand", "petty cash", "call account", "deposit account"), "cash"),
     (("motor vehicle", "plant", "machinery", "equipment", "furniture", "building", "property"), "fixed_assets"),
+    # generic operating expenses last: specific asset/liability keywords above
+    # must win first ("inventory - materials & fuel" is not fuel expense), and
+    # anything unmatched that names an expense item is an operating cost —
+    # leaving them in 'other' silently overstated net profit for Mode B
+    # workbooks whose expense accounts carry descriptive names
+    (("rent", "audit fee", "professional fee", "insurance", "utilities", "telephone",
+      "advertising", "donation", "sponsorship", "training", "welfare", "subscription",
+      "licence", "travel", "printing", "stationery", "entertainment", "penalt",
+      "sundry", "repairs", "maintenance", "fuel", "office", "consumable", "cleaning",
+      "security", "marketing", "postage", "courier", "leasing", "hire fee"), "opex"),
 ]
 
 # coa.section values commonly used by the platform (defensive lower-casing).

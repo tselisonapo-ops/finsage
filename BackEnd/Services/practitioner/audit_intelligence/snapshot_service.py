@@ -18,6 +18,7 @@ audit_ai_change_events; impact assessment maps affected accounts to findings.
 from __future__ import annotations
 
 import os
+import re
 from typing import Optional
 
 from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
@@ -413,11 +414,113 @@ _NON_FINANCIAL_KEYWORDS = [
     ("major customer", "customer_loss"), ("regulatory action", "regulatory"),
 ]
 
+# Going-concern language comes in two kinds: DOUBT language (ISA 570 signals)
+# and the standard POSITIVE assertion every set of financial statements carries
+# ("prepared on a going concern basis", "the directors are satisfied that the
+# company will realise its assets..."). Only the doubt kind is a signal —
+# matching the keyword alone flagged healthy companies whose basis-of-
+# preparation note simply asserts continuity.
+_GC_DOUBT_CUES = (
+    "material uncertainty", "substantial doubt", "significant doubt",
+    "going concern doubt", "doubts about", "doubt about",
+    "may not be able to continue", "might not be able to continue",
+    "not be able to continue", "unable to continue", "inability to continue",
+    "question about its ability", "question exists", "question whether",
+    "additional financing", "cease trading", "wind up", "wind-down",
+    "liquidat", "bankrupt", "insolven", "default on", "event of default",
+    "covenant breach", "breach of covenant", "demand repayment",
+    "withdrawal of financial support", "not been renewed",
+    "termination of support", "seek additional",
+)
+_GC_POSITIVE_CUES = (
+    "going concern basis", "continue as a going concern",
+    "continues as a going concern", "continuity of operations",
+    "satisfied that", "adequate resources", "adequate facilities",
+    "realise its assets and discharge its liabilities",
+    "realize its assets and discharge its liabilities",
+    "normal course of business", "at least twelve months",
+    "twelve months from the reporting date", "no material uncertainty",
+    "no going concern", "letter of support", "letter of continued support",
+    "order book", "borrowing facilities", "contracted revenue",
+)
+
+# negated keyword occurrences ("no litigation", "not lost a major customer",
+# "no material uncertainty") are reassurance, not signals
+_NEGATION_BEFORE_RE = re.compile(r"\b(?:no|not|without|never|other than|free of)\s+[^.]{0,40}$")
+
+
+def _first_affirmative_match(text: str, keyword: str) -> Optional[int]:
+    """First occurrence of ``keyword`` NOT preceded by negation phrasing;
+    None when every occurrence is negated."""
+    scan = 0
+    while True:
+        idx = text.find(keyword, scan)
+        if idx < 0:
+            return None
+        before = text[max(0, idx - 50): idx]
+        if not _NEGATION_BEFORE_RE.search(before):
+            return idx
+        scan = idx + len(keyword)
+
+
+def _sentence_snippet(text: str, start: int, end: int, limit: int = 240) -> str:
+    """The sentence containing [start:end), whitespace-collapsed.
+
+    Sentence boundaries read cleanly in a finding; the previous fixed ±char
+    window produced fragments like "...only, consistent with Section 3.14(d)
+    of IFRS for SMEs. Going concern: The directors ... continue as a..." that
+    start mid-sentence and stop mid-phrase."""
+    left = max(text.rfind(".", 0, start), text.rfind("!", 0, start),
+               text.rfind("?", 0, start), text.rfind("\n", 0, start))
+    ends = [p for p in (text.find(".", end), text.find("!", end),
+                        text.find("?", end), text.find("\n", end)) if p != -1]
+    right = min(ends) if ends else len(text) - 1
+    sent = " ".join(text[left + 1:min(right + 1, len(text))].split())
+    if len(sent) > limit:
+        sent = sent[:limit].rsplit(" ", 1)[0].rstrip(" ,;:") + " ..."
+    return f"... {sent}" if left + 1 > 0 else sent
+
+
+def _cue_is_affirmative(context: str, cue: str) -> bool:
+    """True when ``context`` contains ``cue`` WITHOUT a preceding negation
+    ("no material uncertainty", "without substantial doubt" are reassurance,
+    not signals)."""
+    scan = 0
+    while True:
+        p = context.find(cue, scan)
+        if p < 0:
+            return False
+        before = context[max(0, p - 12): p]
+        if not re.search(r"\b(?:no|not|without|never|other than)\s*$", before):
+            return True
+        scan = p + len(cue)
+
+
+def _gc_match_is_doubt(text: str, keyword: str) -> Optional[int]:
+    """First occurrence of ``keyword`` whose surrounding context carries doubt
+    language; None when every occurrence is positive/neutral boilerplate."""
+    start = 0
+    while True:
+        idx = text.find(keyword, start)
+        if idx < 0:
+            return None
+        context = text[max(0, idx - 120): idx + len(keyword) + 160]
+        if any(_cue_is_affirmative(context, cue) for cue in _GC_DOUBT_CUES):
+            return idx
+        start = idx + len(keyword)
+    return None
+
 
 def extract_non_financial_signals(documents: list[dict]) -> list[dict]:
     """Scan extracted document text for going-concern-relevant non-financial
     signals (plan §9.8). Keyword-level SIGNALS only — never conclusions; the
-    auditor assesses them under ISA 570."""
+    auditor assesses them under ISA 570.
+
+    Going-concern matches are context-classified: doubt language near the
+    keyword yields a signal, the standard positive continuity assertion in a
+    basis-of-preparation note does NOT (it appears in every healthy set of
+    financial statements and only manufactured noise). Snippets are full
+    sentences, not character windows."""
     signals: list[dict] = []
     for doc in documents or []:
         text = str(doc.get("parsed_text") or "").lower()
@@ -425,25 +528,32 @@ def extract_non_financial_signals(documents: list[dict]) -> list[dict]:
             continue
         seen: set[str] = set()
         for keyword, sig_type in _NON_FINANCIAL_KEYWORDS:
-            if keyword in text and sig_type not in seen:
-                seen.add(sig_type)
+            if keyword not in text or sig_type in seen:
+                continue
+            idx: Optional[int] = None
+            if sig_type == "going_concern_doubt":
+                idx = _gc_match_is_doubt(text, keyword)
+                if idx is None:
+                    continue     # positive/neutral mention only — not a signal
+            elif sig_type == "customer_loss":
+                idx = _first_affirmative_match(text, keyword)
+                if idx is None:
+                    continue
+            elif sig_type == "litigation":
+                idx = _first_affirmative_match(text, keyword)
+                if idx is None:
+                    continue
+            else:
                 idx = text.find(keyword)
-                # word-boundary-aligned context window: a raw character slice
-                # produced fragments like "...e agreements; loan covenant\ncalculations"
-                # (mid-word start, hard line breaks, mid-word end)
-                raw = str(doc.get("parsed_text"))[max(0, idx - 60): idx + 90]
-                words = " ".join(raw.split()).split(" ")
-                if idx - 60 > 0 and not text[idx - 60].isspace() and len(words) > 1:
-                    words = words[1:]      # first token was cut mid-word
-                if idx + 90 < len(text) and len(words) > 1:
-                    words = words[:-1]     # last token was cut mid-word
-                snippet = " ".join(words).strip(" ;:,")
-                signals.append({
-                    "type": sig_type,
-                    "detail": f"...{snippet}...",
-                    "source_document_id": doc.get("document_id"),
-                    "source_file": doc.get("file_name"),
-                })
+            seen.add(sig_type)
+            match_end = idx + len(keyword)
+            snippet = _sentence_snippet(str(doc.get("parsed_text")), idx, match_end)
+            signals.append({
+                "type": sig_type,
+                "detail": snippet,
+                "source_document_id": doc.get("document_id"),
+                "source_file": doc.get("file_name"),
+            })
     return signals[:20]
 
 

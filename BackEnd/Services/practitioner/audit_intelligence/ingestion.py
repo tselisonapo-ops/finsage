@@ -235,10 +235,22 @@ def parse_tabular_document(file_name: str, file_bytes: bytes) -> dict:
     elif ext in (".xlsx", ".xls"):
         wb = parse_workbook(file_bytes)
         usable = bool(wb["trial_balance"] or wb["journals"] or wb["draft_statements"])
+        # Accurate diagnostics: "No sheets with content detected" used to be the
+        # DEFAULT message whenever parsing itself raised no warnings — shown
+        # even when sheets WERE read and classified. Report what happened.
+        warns = list(wb["warnings"])
+        if not wb["sheets"]:
+            warns.append("No sheets with content detected")
+        elif not usable and not wb["schedules"]:
+            warns.append(
+                "Sheets were read (" + "; ".join(
+                    f"{s.get('sheet')}: {s.get('role')}" for s in wb["sheets"])
+                + ") but no trial balance, general ledger or draft-statement "
+                  "layout was recognised — see the per-sheet roles")
         summary = {
             "layout": "workbook",
             "sheets": wb["sheets"],
-            "warnings": wb["warnings"] or ["No sheets with content detected"],
+            "warnings": warns,
             "totals": {
                 "trial_balance_rows": len(wb["trial_balance"]),
                 "journals": len(wb["journals"]),

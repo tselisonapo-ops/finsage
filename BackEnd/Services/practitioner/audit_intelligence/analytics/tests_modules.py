@@ -532,8 +532,10 @@ def test_going_concern(dataset: dict, classified: dict, prior_classified: Option
     for n in non_financial:
         # normalise whitespace: document text carries hard line breaks, and a
         # raw [:160] slice produced mid-word fragments like "...e agreements;\n
-        # loan covenant\ncalculations..." in the finding description
-        detail = " ".join(str(n.get("detail") or n.get("type")).split())[:160]
+        # loan covenant\ncalculations..." in the finding description. Snippets
+        # are full sentences now (extract_non_financial_signals) — keep up to
+        # 280 chars so a sentence is not re-truncated mid-phrase here.
+        detail = " ".join(str(n.get("detail") or n.get("type")).split())[:280]
         indicators.append(f"Non-financial indicator ({n.get('type') or 'other'}): {detail}")
     metrics["indicators"] = indicators
     metrics["non_financial_indicator_count"] = len(non_financial)
