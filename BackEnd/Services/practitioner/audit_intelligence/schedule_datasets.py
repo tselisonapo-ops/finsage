@@ -253,3 +253,41 @@ def loan_schedule_summary(dataset: dict) -> Optional[dict]:
         "borrowings_total": summary_block.get("borrowings_total"),
         "source_documents": sorted({str(ch.get("file_name")) for ch in chunks}),
     }
+
+
+def current_borrowings_from_dataset(dataset: dict) -> Optional[float]:
+    """Current portion of borrowings for the F4 liquidity wiring.
+
+    The TB loans class is credit-normalised and presented as NON-current, but
+    the draft SoFP carries the current portion inside current liabilities. Read
+    it from the draft statements first ("Current portion of …" borrowing /
+    loan / lease lines), falling back to the loan amortisation schedule's own
+    current/non-current split. None when neither source carries it — the caller
+    decides the information status (never fabricates)."""
+    # 1) draft statements: sum every current-portion borrowing-ish line
+    total = 0.0
+    found = False
+    for _role, st in ((dataset or {}).get("draft_statements") or {}).items():
+        if not isinstance(st, dict):
+            continue
+        cy = st.get("current_year")
+        for it in st.get("items") or []:
+            label = str((it or {}).get("label") or "").lower()
+            if not re.search(r"current\s+portion", label) or not re.search(
+                    r"borrow|loan|debt|lease liab", label):
+                continue
+            vals = (it or {}).get("values") or {}
+            for key in (cy, str(cy) if cy is not None else None, "current"):
+                v = vals.get(key) if key is not None else None
+                if isinstance(v, (int, float)):
+                    total += abs(float(v))
+                    found = True
+                    break
+    if found:
+        return round(total, 2)
+    # 2) the loan amortisation schedule's own current/non-current split
+    ls = loan_schedule_summary(dataset) or {}
+    cp = (ls.get("summary_block") or {}).get("current_portion")
+    if isinstance(cp, (int, float)):
+        return round(abs(float(cp)), 2)
+    return None

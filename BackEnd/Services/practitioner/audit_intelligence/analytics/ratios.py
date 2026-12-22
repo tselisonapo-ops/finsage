@@ -70,7 +70,8 @@ def class_total(classified: dict, cls: str) -> float:
 
 
 def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
-                      finance_costs: Optional[float] = None) -> dict:
+                      finance_costs: Optional[float] = None,
+                      current_borrowings: Optional[float] = None) -> dict:
     """Financial ratio suite (plan §6.3). Each ratio: {value, formula, inputs}.
     Missing inputs / zero denominators -> value None (never fabricates)."""
     revenue = class_total(classified, "revenue")
@@ -99,13 +100,21 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
     payables = class_total(classified, "payables")
     loans = class_total(classified, "loans")
     provisions = class_total(classified, "provisions")
+    contract_liabilities = class_total(classified, "contract_liabilities")
     fixed_assets = class_total(classified, "fixed_assets")
     accum_dep = class_total(classified, "accum_depreciation")
     equity = class_total(classified, "equity")
 
     total_assets = receivables + inventory + cash + fixed_assets - accum_dep
     current_assets = receivables + inventory + cash
-    current_liabilities = payables + provisions
+    # F4: the TB loans class is credit-normalised and presented as NON-current,
+    # but the draft SoFP carries the current portion of borrowings inside
+    # current liabilities; the contract-liabilities class was likewise re-homed
+    # out of payables by the classifier. Wire both in so working capital and the
+    # current/quick/cash ratios agree to the draft statements
+    # (Apex FY2026: +3,700,662.59 current borrowings -> WC 2,345,443.71).
+    current_liabilities = (payables + provisions + contract_liabilities
+                           + (current_borrowings or 0.0))
     gross_profit = revenue - cogs
     net_profit = gross_profit - opex - payroll - depreciation - finance_cost - tax_pl + other_income
     ppe_net = fixed_assets - accum_dep
@@ -183,6 +192,8 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
         "cash": round(cash, 2), "payables": round(payables, 2),
         "loans": round(loans, 2), "equity": round(equity, 2),
         "net_ppe": round(ppe_net, 2), "provisions": round(provisions, 2),
+        "contract_liabilities": round(contract_liabilities, 2),
+        "current_borrowings": round(current_borrowings or 0.0, 2),
         "other_income": round(other_income, 2),
     }
     if prior_classified:
