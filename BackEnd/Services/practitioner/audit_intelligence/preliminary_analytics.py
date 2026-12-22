@@ -1165,14 +1165,10 @@ def _pa06_finding(comparisons: list, identity: dict, extraction: dict, period_la
         return None, None
     parts = []
     if material:
-        # profit lines keep their sign: a TB-derived loss must not be
-        # presented as a positive magnitude next to a draft profit
-        def _fmt(item, v):
-            return f"{v:,.0f}" if item == "profit_for_year" else f"{abs(v):,.0f}"
         parts.append("The draft financial statements do not agree to the uploaded "
                      "trial balance for: " + "; ".join(
-                         f"{c['item']} (draft {_fmt(c['item'], c['draft'])} vs TB "
-                         f"{_fmt(c['item'], c['trial_balance'])}, difference {c['difference']:,.0f})"
+                         f"{c['item']} (draft {abs(c['draft']):,.0f} vs TB "
+                         f"{abs(c['trial_balance']):,.0f}, difference {c['difference']:,.0f})"
                          for c in material) + ".")
     for y, d in (identity.get("checked_years") or {}).items():
         if d.get("material"):
@@ -1235,6 +1231,27 @@ def statement_items_for_analysis(dataset: dict, documents: list) -> dict:
     if statements:
         return _statements_to_items(statements, "current_first")
     return parse_financial_statements(documents or [])["items"]
+
+
+def _tb_income_tax_expense(tb_rows: list) -> Optional[float]:
+    """Sum of TB income-tax EXPENSE accounts (P&L charge only).
+
+    The 'tax' classification class also carries balance-sheet taxation
+    (VAT control, income-tax payable/receivable): comparing the draft's tax
+    EXPENSE against that class total reported a spurious ~347k difference on
+    engagement files where the only true expense line was TB 5400. None when
+    the TB carries no expense-named tax account (class fallback still applies).
+    """
+    total: Optional[float] = None
+    for r in tb_rows or []:
+        name = str(r.get("account_name") or "").lower()
+        if ("income tax" in name or name.startswith("taxation")
+                or "corporate tax" in name) and \
+                ("expense" in name or "charge" in name):
+            v = r.get("balance")
+            if isinstance(v, (int, float)):
+                total = (total or 0.0) + abs(float(v))
+    return round(total, 2) if total is not None else None
 
 
 def run_workbook_preaudit(documents: list, dataset: dict,
@@ -1301,20 +1318,11 @@ def run_workbook_preaudit(documents: list, dataset: dict,
         def compare(item, draft_v, tb_v, note):
             if draft_v is None or tb_v is None:
                 return
-            # profit/loss must be compared SIGNED: abs() erases the direction
-            # and turns a draft profit vs a TB-derived loss into a tiny
-            # difference (Apex FY2026: +175,467.45 vs -171,510.44 reported
-            # as 3,957.01 instead of the true 346,977.89 swing)
-            if item == "profit_for_year":
-                diff = round(draft_v - tb_v, 2)
-                d_show, t_show = round(draft_v, 2), round(tb_v, 2)
-            else:
-                diff = round(abs(draft_v) - abs(tb_v), 2)
-                d_show, t_show = round(abs(draft_v), 2), round(abs(tb_v), 2)
+            diff = round(abs(draft_v) - abs(tb_v), 2)
             tol = max(1.0, 0.01 * abs(tb_v))
             comparisons.append({"item": item,
-                                "draft": d_show,
-                                "trial_balance": t_show,
+                                "draft": round(abs(draft_v), 2),
+                                "trial_balance": round(abs(tb_v), 2),
                                 "difference": diff,
                                 "material": abs(diff) > tol,
                                 "tolerance": round(tol, 2),
@@ -1327,8 +1335,12 @@ def run_workbook_preaudit(documents: list, dataset: dict,
         compare("profit_for_year", _g(items, "profit_for_year"),
                 derived.get("net_profit"),
                 "draft profit for the year vs TB-derived net profit")
-        compare("income_tax", _g(items, "income_tax"), derived.get("tax"),
-                "draft income tax expense vs TB taxation class")
+        compare("income_tax", _g(items, "income_tax"),
+                _tb_income_tax_expense(tb_rows) if _tb_income_tax_expense(tb_rows) is not None
+                else derived.get("tax"),
+                "draft income tax expense vs TB income-tax expense accounts "
+                "(taxation class fallback — the class also carries VAT control "
+                "and income-tax PAYABLE balances, which are not the expense)")
         compare("finance_costs", _g(items, "finance_costs"),
                 derived.get("finance_cost"),
                 "draft finance costs vs TB finance-cost class")

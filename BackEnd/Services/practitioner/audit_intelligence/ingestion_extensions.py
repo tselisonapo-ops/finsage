@@ -306,47 +306,251 @@ def schedule_kind(name: str, rows: list[list[str]]) -> str:
     return "supporting_schedule"
 
 
+# ── section-aware schedule parsing ───────────────────────────────────────────
+# Client schedules are rarely ONE table: a VAT summary stacks the monthly
+# control account AND the composition of the net amount per return; a loan
+# workbook stacks several amortisation sections (each with its own interest
+# rate header) plus a summary/split block; ageing schedules stack the invoice
+# listing, an ageing analysis and audit notes. Parsing everything below the
+# first header row as one table mis-keys every later section (section-B values
+# landed under section-A column names, secondary header rows became records,
+# narrative paragraphs became rows). The parser therefore SPLITS the sheet at
+# section banners and re-locates the header of each section.
+_BANNER_KEYWORDS = (
+    "reconciliation to the", "reconciliation:", "summary and", "summary of",
+    "allocation of", "depreciation allocation", "ageing analysis",
+    "closing stock", "audit notes", "notes for the audit", "tie-out",
+    "cut-off notes", "composition of", "presentation split",
+)
+_LETTER_DOT_RE = re.compile(r"^[A-Za-z]\s*[\.\)]\s+\S")
+_TRAIL_SEPS_RE = re.compile(r"(?:\s*\|\s*)+$")
+
+
+def _banner_title(r: list) -> str:
+    """Section banner title when the row OPENS a new schedule section, else ''.
+    Banners are single-cell heading rows: lettered ('B. HIRE PURCHASE ...'),
+    all-caps ('AGEING ANALYSIS BY CLIENT') or a known heading keyword."""
+    non_empty = [str(c).strip() for c in r if str(c).strip()]
+    if len(non_empty) != 1:
+        return ""
+    t = non_empty[0]
+    if len(t) < 4 or len(t) > 120:
+        return ""
+    letters = [ch for ch in t if ch.isalpha()]
+    if len(letters) < 3:
+        return ""
+    upper = sum(1 for ch in letters if ch.isupper())
+    if _LETTER_DOT_RE.match(t) or upper / len(letters) >= 0.8 \
+            or any(k in t.lower() for k in _BANNER_KEYWORDS):
+        return t
+    return ""
+
+
+def _row_line(r: list) -> str:
+    """Blank-preserving text rendering of a grid row: interior empty cells stay
+    positional ('a |  | c'), so column alignment survives in parsed_text
+    (dropping empties shifted TOTAL-row values into the wrong columns)."""
+    cells = ["" if c is None else str(c) for c in r]
+    line = _TRAIL_SEPS_RE.sub("", " | ".join(cells))
+    return line.strip()
+
+
+def _section_header_idx(sec_rows: list[list[str]]) -> int:
+    """Index of a section's own header row within its first 8 rows, -1 if none.
+    Two detectors: the generic header scorer at a low threshold, then a
+    'short text labels only' rule for headers the vocab misses
+    ('Component | Amount (M)', 'Category | Key items | Quantity | ...')."""
+    n = min(len(sec_rows), 8)
+    best = find_header_row(sec_rows[:n], min_score=2)
+    if best >= 0:
+        return best
+    for i, r in enumerate(sec_rows[:n]):
+        cells = [str(c).strip() for c in r if str(c).strip()]
+        if len(cells) >= 3 and all(len(c) <= 40 for c in cells) \
+                and not any(_ing._to_float(c) is not None for c in cells):
+            return i
+    return -1
+
+
+def _repeated_header_row(r: list, headers: list[str]) -> bool:
+    """A body row that is a re-print of the current section header
+    ('Date | Ref | Description | Amount (M)' inside the bank reconciliation)."""
+    cells = {_norm(c) for c in r if str(c).strip()}
+    if not cells:
+        return False
+    named = {h for h in headers if h}
+    overlap = sum(1 for h in named if h in cells)
+    return overlap >= 2 or _header_score(r) >= 6
+
+
+def _label_amount(r: list) -> Optional[tuple]:
+    """(label, amount) when the row is a lone label + one number (summary /
+    reconciliation lines inside a wider table), else None."""
+    non_empty = [c for c in r if str(c).strip()]
+    if len(non_empty) != 2:
+        return None
+    text = non_empty[0] if _ing._to_float(non_empty[0]) is None else non_empty[1]
+    num = non_empty[1] if text is non_empty[0] else non_empty[0]
+    if _ing._to_float(num) is None or _ing._to_float(text) is not None:
+        return None
+    label = str(text).strip()
+    if len(label) < 4 or len(label) > 220:
+        return None
+    return label, _ing._to_float(num)
+
+
 def parse_schedule_rows(rows: list[list[str]], max_rows: int = 600) -> dict:
-    """Header-located table → {headers, rows: [dict], totals: {label: amount},
-    row_count, parse_status}. Amounts are coerced to floats where possible."""
+    """Section-aware schedule parsing → {headers, rows: [dict], totals,
+    summary, notes, sections, row_count, parse_status, warnings}.
+
+    Splits the sheet at section banners, re-locates each section's header,
+    routes 'total' rows into ``totals``, lone label+amount lines in wide tables
+    into ``summary`` and single-cell narrative rows into ``notes`` so they can
+    never become junk records. Amounts are coerced to floats where possible.
+    Sheets with NO header row anywhere (transposed / narrative layouts) return
+    ``needs_review`` with empty rows instead of fabricating records keyed under
+    a title cell."""
+    empty = {"headers": [], "rows": [], "totals": {}, "summary": {},
+             "notes": [], "sections": [], "row_count": 0,
+             "parse_status": "empty", "warnings": []}
     if not rows:
-        return {"headers": [], "rows": [], "totals": {}, "row_count": 0,
-                "parse_status": "empty"}
+        return empty
     idx = find_header_row(rows)
-    start = idx if idx >= 0 else 0
-    headers = normalise_header_cells(rows[start])
+    if idx >= 0:
+        global_headers = normalise_header_cells(rows[idx])
+        body_rows = [r for r in rows[idx + 1:] if any(str(c).strip() for c in r)]
+        pre_notes = [str(r[0] or "").strip() for r in rows[:idx]
+                     if r and str(r[0] or "").strip()]
+    else:
+        global_headers = None
+        body_rows = [r for r in rows if any(str(c).strip() for c in r)]
+        pre_notes = []
+    if not body_rows:
+        return empty
+
+    # split the body at section banners
+    sections: list[dict] = [{"title": None, "rows": []}]
+    for r in body_rows:
+        banner = _banner_title(r)
+        if banner and (sections[-1]["rows"] or sections[-1]["title"] is not None):
+            sections.append({"title": banner, "rows": []})
+        elif banner and not sections[-1]["rows"] and sections[-1]["title"] is None:
+            sections[-1]["title"] = banner
+        else:
+            sections[-1]["rows"].append(r)
+    sections = [s for s in sections if s["rows"] or s["title"]]
+
+    notes: list[str] = list(pre_notes)
+    warnings: list[str] = []
     out_rows: list[dict] = []
     totals: dict = {}
-    for r in rows[start + 1:]:
-        if not any(str(c).strip() for c in r):
+    summary: dict = {}
+    sec_meta: list[dict] = []
+    first_headers: list[str] = []
+
+    for si, sec in enumerate(sections):
+        sec_rows = sec["rows"]
+        if not sec_rows:
             continue
-        first = str(r[0] or "").strip()
-        rec = {}
-        numeric_cells = 0
-        for i, h in enumerate(headers):
-            if not h:
+        # locate this section's header
+        if si == 0 and global_headers is not None:
+            hidx, headers = -1, global_headers
+        else:
+            hidx = _section_header_idx(sec_rows)
+            headers = normalise_header_cells(sec_rows[hidx]) if hidx >= 0 else []
+        for k in range(hidx):                       # subtitle rows above header
+            t = _row_line(sec_rows[k])
+            if t:
+                notes.append(t)
+        body = sec_rows[hidx + 1:] if hidx >= 0 else sec_rows
+        named = [h for h in headers if h]
+        wide = len(named) >= 3                      # label+amount ≠ record here
+
+        sec_count = 0
+        for r in body:
+            non_empty = [c for c in r if str(c).strip()]
+            if not non_empty:
                 continue
-            v = r[i] if i < len(r) else ""
-            fv = _ing._to_float(v)
-            if fv is not None:
-                rec[h] = fv
-                numeric_cells += 1
+            if len(non_empty) == 1:
+                t = str(non_empty[0]).strip()
+                if _banner_title(r):                # nested banner without body
+                    continue
+                if len(notes) < 60:
+                    notes.append(t)
+                continue
+            if headers and _repeated_header_row(r, headers):
+                continue
+            label_cell = next((str(c).strip() for c in r if str(c).strip()), "")
+            ll = label_cell.lower()
+            if ll.startswith("total") or "total" in ll[:40]:
+                rec = _map_row(r, headers)
+                for h, v in rec.items():
+                    if isinstance(v, (int, float)):
+                        totals[f"{label_cell} — {h}"] = v
+                continue
+            if headers:
+                if wide:
+                    la = _label_amount(r)
+                    if la is not None:
+                        summary[la[0]] = la[1]
+                        continue
+                rec = _map_row(r, headers)
+                if rec:
+                    out_rows.append(rec)
+                    sec_count += 1
             else:
-                rec[h] = str(v).strip()
-        label_all = " ".join(str(c) for c in r if str(c).strip()).lower()
-        if first.lower().startswith(("total", "grand total")) or "total" in first.lower():
-            for h, v in rec.items():
-                if isinstance(v, (int, float)):
-                    totals[f"{first} — {h}"] = v
-            continue
-        if numeric_cells == 0 and not re.search(r"[A-Za-z0-9]", first):
-            continue
-        out_rows.append(rec)
+                la = _label_amount(r)
+                if la is not None:                  # headerless 2-col block
+                    if not first_headers and not out_rows:
+                        first_headers = ["label", "amount"]
+                    out_rows.append({"label": la[0], "amount": la[1]})
+                    sec_count += 1
+                elif len(notes) < 60:
+                    notes.append(_row_line(r))
+            if len(out_rows) >= max_rows:
+                break
+        sec_meta.append({"title": sec["title"],
+                         "headers": [h for h in headers if h],
+                         "row_count": sec_count,
+                         "parse_status": "parsed" if sec_count else
+                         ("totals_only" if sec_rows else "needs_review")})
+        if sec_count == 0 and not headers and sec_rows:
+            warnings.append(
+                f"section '{sec['title'] or 'main'}': no header row located — "
+                f"{len(sec_rows)} row(s) kept as notes (transposed or narrative layout?)")
+        if si == 0 and headers:
+            first_headers = headers
         if len(out_rows) >= max_rows:
             break
-    return {"headers": headers, "rows": out_rows, "totals": totals,
+
+    parsed = bool(out_rows or totals or summary)
+    if not parsed and not notes:
+        warnings.append("no header row located — sheet may be transposed or "
+                        "narrative-only; structured extraction skipped")
+    return {"headers": first_headers, "rows": out_rows, "totals": totals,
+            "summary": summary, "notes": notes, "sections": sec_meta,
             "row_count": len(out_rows),
-            "parse_status": "parsed" if out_rows else "needs_review"}
+            "parse_status": "parsed" if parsed
+            else ("needs_review" if notes else "needs_review"),
+            "warnings": warnings}
+
+
+def _map_row(r: list, headers: list[str]) -> dict:
+    """Grid row → dict keyed by the (non-empty) header names; cells under empty
+    header names are dropped. Transposed layouts leave the label column
+    unnamed: the row label is kept under 'item' so values stay attributable."""
+    rec: dict = {}
+    for i, h in enumerate(headers):
+        if not h:
+            continue
+        v = r[i] if i < len(r) else ""
+        fv = _ing._to_float(v)
+        rec[h] = fv if fv is not None else str(v).strip()
+    if headers and not headers[0]:
+        first = str(r[0] or "").strip() if r else ""
+        if first:
+            rec["item"] = first
+    return rec
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -773,7 +977,7 @@ def parse_workbook_v2(file_bytes: bytes) -> dict:
             sheets_meta.append(meta)
             text_parts.append(f"=== Sheet: {name} [stacked AFS — {len(parsed_sections)} sections] ===")
             for r in raw_rows[:600]:
-                line = " | ".join(c for c in r if str(c).strip()).strip()
+                line = _row_line(r)          # keep interior blanks: column alignment
                 if line:
                     text_parts.append(line)
             continue
@@ -823,7 +1027,7 @@ def parse_workbook_v2(file_bytes: bytes) -> dict:
         sheets_meta.append(meta)
         text_parts.append(f"=== Sheet: {name} [{role}] ===")
         for r in raw_rows[:600]:
-            line = " | ".join(c for c in r if str(c).strip()).strip()
+            line = _row_line(r)              # keep interior blanks: column alignment
             if line:
                 text_parts.append(line)
     return {"sheets": sheets_meta,
@@ -1032,7 +1236,7 @@ def _parse_sheet_dicts(sheets: list[dict], fmt: str, warnings: list[str]) -> dic
         sheets_meta.append(meta)
         text_parts.append(f"=== Sheet: {name} [{role}] ===")
         for r in raw_rows[:600]:
-            line = " | ".join(c for c in r if str(c).strip()).strip()
+            line = _row_line(r)              # keep interior blanks: column alignment
             if line:
                 text_parts.append(line)
     schedules_parsed = any(c.get("schedule", {}).get("row_count")

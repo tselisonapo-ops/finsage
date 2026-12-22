@@ -15,12 +15,7 @@ tests consume:
   charge when site/plant depreciation is embedded in cost of sales);
 * ``loan_schedule_summary`` → per-loan-account amortisation totals plus the
   schedule's own summary block (interest charged, capital repaid, installments,
-  closing balances, current/non-current split) for the LOAN-01 tie-out;
-* ``current_borrowings_from_dataset`` → the current portion of borrowings for
-  the liquidity side (F4): the draft SoFP's own "Borrowings - current portion"
-  line first (it also carries accrued interest and other current financing the
-  amortisation principal split omits), falling back to the schedule's
-  summary_block current_portion.
+  closing balances, current/non-current split) for the LOAN-01 tie-out.
 
 All extraction is defensive: any missing column yields None and the caller
 decides the information status. No arithmetic here beyond simple sums.
@@ -173,7 +168,12 @@ def loan_schedule_summary(dataset: dict) -> Optional[dict]:
         current: Optional[dict] = None
         prev_month_no: Optional[int] = None
         for r in (sched.get("rows") or []):
-            month = str(r.get("month") or r.get("period") or "").strip()
+            # section-aware parsing keys the summary/split block under its own
+            # section header ("Summary | Amount (M)" → {"summary": label,
+            # "amount (m)": value}); accept those key names so the
+            # borrowings / current / non-current split still resolves
+            month = str(r.get("month") or r.get("period") or r.get("label")
+                        or r.get("item") or r.get("summary") or "").strip()
             first4 = month[:2]
             is_monthly = len(month) >= 5 and first4.isdigit() and "-" in month
             # summary block rows: label in the first column, one numeric amount
@@ -253,52 +253,3 @@ def loan_schedule_summary(dataset: dict) -> Optional[dict]:
         "borrowings_total": summary_block.get("borrowings_total"),
         "source_documents": sorted({str(ch.get("file_name")) for ch in chunks}),
     }
-
-
-# ---------------------------------------------------------------------------
-# F4: current portion of borrowings for the liquidity side
-# ---------------------------------------------------------------------------
-_CURRENT_BORROWINGS_RE = re.compile(
-    r"borrowings?\s*[-\u2013\u2014:]\s*current|current\s+portion\s+of\s+"
-    r"borrow|borrowings?\s*\(\s*current|current\s+borrowings", re.I)
-
-
-def current_borrowings_from_dataset(dataset: dict) -> Optional[float]:
-    """Current portion of borrowings to present inside current_liabilities (F4).
-
-    On the trial balance the whole loans class is credit-normalised, but the
-    draft SoFP presents the current portion as a CURRENT liability. Omitting
-    it overstated working capital (Apex FY2026: 6,046,106.30 vs the draft's
-    2,345,443.71).
-
-    Source order:
-      1. the draft SoFP line "Borrowings - current portion (note 12)" — the
-         client's own presentation, which also carries accrued interest and
-         other current financing the amortisation principal split omits
-         (Apex FY2026: 3,700,662.59 vs schedule principal 3,279,903.27);
-      2. the loan amortisation schedule summary_block current_portion.
-
-    None when neither source is present (e.g. integrated mode without a
-    schedule) — the caller then keeps the pre-F4 behaviour.
-    """
-    for st in (dataset or {}).get("draft_statements") or []:
-        if (st or {}).get("role") != "draft_financial_position":
-            continue
-        for it in (st.get("items") or []):
-            if not isinstance(it, dict):
-                continue
-            if _CURRENT_BORROWINGS_RE.search(str(it.get("label") or "")):
-                v = (it.get("values") or {}).get("current")
-                if v is not None:
-                    try:
-                        return abs(float(v))
-                    except (TypeError, ValueError):
-                        pass
-    try:
-        ls = loan_schedule_summary(dataset) or {}
-        cp = (ls.get("summary_block") or {}).get("current_portion")
-        if cp is not None:
-            return abs(float(cp))
-    except Exception:
-        pass
-    return None

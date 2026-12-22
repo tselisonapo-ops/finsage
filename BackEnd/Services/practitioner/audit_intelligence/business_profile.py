@@ -85,17 +85,6 @@ INDUSTRIES: dict[str, dict] = {
                              "subcontractor", "variation order", "retention"),
         "text_keywords": ("contracts", "projects", "stage of completion", "certificates",
                           "variations", "cost to complete"),
-        # decisive structural evidence (F5): these markers identify the
-        # construction business model regardless of generic cost-of-sales
-        # wording, which the retail keyword set also matches.  They outweigh
-        # generic wording so a contractor is never driven by the retail set
-        # (Apex FY2026: retail scored 1.13 vs construction 1.05 and the wrong
-        # driver set was selected — BU-02 asked for units sold / selling
-        # prices and REL-10 contract-revenue-vs-WIP was suppressed).
-        "structural_keywords": ("wip", "work in progress schedule",
-                                "contract liability", "contract asset",
-                                "retention receivable", "retention payable",
-                                "progress certificate"),
         "drivers": ["projects", "headcount", "plant_utilisation"],
     },
     "hospitality": {
@@ -279,17 +268,6 @@ def infer_industry(*, revenue_labels: list[str] = None, account_names: list[str]
                     idx = text_l.find(kw)
                     ev.append(f"text: '...{text_l[max(0, idx-30):idx+len(kw)+30].strip()}...'")
         score += min(0.4, thits * 0.1)
-        # decisive structural evidence outweighs generic wording: a WIP
-        # schedule, contract-liability / retention accounts or progress
-        # certificates pin the business model far harder than generic
-        # cost-of-sales vocabulary shared with retail/wholesale
-        shits = 0
-        for kw in spec.get("structural_keywords") or ():
-            if kw in blob:
-                shits += 1
-                if shits <= 3:
-                    ev.append(f"structural signal '{kw}'")
-        score += min(1.2, shits * 0.6)
         scores[key], evidence[key] = round(score, 2), ev[:6]
     best = max(scores, key=lambda k: scores[k]) if scores else "general"
     if scores.get(best, 0.0) < 0.2:
@@ -312,37 +290,171 @@ def _dataset(status: str, value=None, source: str = "", provenance=None,
             "provenance": provenance or [], "confidence": confidence, "note": note}
 
 
+_WIP_LABEL_FIELDS = (
+    ("contract revenue for the year", "revenue_for_year"),
+    ("cost of sales for the year", "cost_of_sales_for_year"),
+    ("gross profit", "gross_profit_for_year"),
+    ("revenue recognised to date", "revenue_recognised_to_date"),
+    ("progress certificates issued to date", "certificates_to_date"),
+    ("certificates issued to date", "certificates_to_date"),
+    ("costs incurred to date", "costs_incurred_to_date"),
+    ("client / contract value", "contract_price"),
+    ("contract value / % complete", "prior_contract_value"),
+    ("% complete", "pct_complete"),
+    ("retention held by client", "retention_held"),
+    ("retention receivable held", "prior_retention"),
+    ("mobilisation advance outstanding", "mobilisation_advance"),
+    ("unbilled work done", "unbilled_contract_asset"),
+)
+
+
 def _parse_wip_schedule(rows: list[list[str]]) -> list[dict]:
-    """Construction contract schedule: Project | ... | Contract price | Revenue
-    recognised | Cost incurred | ... (Mahlaseli-style)."""
+    """Construction contract schedule → per-project rows.
+
+    Two client layouts are recognised:
+    * row-per-project ("Mahlaseli-style"): a header row carrying Project /
+      Contract price / Revenue recognised / Cost incurred columns, one project
+      per row;
+    * TRANSPOSED (Apex-style): attribute labels down the first column and one
+      column per contract ("P1 Ha Thetsane Access Road | P2 ... | Total"),
+      usually stacked in sections (contract position, movement for the year,
+      comparative position, TB tie-out).
+    Both return the SAME record shape; extra fields are additive. The
+    transposed path ignores the 'Total' column, the comparative section and
+    billing-basis contracts (no contract value — e.g. plant hire billed on
+    invoicing): their revenue is NOT contract revenue (TB 4000) and must not
+    enter the REL-10 contract-revenue tie-out.
+    """
     header = [str(c or "").strip().lower() for c in (rows[0] if rows else [])]
+
     def col(pred, default=None):
         return next((i for i, h in enumerate(header) if pred(h)), default)
+
     i_code = col(lambda h: "project code" in h or h in ("code", "project"))
     i_rev = col(lambda h: "revenue recognised" in h)
     i_cost = col(lambda h: "cost incurred" in h and "2024" not in h)
     i_price = col(lambda h: "contract price" in h or "approved value" in h)
     i_note = col(lambda h: "audit note" in h or "margin" in h)
     out: list[dict] = []
-    for r in (rows or [])[1:]:
-        code = str(r[i_code]).strip() if (i_code is not None and i_code < len(r)) else ""
-        if not code or not re.search(r"[A-Za-z0-9]", code):
+    if i_code is not None:                       # row-per-project layout
+        for r in (rows or [])[1:]:
+            code = str(r[i_code]).strip() if (i_code is not None and i_code < len(r)) else ""
+            if not code or not re.search(r"[A-Za-z0-9]", code):
+                continue
+            def num(idx):
+                if idx is None or idx >= len(r):
+                    return None
+                s = str(r[idx] or "").replace(",", "").replace("(", "-").replace(")", "")
+                try:
+                    return float(s)
+                except ValueError:
+                    return None
+            out.append({
+                "project": code,
+                "contract_price": num(i_price),
+                "revenue_recognised": num(i_rev),
+                "cost_incurred": num(i_cost),
+                "note": str(r[i_note]).strip() if (i_note is not None and i_note < len(r)) else "",
+            })
+        if out:
+            return out
+        # fall through: header text not the expected layout → try transposed
+    return _parse_wip_schedule_transposed(rows)
+
+
+_PROJ_CODE_RE = re.compile(r"^\s*(P\d{1,2})\b", re.I)
+
+
+def _parse_wip_schedule_transposed(rows: list[list[str]]) -> list[dict]:
+    """Transposed contract schedule (labels in col 0, one column per contract)
+    → per-project records with the same shape as the row-per-project path."""
+    projects: dict[str, dict] = {}
+    names: dict[str, str] = {}
+    colmap: dict[int, str] = {}
+    skipping = False                            # inside a comparative section
+    pending_comparative = False                 # banner seen, header not yet
+    for r in (rows or []):
+        cells = [str(c or "").strip() for c in r]
+        non_empty = [c for c in cells if c]
+        if not non_empty:
             continue
-        def num(idx):
-            if idx is None or idx >= len(r):
-                return None
-            s = str(r[idx] or "").replace(",", "").replace("(", "-").replace(")", "")
+        joined = " ".join(non_empty).lower()
+        # a contract-column header row: cells starting with a project code
+        # (≥2 codes, or one code plus a Total column — comparative sections
+        # carry a single contract column)
+        code_cells = {i: _PROJ_CODE_RE.match(c).group(1).upper()
+                      for i, c in enumerate(cells)
+                      if c and _PROJ_CODE_RE.match(c)}
+        has_total_col = any(c.lower().startswith("total") for c in non_empty)
+        if len(code_cells) >= 2 or (code_cells and has_total_col):
+            skipping = "comparative" in joined or pending_comparative
+            pending_comparative = False
+            if not skipping:
+                colmap = {i: code for i, code in code_cells.items()
+                          if not cells[i].lower().startswith("total")}
+                for i, code in code_cells.items():
+                    nm = re.sub(r"^\s*P\d{1,2}\b", "", cells[i], flags=re.I)
+                    nm = re.sub(r"\(M\)\s*$", "", nm, flags=re.I).strip(" .,-")
+                    if nm and code not in names:
+                        names[code] = nm
+            continue
+        if re.search(r"comparativ\w*\s+(position|period|balances?)\b", joined):
+            pending_comparative = True     # section banner above its header
+            continue                       # (engagement lines say 'comparatives:
+                                           #  FY2025' — those are NOT the section)
+        if skipping or not colmap:
+            continue
+        label = non_empty[0].lower().strip()
+        field = next((f for k, f in _WIP_LABEL_FIELDS if label.startswith(k)), None)
+        if field is None:
+            continue
+        for i, code in colmap.items():
+            if i >= len(cells):
+                continue
+            s = cells[i].replace(",", "").replace("(", "-").replace(")", "")
             try:
-                return float(s)
+                v = float(s)
             except ValueError:
-                return None
-        out.append({
+                continue
+            projects.setdefault(code, {})[field] = v
+    if not projects:
+        return []
+    out: list[dict] = []
+    for code in sorted(projects):
+        d = projects[code]
+        price = d.get("contract_price")
+        rec: dict = {
             "project": code,
-            "contract_price": num(i_price),
-            "revenue_recognised": num(i_rev),
-            "cost_incurred": num(i_cost),
-            "note": str(r[i_note]).strip() if (i_note is not None and i_note < len(r)) else "",
-        })
+            "project_name": names.get(code, ""),
+            "contract_price": price,
+            "pct_complete": d.get("pct_complete"),
+            "revenue_recognised_to_date": d.get("revenue_recognised_to_date"),
+            "certificates_to_date": d.get("certificates_to_date"),
+            "costs_incurred_to_date": d.get("costs_incurred_to_date"),
+            "retention_held": d.get("retention_held"),
+            "mobilisation_advance": d.get("mobilisation_advance"),
+            "unbilled_contract_asset": d.get("unbilled_contract_asset"),
+            "revenue_for_year": d.get("revenue_for_year"),
+            "cost_of_sales_for_year": d.get("cost_of_sales_for_year"),
+            "gross_profit_for_year": d.get("gross_profit_for_year"),
+        }
+        if price:
+            # contract-basis: tie the YEAR's activity to the reported
+            # contract revenue (REL-10 compares against TB 4000 for the year)
+            rec["revenue_recognised"] = d.get("revenue_for_year")
+            rec["cost_incurred"] = d.get("cost_of_sales_for_year")
+            rec["note"] = ""
+        else:
+            # billing-basis contract (no contract value): its revenue is
+            # plant-hire/minor-works invoicing, NOT contract revenue — keep
+            # it visible but OUT of the contract-revenue tie-out
+            rec["revenue_recognised"] = None
+            rec["cost_incurred"] = d.get("cost_of_sales_for_year")
+            rec["billing_revenue"] = d.get("revenue_for_year")
+            rec["note"] = ("no contract value on the schedule — billing-basis "
+                           "revenue (plant hire / minor works), excluded from the "
+                           "contract-revenue tie-out")
+        out.append(rec)
     return out
 
 
@@ -536,16 +648,51 @@ def collect_operational_datasets(dataset: dict, extras: dict, documents: list) -
 
     # ── Channel B: uploaded documents (schedules + sheet text + statement text) ──
     wb_schedules = {}
+    typed_schedules = {}
     for d in docs:
         for s in ((d.get("data_json") or {}).get("schedules") or {}).values():
             for entry in s:
-                wb_schedules.setdefault(entry.get("sheet") or "", []).extend(
-                    entry.get("rows") or [])
+                sheet = entry.get("sheet") or ""
+                wb_schedules.setdefault(sheet, []).extend(entry.get("rows") or [])
+                typed = (entry.get("schedule") or {}).get("rows") or []
+                if typed:
+                    typed_schedules.setdefault(sheet, []).extend(typed)
+
+    def _payroll_from_typed(rows):
+        """Employee register from section-aware typed rows: headcount = unique
+        employee codes, gross = the register's gross-pay column. Section banners,
+        monthly summaries, reconciliation blocks and totals never enter the
+        typed rows, so the raw-grid heuristic's over-count (titles, notes and
+        the directors' block counted as employees) cannot recur."""
+        ids, gross = [], 0.0
+        for r in rows or []:
+            eid = ""
+            for k, v in (r or {}).items():
+                kl = str(k).lower()
+                if ("emp no" in kl or "employee no" in kl or "employee code" in kl
+                        or "employee id" in kl) and str(v or "").strip():
+                    eid = str(v).strip()
+                    break
+            if not eid or "total" in eid.lower():
+                continue
+            ids.append(eid)
+            for k, v in (r or {}).items():
+                kl = str(k).lower().strip()
+                if kl in ("gross", "gross pay", "gross pay (m)", "gross salary",
+                          "gross wages") and isinstance(v, (int, float)):
+                    gross += float(v)
+        if not ids:
+            return None
+        return {"headcount": len(set(ids)),
+                "gross_pay": round(gross, 2) if gross else None}
+
     for sheet_name, rows in wb_schedules.items():
         low = sheet_name.lower()
         text = _sheet_text(rows)
         if "payroll" in low or "employee" in low or "staff" in low:
-            parsed = _parse_payroll_schedule(rows)
+            parsed = _payroll_from_typed(typed_schedules.get(sheet_name) or [])
+            if not (parsed and parsed.get("headcount")):
+                parsed = _parse_payroll_schedule(rows)
             if parsed.get("headcount"):
                 put("headcount", "auditor_verification_required",
                     {"count": parsed["headcount"], "gross_pay": parsed.get("gross_pay")},
@@ -656,7 +803,6 @@ def build_business_profile(dataset: dict, extras: dict, documents: list,
                            if float(r.get("balance") or 0) < 0 and _is_income_like(r)]
     account_names = [r.get("account_name") or "" for r in tb_rows][:60]
     sheet_names, sheet_roles = [], []
-    schedule_headers: list[str] = []
     for d in (documents or []):
         for sh in ((d.get("data_json") or {}).get("sheets") or []):
             sheet_names.append(sh.get("sheet") or "")
@@ -664,15 +810,7 @@ def build_business_profile(dataset: dict, extras: dict, documents: list,
         for s in ((d.get("data_json") or {}).get("schedules") or {}).values():
             for entry in s:
                 sheet_names.append(entry.get("sheet") or "")
-                # the schedule's own header row carries decisive structural
-                # vocabulary ("Contract price | Revenue recognised | Cost
-                # incurred ...") that sheet names alone do not
-                hdrs = (entry.get("schedule") or {}).get("headers") or []
-                if hdrs:
-                    schedule_headers.append(" \n ".join(str(h or "") for h in hdrs))
     texts = " \n ".join(str(d.get("parsed_text") or "") for d in (documents or []))
-    if schedule_headers:
-        texts += " \n " + " \n ".join(schedule_headers)
     if not texts and dataset.get("mode") == "integrated":
         texts = ""  # integrated: account names carry the signal
     inf = infer_industry(revenue_labels=revenue_labels, account_names=account_names,

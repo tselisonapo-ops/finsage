@@ -8,7 +8,6 @@ account-code provenance so results are reproducible and traceable.
 from __future__ import annotations
 
 import math
-import re
 from collections import defaultdict
 from typing import Optional
 
@@ -24,19 +23,6 @@ CREDIT_NORMAL = {"revenue", "other_income", "payables", "loans", "provisions",
 
 MOVEMENT_PCT_THRESHOLD = 10.0    # % movement considered notable
 MOVEMENT_ABS_RATIO = 0.02        # movement > 2% of prior total assets is notable
-
-# Balance-sheet tax CONTROL accounts ("VAT control", "VAT payable",
-# "income tax payable", ...).  Their wording files them into the tax class
-# together with the tax EXPENSE, but they are receivable/liability accounts
-# whose direction flips with the balance: a DEBIT balance is a receivable
-# (input VAT / tax prepayment), a CREDIT balance a current liability.
-# classify_tb() re-homes them out of the tax class so the class holds only
-# the P&L tax expense and the derived net profit is not distorted
-# (Apex FY2026: tax class 420,800.38 -> 73,822.49; derived net profit
-# -171,510.44 -> +175,467.45, exactly the draft figure).
-_TAX_CONTROL_RE = re.compile(
-    r"vat control|vat receivable|vat payable|income tax payable|"
-    r"income tax receivable")
 
 
 def _num(v) -> float:
@@ -75,39 +61,6 @@ def classify_tb(tb_rows: list[dict], coa_map: dict, manual: Optional[dict] = Non
         slot["credit"] += c
         net = d - c if cls in DEBIT_NORMAL else c - d
         slot["net"] += net
-
-    # -- balance-aware re-homing of tax CONTROL accounts -----------------------
-    # The expense wording stays in the tax class; only the balance-sheet
-    # control accounts move, to receivables (debit balance) or payables
-    # (credit balance).  Explicit auditor overrides (manual mappings) are
-    # respected and never re-homed.
-    overridden = {str(k) for k, v in (manual or {}).items()
-                  if isinstance(v, dict) and v.get("classification")}
-    for cls in list(agg.keys()):
-        slot = agg[cls]
-        moved = []
-        for a in slot["accounts"]:
-            nm = str(a.get("account_name") or "").lower()
-            if (not overridden or str(a.get("account_code")) not in overridden) \
-                    and _TAX_CONTROL_RE.search(nm) and "expense" not in nm:
-                net_dr = a["debit"] - a["credit"]
-                moved.append((a, "receivables" if net_dr > 0 else "payables"))
-        if not moved:
-            continue
-        targets = {cls}
-        for a, target in moved:
-            slot["accounts"].remove(a)
-            agg[target]["accounts"].append(a)
-            targets.add(target)
-        for t in targets:
-            s = agg[t]
-            s["debit"] = round(sum(x["debit"] for x in s["accounts"]), 2)
-            s["credit"] = round(sum(x["credit"] for x in s["accounts"]), 2)
-            s["net"] = round(sum(
-                (x["debit"] - x["credit"]) if t in DEBIT_NORMAL
-                else (x["credit"] - x["debit"])
-                for x in s["accounts"]), 2)
-
     return dict(agg)
 
 
@@ -117,17 +70,9 @@ def class_total(classified: dict, cls: str) -> float:
 
 
 def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
-                      finance_costs: Optional[float] = None,
-                      current_borrowings: Optional[float] = None) -> dict:
+                      finance_costs: Optional[float] = None) -> dict:
     """Financial ratio suite (plan §6.3). Each ratio: {value, formula, inputs}.
-    Missing inputs / zero denominators -> value None (never fabricates).
-
-    ``current_borrowings``: the current portion of borrowings, wired at run
-    level from the loan amortisation schedule's current_portion split (or the
-    draft items). It sits inside the credit-normalised loans class on the TB,
-    but the draft SoFP presents it as a CURRENT liability, so it must move
-    into current_liabilities for the liquidity ratios and working capital to
-    agree to the draft (Apex FY2026: 3,700,662.59)."""
+    Missing inputs / zero denominators -> value None (never fabricates)."""
     revenue = class_total(classified, "revenue")
     other_income = class_total(classified, "other_income")
     cogs = class_total(classified, "cogs")
@@ -136,6 +81,18 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
     depreciation = class_total(classified, "depreciation")
     finance_cost = finance_costs if finance_costs is not None else class_total(classified, "finance_cost")
     tax = class_total(classified, "tax")
+    # The 'tax' class also carries balance-sheet taxation (VAT control,
+    # income-tax payable/receivable). Only the P&L tax EXPENSE may enter the
+    # net-profit / interest-coverage derivations: a VAT-control debit inside
+    # the class overstated the charge and swung derived net profit (and with
+    # it every margin ratio and the PA-06 equity closure) by the same amount.
+    tax_expense = 0.0
+    for a in (classified.get("tax") or {}).get("accounts") or []:
+        nm = str(a.get("account_name") or "").lower()
+        if (("income tax" in nm or "corporate tax" in nm or nm.startswith("taxation"))
+                and ("expense" in nm or "charge" in nm)):
+            tax_expense += abs(_num(a.get("debit")) - _num(a.get("credit")))
+    tax_pl = round(tax_expense, 2) if tax_expense else tax
     receivables = class_total(classified, "receivables")
     inventory = class_total(classified, "inventory")
     cash = class_total(classified, "cash")
@@ -148,16 +105,9 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
 
     total_assets = receivables + inventory + cash + fixed_assets - accum_dep
     current_assets = receivables + inventory + cash
-    # contract liabilities (customer advances) are current liabilities in the
-    # draft SoFP; omitting them overstated working capital (Apex FY2026:
-    # 8,547,513.41 reported vs 2,345,443.71 actual).  The current portion of
-    # borrowings sits inside the loans class; wire it from the draft items or
-    # the loan schedule summary (current_portion) at run level when available.
-    contract_liab = class_total(classified, "contract_liabilities")
-    cur_bor = abs(_num(current_borrowings)) if current_borrowings is not None else 0.0
-    current_liabilities = payables + provisions + contract_liab + cur_bor
+    current_liabilities = payables + provisions
     gross_profit = revenue - cogs
-    net_profit = gross_profit - opex - payroll - depreciation - finance_cost - tax + other_income
+    net_profit = gross_profit - opex - payroll - depreciation - finance_cost - tax_pl + other_income
     ppe_net = fixed_assets - accum_dep
 
     def ratio(value, formula, inputs=None):
@@ -203,9 +153,9 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
         "gearing": ratio(
             (loans / equity) if equity else None, "borrowings / equity"),
         "interest_coverage": ratio(
-            ((net_profit + finance_cost + tax) / finance_cost)
-            if finance_cost and (net_profit + finance_cost + tax) else None,
-            "(net_profit + finance_cost + tax) / finance_cost"),
+            ((net_profit + finance_cost + tax_pl) / finance_cost)
+            if finance_cost and (net_profit + finance_cost + tax_pl) else None,
+            "(net_profit + finance_cost + tax expense) / finance_cost"),
         "working_capital": ratio(
             (current_assets - current_liabilities) if current_assets or current_liabilities else None,
             "current_assets - current_liabilities"),
@@ -225,6 +175,7 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
         "gross_profit": round(gross_profit, 2), "opex": round(opex, 2),
         "payroll": round(payroll, 2), "depreciation": round(depreciation, 2),
         "finance_cost": round(finance_cost, 2), "tax": round(tax, 2),
+        "tax_expense": round(tax_pl, 2),
         "net_profit": round(net_profit, 2), "total_assets": round(total_assets, 2),
         "current_assets": round(current_assets, 2),
         "current_liabilities": round(current_liabilities, 2),
@@ -232,7 +183,6 @@ def compute_ratio_set(classified: dict, prior_classified: Optional[dict] = None,
         "cash": round(cash, 2), "payables": round(payables, 2),
         "loans": round(loans, 2), "equity": round(equity, 2),
         "net_ppe": round(ppe_net, 2), "provisions": round(provisions, 2),
-        "contract_liabilities": round(contract_liab, 2),
         "other_income": round(other_income, 2),
     }
     if prior_classified:
