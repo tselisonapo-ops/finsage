@@ -47,6 +47,7 @@ import FinanceMyWorkPage from "./pages/FinanceMyWorkPage";
 import PaymentVoucherPage from "./pages/PaymentVoucherPage";
 import PaymentVouchersPage from "./pages/PaymentVouchersPage";
 
+import AIAuditDashboard from "./pages/AIAuditDashboard";
 import CompanyEmailSettingsPage from "./pages/CompanyEmailSettingsPage";
 
 import InventoryDashboardPage from "./pages/InventoryDashboardPage";
