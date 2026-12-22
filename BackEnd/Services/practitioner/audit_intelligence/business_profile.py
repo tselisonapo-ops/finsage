@@ -478,30 +478,55 @@ def _parse_payroll_schedule(rows: list[list[str]]) -> dict:
 
 
 def _parse_sales_schedule(rows: list[list[str]]) -> dict:
-    """Sales report → {units, revenue} — sum quantity and amount columns."""
-    header = [str(c or "").strip().lower() for c in (rows[0] if rows else [])]
-    i_qty = next((i for i, h in enumerate(header)
-                  if h in ("qty", "quantity", "units", "units sold", "no of units")
-                  or "units sold" in h or "quantity" in h), None)
-    i_amt = next((i for i, h in enumerate(header)
-                  if h in ("amount", "revenue", "sales", "total", "value")
-                  or "amount" in h), None)
+    """Sales schedule → {units, revenue}; tolerate title/banner rows.
+
+    The first row containing both a quantity-like and value-like heading is
+    treated as the header. This avoids relying on workbook sheet names or a
+    fixed first-row layout.
+    """
+    if not rows:
+        return {"units": None, "revenue": None, "has_qty_column": False}
+    header_i, i_qty, i_amt = None, None, None
+    sales_context = False
+    for row_i, row in enumerate(rows[:30]):
+        header = [str(c or "").strip().lower() for c in row]
+        qty = next((i for i, h in enumerate(header)
+                    if h in ("qty", "quantity", "units", "units sold", "no of units",
+                             "quantity sold", "volume")
+                    or "units sold" in h or "quantity" in h or h == "qty"), None)
+        amt = next((i for i, h in enumerate(header)
+                    if h in ("amount", "revenue", "sales", "total", "value",
+                             "sales value", "line total", "net sales")
+                    or any(k in h for k in ("amount", "revenue", "sales value",
+                                            "line total", "net sales"))), None)
+        if qty is not None and amt is not None and qty != amt:
+            header_i, i_qty, i_amt = row_i, qty, amt
+            header_text = " ".join(header)
+            sales_context = any(token in header_text for token in
+                                ("sales", "revenue", "invoice", "billing", "dispatch",
+                                 "selling price", "unit price", "net sales", "line total"))
+            break
     units, revenue = 0.0, 0.0
-    for r in (rows or [])[1:]:
-        first = str(r[0] or "").strip().lower() if r else ""
-        if first.startswith("total"):
-            continue
-        if i_qty is not None and i_qty < len(r):
-            v = _to_number(str(r[i_qty]).replace(",", ""))
-            if v is not None:
-                units += v
-        if i_amt is not None and i_amt < len(r):
-            v = _to_number(str(r[i_amt]).replace(",", "").replace("(", "-").replace(")", ""))
-            if v is not None:
-                revenue += v
+    if header_i is not None:
+        for r in rows[header_i + 1:]:
+            if not r:
+                continue
+            first = str(r[0] or "").strip().lower()
+            if first.startswith(("grand total", "total")):
+                continue
+            if i_qty < len(r):
+                v = _to_number(str(r[i_qty] or "").replace(",", ""))
+                if v is not None:
+                    units += v
+            if i_amt < len(r):
+                v = _to_number(str(r[i_amt] or "").replace(",", "")
+                               .replace("(", "-").replace(")", ""))
+                if v is not None:
+                    revenue += v
     return {"units": round(units, 2) or None,
             "revenue": round(revenue, 2) or None,
-            "has_qty_column": i_qty is not None}
+            "has_qty_column": i_qty is not None,
+            "has_sales_context": sales_context}
 
 
 _INV_MOVE_TOKENS = ("opening", "purchases", "receipts", "issues", "closing",
@@ -686,9 +711,33 @@ def collect_operational_datasets(dataset: dict, extras: dict, documents: list) -
         return {"headcount": len(set(ids)),
                 "gross_pay": round(gross, 2) if gross else None}
 
+    sales_units = 0.0
+    sales_revenue = 0.0
+    sales_found = False
+    sales_provenance = []
     for sheet_name, rows in wb_schedules.items():
-        low = sheet_name.lower()
+        low = str(sheet_name).lower()
         text = _sheet_text(rows)
+        # Classify by the actual column structure first; sheet titles are only
+        # hints. Clients commonly call these "Revenue Analysis", "Billing",
+        # "Dispatch", or "Project Sales", not "Sales Report".
+        sales = _parse_sales_schedule(rows)
+        sales_context = any(token in low for token in
+                            ("sales", "revenue", "billing", "invoice", "dispatch",
+                             "turnover", "order"))
+        if (sales.get("has_qty_column")
+                and (sales.get("has_sales_context") or sales_context)
+                and (sales.get("units") or sales.get("revenue"))):
+            sales_units += float(sales.get("units") or 0)
+            sales_revenue += float(sales.get("revenue") or 0)
+            sales_found = True
+            sales_provenance.extend(
+                [{"document": d.get("file_name"), "sheet": sheet_name}
+                 for d in docs
+                 if any(e.get("sheet") == sheet_name
+                        for group in ((d.get("data_json") or {}).get("schedules") or {}).values()
+                        for e in group)])
+            continue
         if "payroll" in low or "employee" in low or "staff" in low:
             parsed = _payroll_from_typed(typed_schedules.get(sheet_name) or [])
             if not (parsed and parsed.get("headcount")):
@@ -700,29 +749,11 @@ def collect_operational_datasets(dataset: dict, extras: dict, documents: list) -
                     provenance=[{"document": d.get("file_name"), "sheet": sheet_name}
                                 for d in docs
                                 if any((e.get("sheet") == sheet_name)
-                                       for s in ((d.get("data_json") or {}).get("schedules") or {}).values()
-                                       for e in s)][:1] or None,
+                                       for group in ((d.get("data_json") or {}).get("schedules") or {}).values()
+                                       for e in group)][:1] or None,
                     note="Extracted from an uploaded schedule — verify against the "
                          "HR register (AI mapping requires auditor review).")
-        elif any(k in low for k in ("sales report", "sales analysis", "sales report",
-                                    "quantity", "units sold", "sales ")):
-            parsed = _parse_sales_schedule(rows)
-            if parsed.get("units"):
-                put("units_sold", "auditor_verification_required",
-                    {"units": parsed["units"], "revenue": parsed.get("revenue")},
-                    source=f"uploaded sheet '{sheet_name}'", confidence=0.6,
-                    note="Extracted from an uploaded schedule — verify quantities to "
-                         "the sales system / invoices.")
-                if parsed.get("revenue") and parsed.get("units"):
-                    put("avg_selling_price", "partially_analysed",
-                        {"implied": round(parsed["revenue"] / parsed["units"], 2)},
-                        source=f"uploaded sheet '{sheet_name}'", confidence=0.6,
-                        note="Implied average selling price (schedule revenue ÷ units).")
         elif any(k in low for k in ("inventory", "stock", "store")):
-            # Inventory schedules carry the stock_movements dataset (REL-07):
-            # without this branch an uploaded inventory listing was parsed into
-            # the schedules but the relationship analysis still reported the
-            # dataset as awaiting_information.
             parsed = _parse_inventory_movements(rows)
             if parsed:
                 put("stock_movements", "auditor_verification_required", parsed,
@@ -746,6 +777,21 @@ def collect_operational_datasets(dataset: dict, extras: dict, documents: list) -
             if km:
                 put("km_travelled", "auditor_verification_required", {"km": km},
                     source=f"uploaded sheet '{sheet_name}'", confidence=0.6)
+
+    if sales_found:
+        put("units_sold", "auditor_verification_required",
+            {"units": round(sales_units, 2), "revenue": round(sales_revenue, 2) or None},
+            source="uploaded sales/quantity schedules", provenance=sales_provenance,
+            confidence=0.65,
+            note="Quantities aggregated from uploaded schedules by detected column "
+                 "structure; auditor should reconcile to invoices/dispatch records.")
+        if sales_revenue and sales_units:
+            put("avg_selling_price", "partially_analysed",
+                {"implied": round(sales_revenue / sales_units, 2)},
+                source="uploaded sales/quantity schedules",
+                provenance=sales_provenance, confidence=0.6,
+                note="Implied average selling price (aggregated schedule revenue ÷ "
+                     "aggregated units); confirm product/service mix and returns.")
 
     # statement-text extraction (notes often state operational facts)
     texts = " \n ".join(str(d.get("parsed_text") or "") for d in docs).lower()

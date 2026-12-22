@@ -212,7 +212,7 @@ def _build_library() -> list:
         return None, "", "awaiting_information"
 
     rel("REL-01", "Revenue vs units sold × selling prices", "revenue",
-        ("units_sold", "avg_selling_price"), ["*"], expect_revenue,
+        ("units_sold", "avg_selling_price"), ["retail", "manufacturing"], expect_revenue,
         ["Actual selling prices differed from the standard/mix assumed.",
          "Additional revenue streams not captured by the unit data.",
          "Sales quantities under- or over-recorded (revenue vs deliveries).",
@@ -355,7 +355,7 @@ def _build_library() -> list:
         return None, "", "awaiting_information"
 
     rel("REL-05", "Cost of sales vs units sold and unit costs", "cost_of_sales",
-        ("units_sold", "stock_movements"), ["*"], expect_cos,
+        ("units_sold", "stock_movements"), ["retail", "manufacturing"], expect_cos,
         ["Purchase price movements (input cost inflation).",
          "Wastage, shrinkage or obsolescence above normal levels.",
          "Stock adjustments not reflected in unit records.",
@@ -385,7 +385,8 @@ def _build_library() -> list:
                 "partially_analysed"
         return None, "", "awaiting_information"
 
-    rel("REL-06", "Rent vs occupied premises", "rent", ("premises",), ["*"], expect_rent,
+    rel("REL-06", "Rent vs occupied premises", "rent", ("premises",),
+        ["retail", "hospitality", "professional_services", "transport_logistics"], expect_rent,
         ["New premises opened/closed during the year.",
          "Rent-free periods, deposits and straight-lining (IFRS 16).",
          "Rental deposits wrongly expensed.",
@@ -416,7 +417,7 @@ def _build_library() -> list:
         return None, "", "awaiting_information"
 
     rel("REL-07", "Inventory vs stock records and stocktakes", "inventory",
-        ("stock_movements",), ["*"], expect_inventory,
+        ("stock_movements",), ["retail", "manufacturing", "agriculture"], expect_inventory,
         ["Unrecorded shrinkage or theft.",
          "Stocktake variances not processed.",
          "Cut-off errors on goods received/despatched.",
