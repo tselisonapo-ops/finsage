@@ -179,15 +179,36 @@
     const ps = d.parsed_summary || {};
     const t = ps.totals || {};
     const parts = [];
-    if (String(ps.layout || "") === "trial_balance" && (t.rows || 0) > 0) {
-      parts.push(`Trial balance — ${t.rows} account(s), Dr ${lcMoney(t.debit)} / Cr ${lcMoney(t.credit)}`);
-    } else if (String(ps.layout || "") === "general_ledger" && (t.journals || 0) > 0) {
-      parts.push(`General ledger — ${t.journals} journal(s), Dr ${lcMoney(t.debit)} / Cr ${lcMoney(t.credit)}`);
-    } else if (ps.text_chars || (d.parsed_text || "").length) {
-      parts.push("Text evidence only — no trial-balance / general-ledger layout detected");
+    const kind = lcDocKind(d);
+    if (kind === "tb" || kind === "tb_gl") {
+      const rows = t.trial_balance_rows || t.rows || 0;
+      parts.push(`Trial balance — ${rows} account(s)`
+        + ((t.debit || t.credit) ? `, Dr ${lcMoney(t.debit)} / Cr ${lcMoney(t.credit)}` : ""));
+    }
+    if (kind === "gl" || kind === "tb_gl") {
+      parts.push(`General ledger — ${t.journals || 0} journal(s)`
+        + ((t.debit || t.credit) ? `, Dr ${lcMoney(t.debit)} / Cr ${lcMoney(t.credit)}` : ""));
+    }
+    if (kind === "statements") {
+      const found = Array.isArray(t.statements_found) ? t.statements_found
+        : Object.keys((d.data_json || {}).draft_statements || {});
+      parts.push(`Draft financial statements — ${found.length ? found.map((s) => String(s).replace(/_/g, " ")).join(", ") : "recognised"}`);
+    }
+    if (kind === "schedule" || (kind === "tb_gl" && (t.schedules_found || []).length)
+        || ((t.schedules_found || []).length && kind !== "statements")) {
+      const found = Array.isArray(t.schedules_found) ? t.schedules_found
+        : Object.keys((d.data_json || {}).schedules || {});
+      if (found.length) parts.push(`Supporting schedules — ${found.map((s) => String(s).replace(/_/g, " ")).join(", ")}`);
+    }
+    if (!parts.length && (ps.text_chars || (d.parsed_text || "").length)) {
+      parts.push("Text evidence only — no structured financial dataset detected");
+    }
+    if (!parts.length && String(ps.layout || "") === "workbook") {
+      const sheets = ps.sheets || (d.data_json || {}).sheets || [];
+      parts.push(`Workbook read — ${sheets.length} sheet(s) parsed, no dataset recognised`);
     }
     const warns = Array.isArray(ps.warnings) ? ps.warnings : [];
-    let html = parts.length ? `<div>${lcEsc(parts[0])}</div>` : "";
+    let html = parts.length ? `<div>${lcEsc(parts.join(" · "))}</div>` : "";
     if (warns.length) {
       html += `<div class="text-rose-600 mt-1">${lcEsc(warns[0])}</div>`;
       if (warns.length > 1) html += `<div class="text-slate-400 mt-1">+ ${warns.length - 1} more warning(s)</div>`;
@@ -195,34 +216,107 @@
     return html || "--";
   }
 
-  function lcDocEligibility(d) {
+  // Dataset-aware classification of what the parser ACTUALLY extracted from a
+  // document (review §1). The legacy version recognised only the two single-table
+  // layouts (parsed_summary.layout === "trial_balance" / "general_ledger"), so a
+  // multi-sheet workbook — whose layout is "workbook" — fell through to
+  // "Text evidence" even when its trial balance, journals, draft statements and
+  // supporting schedules had been parsed successfully. The classification reads
+  // data_json first and parsed_summary second (the compact list endpoint omits
+  // data_json), so a workbook is never mislabelled as a trial balance just
+  // because it is a workbook.
+  function lcDocKind(d) {
     const ps = d.parsed_summary || {};
-    const t = ps.totals || {};
-    const layout = String(ps.layout || "");
-    if (layout === "trial_balance" && (t.rows || 0) > 0) return "tb";
-    if (layout === "general_ledger" && (t.journals || 0) > 0) return "gl";
+    const totals = ps.totals || {};
+    let data = d.data_json;
+    if (typeof data === "string") {
+      try { data = JSON.parse(data); } catch (_) { data = {}; }
+    }
+    data = data || {};
+    const sheets = Array.isArray(ps.sheets) ? ps.sheets
+      : (Array.isArray(data.sheets) ? data.sheets : []);
+
+    const hasRows = (value) => Array.isArray(value) && value.length > 0;
+    const sheetRows = (role) => sheets.some((s) =>
+      s && s.role === role && Number(s.rows_parsed || 0) > 0);
+
+    const hasTb =
+      Number(totals.trial_balance_rows || 0) > 0 ||
+      Number(totals.rows || 0) > 0 ||                       // legacy CSV TB totals
+      hasRows(data.trial_balance) ||
+      sheetRows("trial_balance");
+
+    const hasGl =
+      Number(totals.journals || 0) > 0 ||
+      hasRows(data.journals) ||
+      sheetRows("general_ledger");
+
+    const statements = data.draft_statements || {};
+    const hasStatements = Object.keys(statements).length > 0 ||
+      (Array.isArray(totals.statements_found) && totals.statements_found.length > 0) ||
+      sheetRows("draft_income_statement") ||
+      sheetRows("draft_financial_position") ||
+      sheetRows("draft_cash_flows");
+
+    const schedules = data.schedules || {};
+    const hasSchedules = Object.keys(schedules).length > 0 ||
+      (Array.isArray(totals.schedules_found) && totals.schedules_found.length > 0) ||
+      sheetRows("supporting_schedule");
+
+    if (hasTb && hasGl) return "tb_gl";
+    if (hasTb) return "tb";
+    if (hasGl) return "gl";
+    if (hasStatements) return "statements";
+    if (hasSchedules) return "schedule";
     if (ps.text_chars || (d.parsed_text || "").length) return "text";
     return null;
   }
+
+  // Back-compat wrapper — existing call sites keep working.
+  function lcDocEligibility(d) {
+    return lcDocKind(d);
+  }
+
+  // Document Centre labels distinguish the document's ACTUAL content
+  // (review §1) — a fixed-asset register workbook is not presented as a TB.
+  const LC_DOC_KIND_LABELS = {
+    tb: "Trial balance",
+    gl: "General ledger",
+    tb_gl: "Trial balance + general ledger",
+    statements: "Draft financial statements",
+    schedule: "Supporting schedules",
+    text: "Text evidence",
+    null: "Not parsed",
+  };
+
+  function lcDocKindLabel(kind) {
+    return Object.prototype.hasOwnProperty.call(LC_DOC_KIND_LABELS, String(kind))
+      ? LC_DOC_KIND_LABELS[String(kind)] : "Not parsed";
+  }
+
+  // Snapshot eligibility is a separate concept from classification (review §1):
+  // classification says WHAT was extracted; eligibility says whether a given
+  // analysis can use it. Statements and schedules are eligible for their own
+  // analytical procedures; the engine still decides per test.
+  const LC_SNAPSHOT_ELIGIBLE = new Set(["tb", "gl", "tb_gl", "statements", "schedule"]);
 
   function lcSnapDocList(docs) {
     if (!docs.length) {
       return `<div class="text-sm text-slate-400">No documents uploaded yet — uploaded documents will be listed here.</div>`;
     }
-    const kinds = { tb: "Trial balance", gl: "General ledger", text: "Text evidence" };
     const rows = docs.map((d) => {
-      const kind = lcDocEligibility(d);
-      const on = kind === "tb" || kind === "gl";
-      const label = kind ? kinds[kind] : "Not parsed";
+      const kind = lcDocKind(d);
+      const on = LC_SNAPSHOT_ELIGIBLE.has(kind);
+      const label = lcDocKindLabel(kind);
       return `<label class="flex items-center gap-2 text-sm ${kind ? "text-slate-700" : "text-slate-400"}">
         <input type="checkbox" class="aiSnapDoc" value="${lcEsc(d.id)}" ${on ? "checked" : ""} ${kind ? "" : "disabled"}>
         <span>#${lcEsc(String(d.id))} ${lcEsc(d.file_name || "")}</span>
         <span class="badge badge-slate">${lcEsc(label)}</span>
       </label>`;
     }).join("");
-    const anyDataset = docs.some((d) => ["tb", "gl"].includes(lcDocEligibility(d)));
+    const anyDataset = docs.some((d) => LC_SNAPSHOT_ELIGIBLE.has(lcDocKind(d)));
     return rows + (anyDataset ? "" :
-      `<div class="text-xs text-amber-700 mt-2">None of these documents contain parsed trial-balance / general-ledger data yet — the analytical engine needs a TB or GL (CSV/XLSX upload, or Re-parse after installing the server parsers).</div>`);
+      `<div class="text-xs text-amber-700 mt-2">None of these documents contain a parsed dataset yet — the analytical engine needs a trial balance, general ledger, draft statements or supporting schedules (CSV/XLSX upload, or Re-parse after installing the server parsers).</div>`);
   }
 
   function lcKpi(label, value, sub) {
@@ -597,6 +691,8 @@
         const actionsHtml = (d) => `
           <div class="flex gap-1 flex-wrap">
             <button class="badge badge-slate" data-reparse="${lcEsc(d.id)}">Re-parse</button>
+            <button class="badge badge-slate" data-rescue-reparse="${lcEsc(d.id)}"
+              title="Re-parse and, only if the AI-rescue layer is enabled on the server, attempt the LLM rescue (explicitly invoked — never automatic)">Re-parse + AI rescue</button>
             <button class="badge badge-brand" data-update="${lcEsc(d.id)}">Update</button>
             <button class="badge badge-warn" data-archive="${lcEsc(d.id)}">Archive</button>
             <button class="badge badge-slate" data-versions="${lcEsc(d.id)}">Versions</button>
@@ -617,13 +713,28 @@
         const byId = (id) => docs.find((d) => String(d.id) === String(id));
         const refresh = () => load();
 
-        // original action: re-parse
+        // original action: re-parse (deterministic only — the AI rescue is
+        // never implicit)
         body.querySelectorAll("[data-reparse]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             btn.disabled = true;
             try {
               await lcFetch(root.AI_ENDPOINTS.aiDocumentReparse(cid, btn.getAttribute("data-reparse")), {
-                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid), rescue: false })
+              });
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
+        });
+        // explicit AI-rescue re-parse: the endpoint rejects the request with a
+        // clear message when the layer is disabled on the server
+        body.querySelectorAll("[data-rescue-reparse]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (!confirm("Re-parse this document and, if the AI-rescue layer is enabled, send its extracted text to the configured LLM endpoint for rescue? The deterministic result is kept unless the rescued figures pass the arithmetic invariants.")) return;
+            btn.disabled = true;
+            try {
+              await lcFetch(root.AI_ENDPOINTS.aiDocumentReparse(cid, btn.getAttribute("data-rescue-reparse")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid), rescue: true })
               });
               await load();
             } catch (err) { alert(err.message); btn.disabled = false; }

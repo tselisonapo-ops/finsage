@@ -17,6 +17,8 @@ audit_ai_change_events; impact assessment maps affected accounts to findings.
 """
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import re
 from typing import Optional
@@ -33,6 +35,188 @@ try:
     from BackEnd.Services.db_service import db_service
 except Exception:  # pragma: no cover
     db_service = None  # type: ignore
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Document classification + evidence records (review §1 / §5).
+#
+# Four distinct concepts, no longer collapsed into one boolean:
+#   Document       — the original file supplied by the client
+#   Extraction     — what FinSage managed to retrieve from that file
+#   Evidence dataset — the structured financial information extracted
+#   Analytical evidence — the information a particular procedure actually uses
+# The classification reads what the parser ACTUALLY extracted (data_json first,
+# parsed_summary second — the compact list endpoint omits data_json) instead of
+# recognising only the two legacy single-table layouts.
+# ═════════════════════════════════════════════════════════════════════════════
+
+def _as_obj(value) -> dict:
+    """JSONB value → dict (psycopg2 returns dicts; sqlite/text paths str)."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except Exception:
+            return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _rows_present(value) -> bool:
+    return isinstance(value, list) and len(value) > 0
+
+
+def classify_document(doc: dict) -> dict:
+    """Dataset-aware classification (backend mirror of the updated frontend
+    lcDocEligibility / aiDocEligibility).
+
+    Returns {"kind": tb | gl | tb_gl | statements | schedule | text | None,
+             "dataset_types": [...]}. A workbook is NEVER labelled a trial
+    balance just because it is a workbook — the label reflects content."""
+    ps = _as_obj((doc or {}).get("parsed_summary"))
+    totals = _as_obj(ps.get("totals"))
+    data = _as_obj((doc or {}).get("data_json"))
+    sheets = ps.get("sheets") if isinstance(ps.get("sheets"), list) else []
+    if not sheets:
+        sheets = data.get("sheets") if isinstance(data.get("sheets"), list) else []
+
+    def sheet_has_rows(role: str) -> bool:
+        return any(s.get("role") == role and int(s.get("rows_parsed") or 0) > 0
+                   for s in sheets if isinstance(s, dict))
+
+    has_tb = (int(totals.get("trial_balance_rows") or 0) > 0
+              or int(totals.get("rows") or 0) > 0            # legacy CSV TB totals
+              or _rows_present(data.get("trial_balance"))
+              or sheet_has_rows("trial_balance"))
+    has_gl = (int(totals.get("journals") or 0) > 0
+              or _rows_present(data.get("journals"))
+              or sheet_has_rows("general_ledger"))
+    statements = data.get("draft_statements") or {}
+    has_statements = (isinstance(statements, dict) and len(statements) > 0
+                      or isinstance(totals.get("statements_found"), list)
+                      and len(totals.get("statements_found") or []) > 0
+                      or sheet_has_rows("draft_income_statement")
+                      or sheet_has_rows("draft_financial_position")
+                      or sheet_has_rows("draft_cash_flows"))
+    schedules = data.get("schedules") or {}
+    has_schedules = (isinstance(schedules, dict) and len(schedules) > 0
+                     or isinstance(totals.get("schedules_found"), list)
+                     and len(totals.get("schedules_found") or []) > 0
+                     or sheet_has_rows("supporting_schedule"))
+
+    if has_tb and has_gl:
+        kind = "tb_gl"
+    elif has_tb:
+        kind = "tb"
+    elif has_gl:
+        kind = "gl"
+    elif has_statements:
+        kind = "statements"
+    elif has_schedules:
+        kind = "schedule"
+    elif ps.get("text_chars") or (doc or {}).get("parsed_text"):
+        kind = "text"
+    else:
+        kind = None
+
+    dataset_types: list = []
+    if kind in ("tb", "tb_gl"):
+        dataset_types.append("trial_balance")
+    if kind in ("gl", "tb_gl"):
+        dataset_types.append("journals")
+    if has_statements:
+        dataset_types.append("draft_statements")
+    if has_schedules:
+        dataset_types.append("schedules")
+    if kind == "text":
+        dataset_types.append("text")
+    return {"kind": kind, "dataset_types": dataset_types}
+
+
+# Which analytical families can consume which dataset type. The engine still
+# decides per test — this map keeps a schedule from being selected merely
+# because it exists (review §5A: dataset-specific eligibility).
+DATASET_ANALYSES = {
+    "trial_balance": ["tb_analytics", "ratio_analysis", "fs_vs_tb_consistency"],
+    "journals": ["ledger_tests", "journal_testing", "sampling"],
+    "draft_statements": ["preaudit_analytics", "statement_invariants", "ratio_analysis"],
+    "schedules": ["schedule_analytics"],
+    "text": ["consistency_signals", "non_financial_indicators"],
+}
+
+DOCUMENT_TYPE_LABELS = {
+    "tb": "trial_balance", "gl": "general_ledger", "tb_gl": "trial_balance_and_general_ledger",
+    "statements": "draft_financial_statements", "schedule": "supporting_schedules",
+    "text": "text_evidence", None: "unparsed",
+}
+
+_PERIOD_YEAR_RE = re.compile(r"(20\d{2})")
+
+
+def _doc_period_year(doc: dict) -> Optional[int]:
+    years = _PERIOD_YEAR_RE.findall(str((doc or {}).get("period_label") or ""))
+    return int(years[-1]) if years else None
+
+
+def _period_check(doc: dict, period_end) -> Optional[str]:
+    """match | mismatch | None (unknown — no label or no period_end year)."""
+    doc_year = _doc_period_year(doc)
+    pe_years = _PERIOD_YEAR_RE.findall(str(period_end or ""))
+    if doc_year is None or not pe_years:
+        return None
+    return "match" if doc_year == int(pe_years[-1]) else "mismatch"
+
+
+def build_evidence_record(doc: dict, *, included: bool = True,
+                          exclusion_reason: Optional[str] = None,
+                          duplicate_of: Optional[int] = None,
+                          period_status: Optional[str] = None,
+                          tb_dataset_excluded: bool = False) -> dict:
+    """Structured evidence record for one selected document (review §5)."""
+    cls = classify_document(doc)
+    ps = _as_obj((doc or {}).get("parsed_summary"))
+    meta = _as_obj(ps.get("parse_metadata"))
+    qa = _as_obj(ps.get("quality_assessment"))
+    fallback_validation = {"parsed": "passed", "text_parsed": "not_checkable",
+                           "needs_review": "review_required", "failed": "failed",
+                           "skipped": "not_checkable", "pending": "not_checkable"}
+    validation_status = qa.get("status") or fallback_validation.get(
+        str((doc or {}).get("parse_status")), "not_checkable")
+    record = {
+        "document_id": (doc or {}).get("id"),
+        "document_name": (doc or {}).get("file_name"),
+        "document_type": DOCUMENT_TYPE_LABELS.get(cls["kind"]),
+        "source_format": (doc or {}).get("parsed_format")
+                         or os.path.splitext(str((doc or {}).get("file_name") or ""))[1].lstrip(".") or None,
+        "parser_method": "rescue" if ps.get("rescued") else "deterministic",
+        "parse_version": int(meta.get("parse_version") or 1),
+        "dataset_types": cls["dataset_types"],
+        "validation_status": validation_status,
+        "review_status": "pending",
+        "included_in_snapshot": bool(included),
+        "period_check": period_status,
+        "analysis_capabilities": [a for t in cls["dataset_types"]
+                                 for a in DATASET_ANALYSES.get(t, [])],
+    }
+    if exclusion_reason:
+        record["exclusion_reason"] = exclusion_reason
+    if duplicate_of is not None:
+        record["duplicate_of"] = duplicate_of
+    if tb_dataset_excluded:
+        record["tb_dataset_excluded"] = True
+    if qa.get("status") == "review_required":
+        record["quality_warnings"] = (qa.get("review_requirements")
+                                      or qa.get("warnings") or [])[:3]
+    return record
+
+
+def _tb_fingerprint(tb_rows: list) -> str:
+    """Content fingerprint of a trial-balance dataset (duplicate detection
+    beyond file hashes: the same TB re-exported under a different name)."""
+    payload = sorted(
+        (str(r.get("account_code") or r.get("account") or ""),
+         round(float(r.get("balance") or 0.0), 2))
+        for r in (tb_rows or []) if isinstance(r, dict))
+    blob = json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    return hashlib.sha256(blob).hexdigest()
 
 
 def create_snapshot(firm_company_id: int, engagement: dict, actor: int, *,
@@ -105,6 +289,18 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
     Merges the parsed trial_balance / journal populations from the given
     documents into one dataset stored in data_json (plan §5: both modes feed the
     same unified analytical engine).
+
+    Evidence safeguards (review §5) — selection is no longer assumed suitable:
+      * every selected document contributes a structured EVIDENCE RECORD
+        (dataset types, parser method, parse version, validation status);
+      * duplicate uploads (identical sha256, or the same TB content re-exported
+        under a different file name) are detected and NOT included twice;
+      * a document whose period label contradicts the snapshot period never
+        silently becomes the primary trial balance (flagged; excluded when a
+        matching-period TB exists);
+      * the original uploaded files are never modified — evidence provenance
+        (document id, file name, sha256, parse version) travels with the
+        snapshot in ``data_json["evidence"]``.
     """
     tb_rows: list[dict] = []
     gl_rows: list[dict] = []
@@ -114,13 +310,89 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
     draft_statements: list[dict] = []
     workbook_sheets: list[dict] = []
     schedules: dict = {}
+    evidence: list[dict] = []
+    record_by_id: dict = {}
+    recon_warnings: list[str] = []
+
+    # pass 1 — fetch, classify, duplicate detection, period check
+    included_docs: list[dict] = []
+    seen_sha: dict[str, int] = {}
     for doc_id in document_ids or []:
         doc = ai_data.get_document(firm_company_id, doc_id, cur=cur)
         if not doc:
+            record = {"document_id": doc_id, "document_name": None,
+                      "included_in_snapshot": False,
+                      "exclusion_reason": "document not found in this engagement"}
+            evidence.append(record)
             continue
-        data = doc.get("data_json") or {}
-        for r in (data.get("trial_balance") or []):
-            tb_rows.append(dict(r))
+        cls = classify_document(doc)
+        period_status = _period_check(doc, period_end)
+        sha = doc.get("sha256")
+        if sha and sha in seen_sha:
+            record = build_evidence_record(
+                doc, included=False, duplicate_of=seen_sha[sha],
+                exclusion_reason=(f"duplicate of document #{seen_sha[sha]} "
+                                  "(identical sha256) — its datasets are already "
+                                  "in this snapshot"),
+                period_status=period_status)
+            evidence.append(record)
+            recon_warnings.append(
+                f"Document #{doc_id} ({doc.get('file_name')}) is a byte-identical "
+                f"duplicate of document #{seen_sha[sha]} — included once, not twice.")
+            continue
+        if sha:
+            seen_sha[sha] = doc_id
+        record = build_evidence_record(doc, included=True, period_status=period_status)
+        evidence.append(record)
+        record_by_id[doc_id] = record
+        included_docs.append(doc)
+        if period_status == "mismatch":
+            recon_warnings.append(
+                f"Document #{doc_id} ({doc.get('file_name')}) carries period label "
+                f"'{doc.get('period_label')}' which does not match the snapshot "
+                f"period end {period_end} — verify before relying on it.")
+
+    # a mismatched-period TB may not silently become the primary TB when a
+    # matching-period TB exists among the selected documents
+    matched_tb_docs = [d for d in included_docs
+                       if classify_document(d)["kind"] in ("tb", "tb_gl")
+                       and _period_check(d, period_end) != "mismatch"]
+    primary_tb_exists = bool(matched_tb_docs)
+
+    # pass 2 — merge the datasets of the INCLUDED documents (fingerprint dedupe)
+    seen_tb_fp: dict[str, int] = {}
+    for doc in included_docs:
+        doc_id = doc.get("id")
+        data = _as_obj(doc.get("data_json"))
+        cls = classify_document(doc)
+
+        doc_tb_rows = [dict(r) for r in (data.get("trial_balance") or [])]
+        if doc_tb_rows:
+            fp = _tb_fingerprint(doc_tb_rows)
+            if fp in seen_tb_fp:
+                record_by_id[doc_id]["tb_dataset_excluded"] = True
+                record_by_id[doc_id]["exclusion_reason"] = (
+                    f"trial balance content duplicates document "
+                    f"#{seen_tb_fp[fp]} (same accounts and balances)")
+                recon_warnings.append(
+                    f"Document #{doc_id} ({doc.get('file_name')}) contains the same "
+                    f"trial balance as document #{seen_tb_fp[fp]} — its TB dataset "
+                    "is NOT merged twice.")
+                doc_tb_rows = []
+            elif cls["kind"] in ("tb", "tb_gl") and _period_check(doc, period_end) == "mismatch" \
+                    and primary_tb_exists:
+                record_by_id[doc_id]["tb_dataset_excluded"] = True
+                record_by_id[doc_id]["exclusion_reason"] = (
+                    "period label does not match the snapshot period — a "
+                    "matching-period trial balance is available")
+                recon_warnings.append(
+                    f"Trial balance of document #{doc_id} ({doc.get('file_name')}) "
+                    f"covers a different period ({doc.get('period_label')}) and was "
+                    "NOT used as the primary trial balance.")
+                doc_tb_rows = []
+            else:
+                seen_tb_fp[fp] = doc_id
+        tb_rows.extend(doc_tb_rows)
         for r in (data.get("journals") or []):
             gl_rows.append(dict(r))
         # supporting schedules (asset register, loan amortisation, payroll…)
@@ -150,6 +422,8 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
             "file_name": doc.get("file_name"),
             "category": doc.get("category"),
             "sha256": doc.get("sha256"),
+            "parse_version": (record_by_id[doc_id] or {}).get("parse_version"),
+            "dataset_types": cls["dataset_types"],
         })
         if doc.get("parsed_text"):
             parsed_texts.append({"document_id": doc_id, "file_name": doc.get("file_name"),
@@ -168,6 +442,9 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
                          "re-parse the documents, then assemble the snapshot.")
 
     tb_agg = _aggregate_tb(tb_rows)
+    recon = reconcile_external_documents(tb_agg, merged_from, gl_rows, fs_texts)
+    if recon_warnings:
+        recon["warnings"] = recon_warnings  # duplicate / period findings (review §5)
     dataset = {
         "mode": "external",
         "target_company_id": None,
@@ -175,7 +452,8 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
         "trial_balance": tb_agg,
         "journals": _normalise_external_journals(gl_rows),
         "documents": merged_from,
-        "reconciliation": reconcile_external_documents(tb_agg, merged_from, gl_rows, fs_texts),
+        "evidence": evidence,  # per-document provenance records (review §5)
+        "reconciliation": recon,
         "non_financial_indicators": extract_non_financial_signals(parsed_texts),
     }
     if draft_statements:
@@ -207,7 +485,12 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
         "record_counts": {"trial_balance_accounts": len(tb_agg),
                           "journals": len(dataset["journals"]),
                           "documents": len(merged_from),
-                          "draft_statements": len(draft_statements)},
+                          "draft_statements": len(draft_statements),
+                          "documents_included": sum(1 for r in evidence
+                                                    if r.get("included_in_snapshot")),
+                          "documents_excluded": sum(1 for r in evidence
+                                                    if not r.get("included_in_snapshot")
+                                                    or r.get("tb_dataset_excluded"))},
         "content_hash": content_hash,
         "source_meta": {"documents": merged_from},
         "data_json": dataset,

@@ -349,13 +349,23 @@ class DocumentLifecycleService:
         ai_data.update_document(company_id, doc_id, updates, actor, cur=cur)
 
         if file_bytes is not None:  # re-parse the replacement (extension-aware)
-            # deterministic parse first; the LLM rescue layer (opt-in via
-            # AUDIT_AI_PARSE_RESCUE=1) only runs when the quality gate fires
-            # and never returns a worse result than the deterministic parse
+            # Parsing is a SEPARATE concern from the lifecycle (review §3): the
+            # replacement is parsed DETERMINISTICALLY only — the AI rescue is a
+            # deliberate action on the re-parse endpoint, never an implicit side
+            # effect of a document update. The gate note records WHEN the rescue
+            # layer would fire so the document centre can point the auditor there.
+            from BackEnd.Services.practitioner.audit_intelligence.ingestion import (
+                parse_document, next_parse_version)
             from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
-                parse_document_with_rescue)
+                attach_gate_note)
             try:
-                result = parse_document_with_rescue(file_name, file_bytes)
+                result = parse_document(file_name, file_bytes)
+                summary = dict(result.get("parsed_summary") or {})
+                meta = dict(summary.get("parse_metadata") or {})
+                meta["parse_version"] = next_parse_version(doc.get("parsed_summary"))
+                summary["parse_metadata"] = meta
+                result["parsed_summary"] = summary
+                result = attach_gate_note(file_name, result)
             except Exception as exc:
                 result = {"parse_status": "failed",
                           "parsed_summary": {"error": str(exc)},

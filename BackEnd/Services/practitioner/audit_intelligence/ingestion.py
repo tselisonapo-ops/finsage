@@ -21,9 +21,12 @@ import io
 import json
 import os
 import re
+from datetime import datetime, timezone
 from typing import Optional
 
 from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_data
+
+PARSER_VERSION = "ingestion_v2.1"  # deterministic parser quality layer (review §6)
 
 ALLOWED_EXTENSIONS = {
     ".csv": "text/csv", ".xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -227,8 +230,13 @@ def parse_tabular_document(file_name: str, file_bytes: bytes) -> dict:
     CSV (and legacy single-table behaviour) keeps the one-layout classification;
     XLSX workbooks are parsed SHEET BY SHEET — an audit test pack with a trial
     balance, ledgers, schedules and draft statements in one file yields all of
-    them, not just the active sheet.
-    """
+    them, not just the active sheet. The result carries the standard quality
+    assessment and parse metadata (review §6)."""
+    result = _parse_tabular_document_impl(file_name, file_bytes)
+    return _with_parse_metadata(result)
+
+
+def _parse_tabular_document_impl(file_name: str, file_bytes: bytes) -> dict:
     ext = os.path.splitext(file_name or "")[1].lower()
     if ext == ".csv":
         rows = _read_csv(file_bytes)
@@ -711,11 +719,271 @@ def _text_numbers(text: str) -> list[float]:
     return out
 
 
+# ═════════════════════════════════════════════════════════════════════════════
+# Parser quality assessment (review §6). A document can be successfully
+# PARSED without being RELIABLE enough for an audit procedure; this standard
+# assessment says which dimension failed and is stored separately from the
+# basic parse_status (inside parsed_summary["quality_assessment"], so it
+# reaches the document centre through the same persistence path).
+# ═════════════════════════════════════════════════════════════════════════════
+_W_NUMERIC = ("no parseable amounts", "unparseable", "not a valid number")
+_W_ARITHMETIC_FAIL = ("does not balance", "does not sum to zero")
+_W_SKIPPED_ROWS = ("skipped",)
+
+QUALITY_STATUSES = ("passed", "warning", "failed", "not_checkable")
+
+
+def _wb_unclassified_sheets(sheets: list) -> list[str]:
+    return [str(s.get("sheet")) for s in (sheets or [])
+            if s.get("role") in ("unknown",) or s.get("parse_status") == "unclassified"]
+
+
+def _duplicate_dataset_keys(data: dict) -> dict:
+    """Duplicate account codes (TB) / journal refs (GL) in the parsed data."""
+    out: dict = {}
+    tb = data.get("trial_balance") or []
+    codes: dict = {}
+    for r in tb:
+        code = str((r or {}).get("account_code") or "").strip()
+        if code:
+            codes[code] = codes.get(code, 0) + 1
+    dup_codes = {k: n for k, n in codes.items() if n > 1}
+    if dup_codes:
+        out["trial_balance_duplicate_account_codes"] = dict(
+            sorted(dup_codes.items(), key=lambda kv: -kv[1])[:10])
+    journals = data.get("journals") or []
+    refs: dict = {}
+    for j in journals:
+        ref = str((j or {}).get("ref") or (j or {}).get("id") or "").strip()
+        if ref:
+            refs[ref] = refs.get(ref, 0) + 1
+    dup_refs = {k: n for k, n in refs.items() if n > 1}
+    if dup_refs:
+        out["journals_duplicate_refs"] = dict(
+            sorted(dup_refs.items(), key=lambda kv: -kv[1])[:10])
+    return out
+
+
+def _period_coverage(data: dict) -> Optional[float]:
+    """Fraction of GL journals carrying a parseable date (None = no GL data)."""
+    journals = data.get("journals") or []
+    if not journals:
+        return None
+    dated = sum(1 for j in journals if str((j or {}).get("date") or "").strip())
+    return round(dated / len(journals), 4)
+
+
+def assess_parse_quality_checks(result: dict) -> dict:
+    """Standard quality assessment over one parse envelope (review §6).
+
+    Checks: extraction completeness, structural recognition, numeric
+    integrity, arithmetic integrity, period integrity, duplicate detection,
+    classification confidence and the reviewer requirements that follow.
+    Each check is passed | warning | failed | not_checkable; the overall
+    status aggregates them (a failed or warning dimension → review_required).
+    """
+    summary = (result or {}).get("parsed_summary") or {}
+    if isinstance(summary, str):
+        try:
+            summary = json.loads(summary)
+        except Exception:
+            summary = {}
+    warnings = [str(w) for w in (summary.get("warnings") or [])]
+    data = (result or {}).get("data_json") or {}
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except Exception:
+            data = {}
+    if not isinstance(data, dict):
+        data = {}
+    parse_status = str((result or {}).get("parse_status") or "")
+    layout = str(summary.get("layout") or "")
+    sheets = summary.get("sheets") or []
+    totals = summary.get("totals") or {}
+
+    has_tb = bool(data.get("trial_balance") or totals.get("trial_balance_rows")
+                  or totals.get("rows"))
+    has_gl = bool(data.get("journals") or totals.get("journals"))
+    has_statements = bool(data.get("draft_statements") or totals.get("statements_found"))
+    has_schedules = bool(data.get("schedules") or totals.get("schedules_found"))
+    has_tabular = has_tb or has_gl or has_statements or has_schedules
+
+    checks: dict = {}
+
+    # ── structural recognition ────────────────────────────────────────────
+    if parse_status in ("failed",):
+        checks["structure"] = "failed"
+    elif layout in ("trial_balance", "general_ledger", "workbook") and (
+            has_tabular or sheets):
+        unclassified = _wb_unclassified_sheets(sheets)
+        checks["structure"] = "warning" if unclassified else "passed"
+        if unclassified:
+            checks["structure_detail"] = (
+                "unclassified sheet(s): " + ", ".join(unclassified[:8])
+                + ("…" if len(unclassified) > 8 else ""))
+    elif layout == "unknown" and parse_status in ("needs_review",):
+        checks["structure"] = "failed"
+        checks["structure_detail"] = "layout not recognised as a known financial structure"
+    elif layout == "workbook" and not has_tabular:
+        checks["structure"] = "warning"
+        checks["structure_detail"] = "workbook read but no dataset recognised"
+    else:
+        checks["structure"] = "not_checkable"
+
+    # ── numeric integrity ─────────────────────────────────────────────────
+    numeric_problems = [w for w in warnings if any(k in w.lower() for k in _W_NUMERIC)]
+    if numeric_problems:
+        checks["numeric_integrity"] = "warning"
+        checks["numeric_integrity_detail"] = numeric_problems[0]
+    elif has_tabular:
+        checks["numeric_integrity"] = "passed"
+    else:
+        checks["numeric_integrity"] = "not_checkable"
+
+    # ── arithmetic integrity ──────────────────────────────────────────────
+    arithmetic_failures = [w for w in warnings
+                           if any(k in w.lower() for k in _W_ARITHMETIC_FAIL)]
+    if arithmetic_failures:
+        checks["arithmetic_integrity"] = "failed"
+        checks["arithmetic_integrity_detail"] = arithmetic_failures[0]
+    elif has_tb or has_gl:
+        checks["arithmetic_integrity"] = "passed"
+    else:
+        checks["arithmetic_integrity"] = "not_checkable"
+
+    # ── period integrity ──────────────────────────────────────────────────
+    coverage = _period_coverage(data)
+    if coverage is not None:
+        if coverage >= 0.999:
+            checks["period_integrity"] = "passed"
+        elif coverage >= 0.8:
+            checks["period_integrity"] = "warning"
+            checks["period_integrity_detail"] = \
+                f"only {coverage:.0%} of journals carry a parseable date"
+        else:
+            checks["period_integrity"] = "failed"
+            checks["period_integrity_detail"] = \
+                f"only {coverage:.0%} of journals carry a parseable date"
+    elif has_statements and (data.get("draft_statements") or {}).get("current_year"):
+        checks["period_integrity"] = "passed"
+    else:
+        checks["period_integrity"] = "not_checkable"
+
+    # ── duplicate detection ───────────────────────────────────────────────
+    dups = _duplicate_dataset_keys(data if isinstance(data, dict) else {})
+    if dups:
+        checks["duplicate_detection"] = "warning"
+        checks["duplicate_detection_detail"] = "; ".join(
+            f"{k}: {len(v)} key(s) repeated" for k, v in dups.items())
+    elif has_tb or has_gl:
+        checks["duplicate_detection"] = "passed"
+    else:
+        checks["duplicate_detection"] = "not_checkable"
+
+    # ── classification confidence ─────────────────────────────────────────
+    unclassified = _wb_unclassified_sheets(sheets)
+    if layout == "unknown":
+        checks["classification_confidence"] = "warning"
+        checks["classification_confidence_detail"] = "no layout signal matched"
+    elif unclassified:
+        checks["classification_confidence"] = "warning"
+        checks["classification_confidence_detail"] = \
+            f"{len(unclassified)} sheet(s) could not be classified"
+    elif has_tabular or sheets:
+        checks["classification_confidence"] = "passed"
+    else:
+        checks["classification_confidence"] = "not_checkable"
+
+    # ── extraction completeness ───────────────────────────────────────────
+    skipped = [w for w in warnings if any(k in w.lower() for k in _W_SKIPPED_ROWS)]
+    if parse_status in ("failed",):
+        checks["extraction_completeness"] = "failed"
+    elif skipped:
+        checks["extraction_completeness"] = "warning"
+        checks["extraction_completeness_detail"] = skipped[0]
+    elif has_tabular:
+        checks["extraction_completeness"] = "passed"
+    else:
+        checks["extraction_completeness"] = "not_checkable"
+
+    statuses = [v for k, v in checks.items()
+                if k in ("structure", "extraction_completeness", "numeric_integrity",
+                         "arithmetic_integrity", "period_integrity",
+                         "duplicate_detection", "classification_confidence")]
+    if parse_status in ("failed",):
+        overall = "failed"
+    elif not has_tabular:
+        overall = "not_checkable" if parse_status != "needs_review" else "review_required"
+    elif "failed" in statuses or parse_status == "needs_review":
+        overall = "review_required"
+    elif "warning" in statuses or warnings:
+        overall = "review_required"
+    else:
+        overall = "passed"
+
+    return {
+        "status": overall,
+        "checks": checks,
+        "warnings": warnings,
+        "review_requirements": [
+            w for w in warnings
+            if any(k in w.lower() for k in _W_ARITHMETIC_FAIL + _W_NUMERIC)
+        ] or (["Review the unclassified sheet(s) before relying on this document."]
+              if unclassified else []),
+    }
+
+
+def _with_parse_metadata(result: dict) -> dict:
+    """Attach the standard parse metadata + quality assessment to a parse
+    envelope (single point so every entry path carries them)."""
+    if not isinstance(result, dict):
+        return result
+    summary = dict(result.get("parsed_summary") or {})
+    meta = dict(summary.get("parse_metadata") or {})
+    meta.setdefault("parser", "deterministic")
+    meta["parser_version"] = PARSER_VERSION
+    try:
+        meta["parsed_at"] = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    except Exception:
+        pass
+    meta["warnings_count"] = len(summary.get("warnings") or [])
+    summary["parse_metadata"] = meta
+    try:
+        summary["quality_assessment"] = assess_parse_quality_checks(
+            {**result, "parsed_summary": summary})
+    except Exception:
+        # the assessment must never break the parse path itself
+        summary.setdefault("quality_assessment", {"status": "not_checkable",
+                                                  "checks": {}, "warnings": [],
+                                                  "review_requirements": []})
+    result["parsed_summary"] = summary
+    return result
+
+
+def next_parse_version(prev_summary) -> int:
+    """Parse VERSION for the NEXT parse of a document (initial upload = 1;
+    every re-parse allocates the next number so the history stays traceable)."""
+    try:
+        if isinstance(prev_summary, str):
+            prev_summary = json.loads(prev_summary)
+        meta = (prev_summary or {}).get("parse_metadata") or {}
+        return int(meta.get("parse_version") or 0) + 1
+    except Exception:
+        return 1
+
+
 def parse_document(file_name: str, file_bytes: bytes) -> dict:
     """Full-format entry point (plan §5.2): CSV/XLSX tabular parsing, PDF/DOCX
     text + table extraction with layout detection, image OCR. Returns the
     parse envelope {parse_status, parsed_summary, data_json, parsed_text,
-    parsed_format} used by ingest_document and the re-parse endpoint."""
+    parsed_format} used by ingest_document and the re-parse endpoint. The
+    envelope carries the standard quality assessment and parse metadata."""
+    result = _parse_document_impl(file_name, file_bytes)
+    return _with_parse_metadata(result)
+
+
+def _parse_document_impl(file_name: str, file_bytes: bytes) -> dict:
     ext = os.path.splitext(file_name or "")[1].lower()
     fmt = ext.lstrip(".") or None
     if ext in (".csv", ".xlsx", ".xls"):
@@ -859,6 +1127,13 @@ def ingest_document(firm_company_id: int, engagement_id: int, actor: int, *,
         try:
             from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
                 attach_gate_note)
+            # the initial upload is parse VERSION 1 of this document (review §3:
+            # re-parses allocate the next version instead of overwriting history)
+            summary = dict(result.get("parsed_summary") or {})
+            meta = dict(summary.get("parse_metadata") or {})
+            meta["parse_version"] = 1
+            summary["parse_metadata"] = meta
+            result["parsed_summary"] = summary
             result = attach_gate_note(file_name, result)
         except Exception:
             pass

@@ -515,10 +515,28 @@ class IntelligenceDataService:
         )
 
     # ── documents (Mode B) ───────────────────────────────────────────────────
-    def list_documents(self, company_id, engagement_id, category=None, cur=None):
+    # Compact list columns: parsed_summary (layout/totals/sheets/warnings/
+    # quality_assessment) is small and carries everything the document centre
+    # needs for classification; data_json and parsed_text can be MEGABYTES for
+    # a large general ledger, so the list endpoint omits them (review §2:
+    # full data_json only on the detail endpoint).
+    DOCUMENT_LIST_COLUMNS = (
+        "id", "company_id", "engagement_id", "category", "file_name",
+        "mime_type", "size_bytes", "sha256", "period_label", "parse_status",
+        "parsed_summary", "parsed_format", "notes", "archived", "is_active",
+        "created_by", "updated_by", "created_at", "updated_at",
+    )
+
+    def list_documents(self, company_id, engagement_id, category=None, cur=None,
+                       compact=False):
         where, params = "engagement_id=%s", [engagement_id]
         if category:
             where += " AND category=%s"; params.append(category)
+        if compact:
+            rows = self._list_rows(company_id, "audit_ai_documents", where, params,
+                                   order="id DESC", cur=cur)
+            return [{k: r.get(k) for k in self.DOCUMENT_LIST_COLUMNS if k in r}
+                    for r in rows]
         return self._list_rows(company_id, "audit_ai_documents", where, params,
                                order="id DESC", cur=cur)
 

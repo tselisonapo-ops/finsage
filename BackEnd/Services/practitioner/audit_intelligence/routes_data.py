@@ -13,13 +13,13 @@ from BackEnd.Services.practitioner.audit_assurance.aar_common import (
 )
 from BackEnd.Services.practitioner.audit_intelligence.data_service import ai_data
 from BackEnd.Services.practitioner.audit_intelligence.ingestion import (
-    ingest_document, DOCUMENT_CATEGORIES,
+    ingest_document, next_parse_version, DOCUMENT_CATEGORIES,
 )
 from BackEnd.Services.practitioner.audit_intelligence.permissions import (
     _resolve_engagement, _resolve_audit_target, engagement_mode,
 )
 from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
-    create_external_snapshot,
+    create_external_snapshot, classify_document,
 )
 from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
     CLASSIFICATIONS,
@@ -108,13 +108,16 @@ def ai_data_sources(cid: int):
             except Exception as exc:
                 out["validation"] = {"error": str(exc), "all_ok": False}
         else:
-            docs = ai_data.list_documents(cid, engagement_id)
+            docs = ai_data.list_documents(cid, engagement_id, compact=True)
             out["documents"] = [{
                 "id": d.get("id"), "category": d.get("category"),
                 "file_name": d.get("file_name"), "parse_status": d.get("parse_status"),
                 "period_label": d.get("period_label"),
             } for d in docs]
-            parsed_tb = [d for d in docs if (d.get("data_json") or {}).get("trial_balance")]
+            # classification reads parsed_summary when the compact list omits
+            # data_json — a workbook with statements/schedules is recognised too
+            parsed_tb = [d for d in docs
+                         if classify_document(d)["kind"] in ("tb", "tb_gl")]
             out["parseable_documents"] = len(parsed_tb)
             out["validation"] = {
                 "all_ok": bool(parsed_tb),
@@ -149,8 +152,13 @@ def ai_documents(cid: int):
             return denied
         if request.method == "GET":
             category = _query_str("category")
+            # COMPACT list (review §2): parsed_summary travels (it carries the
+            # layout/totals/warnings/quality assessment the document centre
+            # classifies from); data_json and parsed_text — megabytes for a
+            # large general ledger — are served by the detail endpoint only.
             return _json_ok({"documents": ai_data.list_documents(cid, engagement_id,
-                                                                 category=category or None),
+                                                                 category=category or None,
+                                                                 compact=True),
                              "categories": DOCUMENT_CATEGORIES,
                              "parsers": _parser_availability()})
         # POST — multipart upload
@@ -201,6 +209,20 @@ def ai_document_detail(cid: int, doc_id: int):
 @bp.route("/api/companies/<int:cid>/ai-audit/documents/<int:doc_id>/reparse",
           methods=["POST", "OPTIONS"])
 def ai_document_reparse(cid: int, doc_id: int):
+    """Re-parse a stored document (review §3 re-parse requirements).
+
+    1-2. _guard verifies the user belongs to the company and the document
+         belongs to the engagement.  3. the ORIGINAL stored bytes are read
+    (never modified).  4. the deterministic parser always runs first.
+    5-6. the LLM rescue runs only when EXPLICITLY requested (``rescue: true``
+         in the body) AND the layer is enabled.  7. the rescue result has
+         already passed the arithmetic invariants.  8. a NEW parse version is
+         recorded (parse_metadata.parse_version + an audit_ai_document_versions
+         row) — the previous extraction stays in the version history instead
+         of being silently overwritten.  9-10. parser type, version, timestamp
+         and warnings travel in parsed_summary; the updated document is
+         returned. A failed rescue never erases a successful deterministic
+         parse (ai_parse_rescue is fail-open)."""
     if request.method == "OPTIONS":
         return _options()
     try:
@@ -212,15 +234,37 @@ def ai_document_reparse(cid: int, doc_id: int):
         doc = ai_data.get_document(cid, doc_id)
         if not doc or int(doc.get("engagement_id") or 0) != engagement_id:
             return _json_err("Document not found.", 404)
+        want_rescue = bool(body.get("rescue"))
+        if want_rescue:
+            from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
+                rescue_enabled, parse_document_with_rescue)
+            if not rescue_enabled():
+                return _json_err(
+                    "AI rescue was requested but the layer is not enabled on this "
+                    "server (AUDIT_AI_PARSE_RESCUE is off) — re-parse without the "
+                    "rescue option, or enable the layer first.", 409)
         path = doc.get("file_path")
         if not path or not os.path.exists(path):
             return _json_err("Stored file is no longer available on the server.", 404)
-        # deterministic parse first; the LLM rescue layer (opt-in via
-        # AUDIT_AI_PARSE_RESCUE=1) only runs when the quality gate fires
-        from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
-            parse_document_with_rescue)
         with open(path, "rb") as fh:
-            result = parse_document_with_rescue(doc.get("file_name"), fh.read())
+            file_bytes = fh.read()
+        if want_rescue:
+            result = parse_document_with_rescue(doc.get("file_name"), file_bytes)
+        else:
+            # deterministic only — the AI rescue is never implicit (review §3 #6)
+            from BackEnd.Services.practitioner.audit_intelligence.ingestion import (
+                parse_document)
+            result = parse_document(doc.get("file_name"), file_bytes)
+            from BackEnd.Services.practitioner.audit_intelligence.ai_parse_rescue import (
+                attach_gate_note)
+            result = attach_gate_note(doc.get("file_name"), result)
+        # NEW parse version: bump the counter, never overwrite the previous history
+        summary = dict(result.get("parsed_summary") or {})
+        meta = dict(summary.get("parse_metadata") or {})
+        parse_version = next_parse_version(doc.get("parsed_summary"))
+        meta["parse_version"] = parse_version
+        summary["parse_metadata"] = meta
+        result["parsed_summary"] = summary
         actor = _actor(payload)
         ai_data.update_document(cid, doc_id, {
             "parse_status": result.get("parse_status") or "pending",
@@ -229,10 +273,30 @@ def ai_document_reparse(cid: int, doc_id: int):
             "parsed_text": result.get("parsed_text"),
             "parsed_format": result.get("parsed_format"),
         }, actor)
+        # version history row (best effort — the versions table is created by
+        # the lifecycle blueprint's additive migration)
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.document_lifecycle import (
+                lifecycle)
+            lifecycle.ensure_schema(cid)
+            lifecycle.record_version(cid, engagement_id, doc_id, "reparse", {
+                "file_name": doc.get("file_name"),
+                "file_path": doc.get("file_path"),
+                "sha256": doc.get("sha256"),
+                "parse_status": result.get("parse_status"),
+                "notes": (f"parse version {parse_version} "
+                          f"({'deterministic + AI rescue' if want_rescue else 'deterministic'}; "
+                          f"{len(summary.get('warnings') or [])} warning(s))"),
+            }, actor)
+        except Exception:
+            pass
         _audit_aar(cid, actor, "reparse_ai_document", ENTITY, doc_id,
                    entity_ref=f"engagement={engagement_id}",
-                   after={"parse_status": result.get("parse_status")},
-                   message="Document re-parsed")
+                   after={"parse_status": result.get("parse_status"),
+                          "parse_version": parse_version,
+                          "rescue": bool(want_rescue)},
+                   message="Document re-parsed"
+                           + (" with the AI-rescue option" if want_rescue else ""))
         return _json_ok({"document": ai_data.get_document(cid, doc_id)})
     except Exception as e:
         current_app.logger.exception("ai_document_reparse failed")
