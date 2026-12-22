@@ -19,6 +19,9 @@ from BackEnd.Services.practitioner.audit_intelligence.analytics import tests_pay
 from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
     classify_tb, compute_ratio_set,
 )
+from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
+    current_borrowings_from_dataset,
+)
 
 ENGINE_VERSION = "1.0.0"
 
@@ -54,7 +57,16 @@ def run_analysis(dataset: dict, extras: Optional[dict] = None,
         first_prior = sorted(prior_classifieds.keys())[0]
         prior_classified = prior_classifieds[first_prior]
 
-    ratios = compute_ratio_set(classified, prior_classified)
+    # F4 completion: the current portion of borrowings lives inside the
+    # credit-normalised loans class on the TB, but the draft SoFP presents it
+    # as a CURRENT liability. Wire it from the draft items (or the loan
+    # schedule's split) into the liquidity side so working capital and the
+    # current/quick/cash ratios agree to the draft statements
+    # (Apex FY2026: 3,700,662.59 -> working capital 2,345,443.71).
+    current_borrowings = current_borrowings_from_dataset(dataset)
+
+    ratios = compute_ratio_set(classified, prior_classified,
+                               current_borrowings=current_borrowings)
     horizontal = None
     if prior_tbs:
         first_prior_key = sorted(prior_tbs.keys())[0]

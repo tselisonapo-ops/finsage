@@ -91,6 +91,11 @@ def _load_dataset_for_snapshot(firm_cid: int, engagement: dict, snapshot: dict,
             "non_financial_indicators": data.get("non_financial_indicators") or [],
             "draft_statements": data.get("draft_statements") or [],
             "workbook_sheets": data.get("workbook_sheets") or [],
+            # supporting schedules travel with the snapshot: without them
+            # assets_from_dataset()/register_totals()/loan_schedule_summary()
+            # starve and FA-01/REL-08/09/LOAN-01 analyse nothing (Apex FY2026:
+            # register parsed, 15 rows, yet asset_register_count = 0)
+            "schedules": data.get("schedules") or {},
             "materiality": {},
         }
         return dataset, {}

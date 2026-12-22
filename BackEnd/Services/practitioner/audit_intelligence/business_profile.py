@@ -85,6 +85,17 @@ INDUSTRIES: dict[str, dict] = {
                              "subcontractor", "variation order", "retention"),
         "text_keywords": ("contracts", "projects", "stage of completion", "certificates",
                           "variations", "cost to complete"),
+        # decisive structural evidence (F5): these markers identify the
+        # construction business model regardless of generic cost-of-sales
+        # wording, which the retail keyword set also matches.  They outweigh
+        # generic wording so a contractor is never driven by the retail set
+        # (Apex FY2026: retail scored 1.13 vs construction 1.05 and the wrong
+        # driver set was selected — BU-02 asked for units sold / selling
+        # prices and REL-10 contract-revenue-vs-WIP was suppressed).
+        "structural_keywords": ("wip", "work in progress schedule",
+                                "contract liability", "contract asset",
+                                "retention receivable", "retention payable",
+                                "progress certificate"),
         "drivers": ["projects", "headcount", "plant_utilisation"],
     },
     "hospitality": {
@@ -268,6 +279,17 @@ def infer_industry(*, revenue_labels: list[str] = None, account_names: list[str]
                     idx = text_l.find(kw)
                     ev.append(f"text: '...{text_l[max(0, idx-30):idx+len(kw)+30].strip()}...'")
         score += min(0.4, thits * 0.1)
+        # decisive structural evidence outweighs generic wording: a WIP
+        # schedule, contract-liability / retention accounts or progress
+        # certificates pin the business model far harder than generic
+        # cost-of-sales vocabulary shared with retail/wholesale
+        shits = 0
+        for kw in spec.get("structural_keywords") or ():
+            if kw in blob:
+                shits += 1
+                if shits <= 3:
+                    ev.append(f"structural signal '{kw}'")
+        score += min(1.2, shits * 0.6)
         scores[key], evidence[key] = round(score, 2), ev[:6]
     best = max(scores, key=lambda k: scores[k]) if scores else "general"
     if scores.get(best, 0.0) < 0.2:
@@ -634,6 +656,7 @@ def build_business_profile(dataset: dict, extras: dict, documents: list,
                            if float(r.get("balance") or 0) < 0 and _is_income_like(r)]
     account_names = [r.get("account_name") or "" for r in tb_rows][:60]
     sheet_names, sheet_roles = [], []
+    schedule_headers: list[str] = []
     for d in (documents or []):
         for sh in ((d.get("data_json") or {}).get("sheets") or []):
             sheet_names.append(sh.get("sheet") or "")
@@ -641,7 +664,15 @@ def build_business_profile(dataset: dict, extras: dict, documents: list,
         for s in ((d.get("data_json") or {}).get("schedules") or {}).values():
             for entry in s:
                 sheet_names.append(entry.get("sheet") or "")
+                # the schedule's own header row carries decisive structural
+                # vocabulary ("Contract price | Revenue recognised | Cost
+                # incurred ...") that sheet names alone do not
+                hdrs = (entry.get("schedule") or {}).get("headers") or []
+                if hdrs:
+                    schedule_headers.append(" \n ".join(str(h or "") for h in hdrs))
     texts = " \n ".join(str(d.get("parsed_text") or "") for d in (documents or []))
+    if schedule_headers:
+        texts += " \n " + " \n ".join(schedule_headers)
     if not texts and dataset.get("mode") == "integrated":
         texts = ""  # integrated: account names carry the signal
     inf = infer_industry(revenue_labels=revenue_labels, account_names=account_names,

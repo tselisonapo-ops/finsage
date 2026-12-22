@@ -17,7 +17,7 @@ from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
     class_total, compute_ratio_set,
 )
 from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
-    assets_from_dataset, loan_schedule_summary,
+    assets_from_dataset, current_borrowings_from_dataset, loan_schedule_summary,
 )
 
 ISA_ESTIMATES = [{"standard": "ISA 540", "reference": "par. 5-14",
@@ -635,7 +635,12 @@ def test_related_party_indicators(dataset: dict, classified: dict) -> dict:
 # ─────────────────────────────────────────────────────────────────────────────
 def test_going_concern(dataset: dict, classified: dict, prior_classified: Optional[dict]) -> dict:
     tid = "GC-01"
-    derived = compute_ratio_set(classified)["derived"]
+    # F4: present the current portion of borrowings where the draft presents
+    # it — inside current liabilities — so the going-concern liquidity
+    # metrics agree to the draft SoFP (Apex FY2026: WC 6,046,106.30 ->
+    # 2,345,443.71)
+    derived = compute_ratio_set(
+        classified, current_borrowings=current_borrowings_from_dataset(dataset))["derived"]
     net_profit = derived["net_profit"]
     working_capital = derived["current_assets"] - derived["current_liabilities"]
     equity = derived["equity"]

@@ -327,13 +327,17 @@ def ai_financial_analysis(cid: int):
         from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
             classify_tb, compute_ratio_set, horizontal_analysis, vertical_analysis,
         )
+        from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
+            current_borrowings_from_dataset,
+        )
         classified = classify_tb(dataset["trial_balance"], dataset["coa_map"],
                                  dataset["manual_mappings"])
         prior_classified = None
         if prior_ends:
             prior_classified = classify_tb(dataset["prior_trial_balances"].get(str(prior_ends[0])) or [],
                                            dataset["coa_map"], dataset["manual_mappings"])
-        ratios = compute_ratio_set(classified, prior_classified)
+        ratios = compute_ratio_set(classified, prior_classified,
+                                   current_borrowings=current_borrowings_from_dataset(dataset))
         prior_tb = (
             dataset["prior_trial_balances"].get(str(prior_ends[0])) or []
             if prior_ends else []
