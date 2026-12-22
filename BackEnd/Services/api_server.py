@@ -336,6 +336,7 @@ _AUDIT_BLUEPRINTS = [
     "BackEnd.Services.practitioner.audit_assurance.management_letter_routes:bp",
     "BackEnd.Services.practitioner.audit_assurance.review_routes:bp",
     "BackEnd.Services.practitioner.audit_assurance.archive_routes:bp",
+    "BackEnd.Services.practitioner.audit_intelligence.document_lifecycle:bp"
 ]
 _FINANCIAL_BLUEPRINTS = [
     "BackEnd.Services.practitioner.financial_reporting.report_routes:bp",

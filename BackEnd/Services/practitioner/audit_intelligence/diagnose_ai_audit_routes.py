@@ -98,13 +98,13 @@ def check_url_map() -> None:
 # [2] Import routes_core blueprint alone
 # ────────────────────────────────────────────────────────────────────
 def check_blueprint_solo() -> None:
-    head("2. Import routes_core blueprint alone (validate the route definitions)")
+    head("2. Import routes_core / document_lifecycle blueprints alone (validate the route definitions)")
     candidates = [
-        "BackEnd.Services.practitioner.audit_intelligence.routes_core",
-        "audit_intelligence.routes_core",
-        "routes_core",
+        ("BackEnd.Services.practitioner.audit_intelligence.routes_core", "ai-audit"),
+        ("BackEnd.Services.practitioner.audit_intelligence.document_lifecycle", "ai-audit/documents"),
     ]
-    for name in candidates:
+    any_ok = False
+    for name, marker in candidates:
         try:
             mod = importlib.import_module(name)
         except Exception as e:
@@ -121,16 +121,22 @@ def check_blueprint_solo() -> None:
         except Exception as e:
             print(f"  registering {name}.bp: failed -> {type(e).__name__}: {e}")
             continue
-        rules = [r for r in tmp.url_map.iter_rules() if "ai-audit" in str(r)]
-        print(f"  imported and registered {name}.bp: ok, {len(rules)} ai-audit rules:")
+        rules = [r for r in tmp.url_map.iter_rules() if marker in str(r)]
+        print(f"  imported and registered {name}.bp: ok, {len(rules)} matching rules:")
         for r in sorted(rules, key=str):
             print(f"    {str(r):68s} methods={sorted(r.methods)}")
+        any_ok = True
+    if any_ok:
         print("  >>> If this succeeds while step 1 fails or misses routes, the")
         print("      problem is in the api_server registration path (a swallowed")
         print("      ImportError from an outdated dependency, or the blueprint list).")
-        return
-    print("  !! All candidate module names failed to import — run this script")
-    print("     from the repository root.")
+        print("  >>> If document_lifecycle registers 6 rules here but they are absent")
+        print("      from step 1's full-app map, the _INTELLIGENCE_BLUEPRINTS manifest")
+        print("      in api_server.py is missing the document_lifecycle entry (report")
+        print("      chapter 7.5).")
+    else:
+        print("  !! All candidate module names failed to import — run this script")
+        print("     from the repository root.")
 
 
 # ────────────────────────────────────────────────────────────────────
