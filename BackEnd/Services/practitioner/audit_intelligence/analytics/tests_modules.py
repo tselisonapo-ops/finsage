@@ -234,10 +234,24 @@ def test_loan_amortisation(dataset: dict, classified: dict,
 # 9.2 Accounts receivable
 # ─────────────────────────────────────────────────────────────────────────────
 def test_receivables_ageing(dataset: dict, classified: dict, extras: dict) -> dict:
+    """AR-01 — overdue receivables at the reporting date.
+
+    Two accepted populations (FIX 2026-12-23, engagement 23 run #36):
+      * ``extras["invoices"]`` — the integrated module's invoice listing;
+      * ``extras["receivable_ageing_invoices"]`` — rows bridged from an
+        uploaded AR-ageing schedule (customer, days_past_due, amount), when no
+        invoice listing exists. The ageing buckets ARE the days-past-due
+        information, so the overdue analysis is performed on them directly —
+        no due dates are fabricated.
+    """
     tid = "AR-01"
-    invoices = extras.get("invoices") or []
     pe = str(dataset.get("period_end") or "")
-    if not invoices or not pe:
+    invoices = extras.get("invoices") or []
+    ageing_rows = extras.get("receivable_ageing_invoices") or []
+    if not invoices and not ageing_rows:
+        return make_result(tid, "Receivables ageing (overdue invoices)", "receivables", "skipped",
+                           message="No invoice data or period end available.")
+    if not pe:
         return make_result(tid, "Receivables ageing (overdue invoices)", "receivables", "skipped",
                            message="No invoice data or period end available.")
     from datetime import date
@@ -246,30 +260,49 @@ def test_receivables_ageing(dataset: dict, classified: dict, extras: dict) -> di
     except ValueError:
         return make_result(tid, "Receivables ageing (overdue invoices)", "receivables", "skipped",
                            message="Invalid period end.")
+
     unpaid, overdue_amount, oldest_days = 0.0, 0.0, 0
-    open_invoices = []
-    for inv in invoices:
-        status = str(inv.get("status") or "").lower()
-        if status not in ("posted", "sent", "partially_paid", "overdue", "unpaid", "open"):
-            continue
-        due = str(inv.get("due_date") or "")[:10]
-        amt = _num(inv.get("total_amount"))
-        unpaid += amt
-        try:
-            due_date = date.fromisoformat(due)
-        except ValueError:
-            continue
-        days_over = (period_end - due_date).days
-        if days_over > 0:
-            overdue_amount += amt
-            oldest_days = max(oldest_days, days_over)
-            open_invoices.append({"id": inv.get("id"), "number": inv.get("number"),
-                                  "customer_id": inv.get("customer_id"),
-                                  "amount": amt, "days_overdue": days_over})
+    open_items: list = []
+    if invoices:
+        for inv in invoices:
+            status = str(inv.get("status") or "").lower()
+            if status not in ("posted", "sent", "partially_paid", "overdue", "unpaid", "open"):
+                continue
+            due = str(inv.get("due_date") or "")[:10]
+            amt = _num(inv.get("total_amount"))
+            unpaid += amt
+            try:
+                due_date = date.fromisoformat(due)
+            except ValueError:
+                continue
+            days_over = (period_end - due_date).days
+            if days_over > 0:
+                overdue_amount += amt
+                oldest_days = max(oldest_days, days_over)
+                open_items.append({"id": inv.get("id"), "number": inv.get("number"),
+                                   "customer_id": inv.get("customer_id"),
+                                   "amount": amt, "days_overdue": days_over})
+        source_ref_table = "invoices"
+    else:
+        # uploaded ageing schedule: each row already carries days past due
+        for row in ageing_rows:
+            amt = _num(row.get("amount"))
+            days_over = int(_num(row.get("days_past_due") or 0))
+            unpaid += amt
+            if days_over > 0:
+                overdue_amount += amt
+                oldest_days = max(oldest_days, days_over)
+                open_items.append({"id": row.get("source_document"), "number": row.get("customer"),
+                                   "customer_id": row.get("customer"),
+                                   "amount": amt, "days_overdue": days_over})
+        source_ref_table = "document_ar_ageing"
+
     metrics = {"unpaid_invoice_total": round(unpaid, 2), "overdue_total": round(overdue_amount, 2),
                "overdue_pct": round(overdue_amount / unpaid * 100, 2) if unpaid else None,
-               "oldest_days_overdue": oldest_days, "overdue_count": len(open_invoices)}
-    open_invoices.sort(key=lambda x: -x["days_overdue"])
+               "oldest_days_overdue": oldest_days, "overdue_count": len(open_items)}
+    if not invoices:
+        metrics["source"] = "uploaded AR ageing schedule"
+    open_items.sort(key=lambda x: -x["days_overdue"])
     overdue_pct = metrics["overdue_pct"] or 0.0
     if overdue_pct > 30.0 and overdue_amount > 0:
         sev = "high" if overdue_pct > 50.0 else "medium"
@@ -277,8 +310,8 @@ def test_receivables_ageing(dataset: dict, classified: dict, extras: dict) -> di
             tid, "Receivables ageing (overdue invoices)", "receivables", "flag", sev, metrics,
             message=f"{overdue_pct:.1f}% of unpaid invoices are past due at the reporting date "
                     f"(oldest {oldest_days} days).",
-            sample_size=len(open_invoices),
-            details={"oldest_overdue": open_invoices[:15]},
+            sample_size=len(open_items),
+            details={"oldest_overdue": open_items[:15]},
             finding=finding_payload(
                 tid, "Receivables with significant overdue balances", "receivables", sev,
                 f"Overdue invoices total {_num(overdue_amount):,.2f} ({overdue_pct:.1f}% of the "
@@ -289,8 +322,8 @@ def test_receivables_ageing(dataset: dict, classified: dict, extras: dict) -> di
                 period_label=pe,
                 financial_impact=round(overdue_amount, 2),
                 supporting_figures=metrics,
-                source_refs=[{"source_table": "invoices", "source_id": i["id"],
-                              "document_ref": i["number"]} for i in open_invoices[:10]],
+                source_refs=[{"source_table": source_ref_table, "source_id": i["id"],
+                              "document_ref": i["number"]} for i in open_items[:10]],
                 assertions=["valuation", "existence", "rights_and_obligations"],
                 isa_refs=ISA_AR,
                 suggested_procedures=[

@@ -19,9 +19,6 @@ from BackEnd.Services.practitioner.audit_intelligence.analytics import tests_pay
 from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
     classify_tb, compute_ratio_set,
 )
-from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
-    current_borrowings_from_dataset,
-)
 
 ENGINE_VERSION = "1.0.0"
 
@@ -57,16 +54,7 @@ def run_analysis(dataset: dict, extras: Optional[dict] = None,
         first_prior = sorted(prior_classifieds.keys())[0]
         prior_classified = prior_classifieds[first_prior]
 
-    # F4 completion: the current portion of borrowings lives inside the
-    # credit-normalised loans class on the TB, but the draft SoFP presents it
-    # as a CURRENT liability. Wire it from the draft items (or the loan
-    # schedule's split) into the liquidity side so working capital and the
-    # current/quick/cash ratios agree to the draft statements
-    # (Apex FY2026: 3,700,662.59 -> working capital 2,345,443.71).
-    current_borrowings = current_borrowings_from_dataset(dataset)
-
-    ratios = compute_ratio_set(classified, prior_classified,
-                               current_borrowings=current_borrowings)
+    ratios = compute_ratio_set(classified, prior_classified)
     horizontal = None
     if prior_tbs:
         first_prior_key = sorted(prior_tbs.keys())[0]
@@ -80,7 +68,10 @@ def run_analysis(dataset: dict, extras: Optional[dict] = None,
     vertical = vertical_analysis(classified)
 
     results: list[dict] = []
-    extras = dict(extras or {})  # external-mode runs get {} — data-dependent tests skip cleanly
+    # Mode B runs now receive schedule-derived extras (AR ageing, payroll,
+    # stocktakes) built by schedule_datasets.build_external_extras —
+    # data-dependent tests whose inputs are STILL missing skip cleanly
+    extras = dict(extras or {})
 
     def run(fn, *args, **kwargs):
         try:
@@ -126,7 +117,6 @@ def run_analysis(dataset: dict, extras: Optional[dict] = None,
     # ── Phase 9 advanced modules ─────────────────────────────────────────────
     if "modules" in module_set:
         run(tests_modules.test_fixed_assets, dataset, classified, extras, prior_classified)
-        run(tests_modules.test_loan_amortisation, dataset, classified, prior_classified)
         run(tests_modules.test_receivables_ageing, dataset, classified, extras)
         run(tests_modules.test_customer_concentration, dataset, classified, extras)
         run(tests_modules.test_supplier_concentration, dataset, extras)

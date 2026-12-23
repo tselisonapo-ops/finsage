@@ -592,9 +592,28 @@ def _aggregate_tb(tb_rows: list[dict]) -> list[dict]:
         slot["debit"] += d
         slot["credit"] += c
         slot["balance"] += float(r.get("balance") if r.get("balance") is not None else (d - c))
+        # FIX 2026-12-23 (comparative tests skipped, engagement 23 run #36):
+        # the year-aware TB parser (parse_trial_balance_sheet) stores each
+        # account's prior-year signed balance under row["prior_balances"]
+        # ('FY2026 | FY2025' style sheets) — but the aggregation dropped it, so
+        # the snapshot carried FY2025 figures nobody could read and every
+        # prior-period test skipped with "No prior-period data available".
+        # Aggregate the prior columns per year alongside the current balances;
+        # run_service._load_dataset_for_snapshot turns them into
+        # prior_trial_balances (see schedule_datasets.prior_trial_balances_...).
+        prior = slot.setdefault("prior_balances", {})
+        for pk, pv in (r.get("prior_balances") or {}).items():
+            if isinstance(pv, (int, float)):
+                prior[str(pk)] = round(prior.get(str(pk), 0.0) + float(pv), 2)
+        for rk, rv in r.items():  # legacy singular keys ('prior_balance_2025')
+            m = re.fullmatch(r"prior_balance_(\d{4})", str(rk))
+            if m and isinstance(rv, (int, float)):
+                prior[m.group(1)] = round(prior.get(m.group(1), 0.0) + float(rv), 2)
     for slot in agg.values():
         for k in ("debit", "credit", "balance"):
             slot[k] = round(slot[k], 2)
+        if not slot.get("prior_balances"):
+            slot.pop("prior_balances", None)  # only accounts WITH a prior column keep the key
     return sorted(agg.values(), key=lambda r: r["account_code"])
 
 

@@ -90,15 +90,49 @@ def _load_dataset_for_snapshot(firm_cid: int, engagement: dict, snapshot: dict,
     mode = snapshot.get("mode") or engagement_mode(engagement)
     if mode == "external":
         data = snapshot.get("data_json") or {}
+        if isinstance(data, str):  # JSONB may arrive as a raw string
+            try:
+                import json as _json
+                data = _json.loads(data or "{}")
+            except Exception:
+                data = {}
+        # FIX 2026-12-23 (comparative tests skipped, engagement 23 run #36):
+        # prior_trial_balances was hardcoded {} here, so REV-01/02, EXP-01/02/03,
+        # EQ-02, MY-01 and the horizontal analysis all skipped with
+        # "No prior-period data available" even though the uploaded TB
+        # ('FY2026 vs FY2025') and the draft AFS comparatives carry FY-1
+        # figures. Build the prior trial balances from those parsed sources
+        # (TB prior-year columns first, draft comparatives as fallback) — the
+        # engine then compares against FY-1 instead of skipping.
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
+                prior_trial_balances_from_dataset,
+            )
+            prior_tbs, prior_ends = prior_trial_balances_from_dataset(data)
+        except Exception:
+            prior_tbs, prior_ends = {}, []
+        # FIX 2026-12-23 (same run): extras were hardcoded {} for external
+        # mode, so every transaction-level test (AR-01, PAY-05, INV-03, …)
+        # skipped although the uploaded supporting schedules carry the
+        # populations they need. Bridge what the schedules genuinely support;
+        # tests whose inputs the schedules cannot provide (invoice listings,
+        # receipts, bank transactions, payroll runs) still skip cleanly.
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.schedule_datasets import (
+                build_external_extras,
+            )
+            extras = build_external_extras(data)
+        except Exception:
+            extras = {}
         dataset = {
             "mode": "external",
             "target_company_id": None,
             "period_end": str(snapshot.get("period_end") or ""),
-            "prior_period_ends": snapshot.get("prior_period_ends") or [],
+            "prior_period_ends": prior_ends or snapshot.get("prior_period_ends") or [],
             "coa_map": {},
             "manual_mappings": data.get("manual_mappings") or {},
             "trial_balance": data.get("trial_balance") or [],
-            "prior_trial_balances": {},
+            "prior_trial_balances": prior_tbs,
             "journals": data.get("journals") or [],
             "validation": (data.get("reconciliation") or {}),
             "non_financial_indicators": data.get("non_financial_indicators") or [],
@@ -111,7 +145,7 @@ def _load_dataset_for_snapshot(firm_cid: int, engagement: dict, snapshot: dict,
             "schedules": data.get("schedules") or {},
             "materiality": {},
         }
-        return dataset, {}
+        return dataset, extras
     access = AccountingDataAccess(firm_cid, engagement)
     meta = snapshot.get("source_meta") or {}
     dataset = access.load_dataset(

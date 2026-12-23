@@ -265,15 +265,24 @@ def current_borrowings_from_dataset(dataset: dict) -> Optional[float]:
     current/non-current split. None when neither source carries it — the caller
     decides the information status (never fabricates)."""
     # 1) draft statements: sum every current-portion borrowing-ish line
+    # (FIX 2026-12-23, engagement 23 run #36: draft_statements arrives as a
+    # LIST of {role, current_year, prior_year, items} entries from the snapshot
+    # assembly — iterating .items() on it raised AttributeError and errored
+    # GC-01 ('list' object has no attribute 'items'). Both storage shapes are
+    # accepted via _iter_draft_statements.)
     total = 0.0
     found = False
-    for _role, st in ((dataset or {}).get("draft_statements") or {}).items():
+    for _role, st in _iter_draft_statements(dataset or {}):
         if not isinstance(st, dict):
             continue
         cy = st.get("current_year")
         for it in st.get("items") or []:
             label = str((it or {}).get("label") or "").lower()
-            if not re.search(r"current\s+portion", label) or not re.search(
+            # (?<!non-) so "Borrowings — NON-CURRENT portion (note 12)" is not
+            # mistaken for the current portion (FIX 2026-12-23: the bare
+            # substring matched inside "non-current portion" and inflated
+            # current liabilities by the whole borrowings class)
+            if not re.search(r"(?<!non-)current\s+portion", label) or not re.search(
                     r"borrow|loan|debt|lease liab", label):
                 continue
             vals = (it or {}).get("values") or {}
@@ -291,3 +300,323 @@ def current_borrowings_from_dataset(dataset: dict) -> Optional[float]:
     if isinstance(cp, (int, float)):
         return round(abs(float(cp)), 2)
     return None
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Prior-period comparatives (Mode B) — FIX 2026-12-23, engagement 23 run #36
+# ═════════════════════════════════════════════════════════════════════════════
+# The engine's comparative tests (REV-01/02, EXP-01/02/03, EQ-02, MY-01, the
+# horizontal analysis and every prior-aware module test) only run when the
+# dataset carries ``prior_trial_balances`` — and the external-mode loader
+# hardcoded it to {}. Both sources needed to fix that already exist:
+#
+#   1. the year-aware TB parser stores each account's prior-year signed
+#      balance (row["prior_balances"]["<year>"]) for 'FY2026 | FY2025' TB
+#      sheets — _aggregate_tb now carries it through the snapshot;
+#   2. the draft AFS comparatives (draft_statements items with a prior-year
+#      value) which preliminary analytics already reads.
+#
+# These bridges turn them into TB-shaped rows (signed balance → debit/credit)
+# so analytics.ratios.classify_tb's debit/credit-normal net convention works
+# unchanged. No figures are invented: every value traces to a parsed document.
+
+
+def _period_key(year_token, period_end: str = "") -> str:
+    """'2025' → a period-end label for the prior_trial_balances dict.
+
+    The engine treats the keys as opaque labels (sorting + display), so a
+    nominal 31 December close is fine; when the snapshot's own period_end
+    parses, its month-day is reused so the label matches the client's year end."""
+    y = str(year_token).strip()
+    if not re.fullmatch(r"\d{4}", y):
+        return y
+    md = ""
+    pe = str(period_end or "")
+    if len(pe) >= 10 and pe[4] == "-" and pe[7] == "-":
+        try:
+            int(pe[5:7]); int(pe[8:10])
+            md = pe[5:10]
+        except ValueError:
+            md = ""
+    return f"{y}-{md or '12-31'}"
+
+
+def _signed_prior_row(r: dict, year_token: str, value) -> Optional[dict]:
+    """One prior-year TB row in the engine's row shape (signed balance)."""
+    try:
+        b = round(float(value), 2)
+    except (TypeError, ValueError):
+        return None
+    d, c = (b, 0.0) if b >= 0 else (0.0, -b)
+    return {"account_code": str(r.get("account_code") or ""),
+            "account_name": r.get("account_name") or r.get("account") or "",
+            "balance": b, "debit": round(d, 2), "credit": round(c, 2),
+            "prior_year_token": str(year_token)}
+
+
+def _prior_rows_from_tb_columns(tb_rows: list) -> dict:
+    """Prior trial balances from the TB's own prior-year columns (source 1)."""
+    out: dict = {}
+    for r in tb_rows or []:
+        if not isinstance(r, dict):
+            continue
+        columns: dict = {}
+        pb = r.get("prior_balances")
+        if isinstance(pb, dict):
+            for k, v in pb.items():
+                if isinstance(v, (int, float)):
+                    columns[str(k)] = v
+        for rk, rv in r.items():  # legacy singular keys ('prior_balance_2025')
+            m = re.fullmatch(r"prior_balance_(\d{4})", str(rk))
+            if m and isinstance(rv, (int, float)):
+                columns.setdefault(m.group(1), rv)
+        for yr, val in columns.items():
+            row = _signed_prior_row(r, yr, val)
+            if row:
+                out.setdefault(yr, []).append(row)
+    return out
+
+
+# statement lines that must NEVER enter a prior TB (subtotals would
+# double-count the classes they summarise)
+_DRAFT_SUBTOTAL_RE = re.compile(
+    r"\btotal\b|gross profit|operating profit|profit befor|profit for|"
+    r"profit and|comprehensive income|earnings per|surplus for the", re.I)
+_DRAFT_SOURCE_ROLES = ("draft_financial_position", "draft_income_statement")
+
+
+def _iter_draft_statements(data: dict):
+    """draft_statements stored either as a list of {role, statement-ish} dicts
+    (snapshot shape) or a {role: statement} dict (older snapshots)."""
+    ds = (data or {}).get("draft_statements") or []
+    if isinstance(ds, dict):
+        for role, st in ds.items():
+            yield role, (st or {})
+        return
+    for entry in ds:
+        if isinstance(entry, dict):
+            yield entry.get("role") or entry.get("statement_role"), entry
+
+
+def _draft_item_prior_value(item: dict, st: dict) -> Optional[float]:
+    """The item's prior-year value: prior_year column key, else positional."""
+    vals = item.get("values") or {}
+    for key in (st.get("prior_year"), str(st.get("prior_year")), "prior"):
+        if key is None:
+            continue
+        v = vals.get(key)
+        if isinstance(v, (int, float)):
+            return float(v)
+    return None
+
+
+def _prior_rows_from_draft_statements(data: dict) -> dict:
+    """Prior trial balances synthesized from the draft AFS comparatives
+    (source 2 — fallback for TBs without prior-year columns).
+
+    Each statement line classified with the engine's own classifier; the
+    |prior| value is posted on the class's normal side (DEBIT_NORMAL /
+    CREDIT_NORMAL) so classify_tb nets every class to a positive magnitude."""
+    from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
+        classify_account,
+    )
+    from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
+        CREDIT_NORMAL, DEBIT_NORMAL,
+    )
+    out: dict = {}
+    seq = 0
+    for role, st in _iter_draft_statements(data):
+        if role not in _DRAFT_SOURCE_ROLES or not isinstance(st, dict):
+            continue  # changes-in-equity / notes roles would double-count
+        for it in (st.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            label = str(it.get("label") or "").strip()
+            if not label or _DRAFT_SUBTOTAL_RE.search(label):
+                continue
+            prior_v = _draft_item_prior_value(it, st)
+            if not prior_v:
+                continue
+            cls = classify_account("", label)
+            if cls not in DEBIT_NORMAL and cls not in CREDIT_NORMAL:
+                continue  # 'other' — never feed an unclassified line
+            seq += 1
+            amount = round(abs(float(prior_v)), 2)
+            debit_normal = cls in DEBIT_NORMAL
+            row = {"account_code": f"DRF-{seq:03d}", "account_name": label,
+                   "balance": amount if debit_normal else -amount,
+                   "debit": amount if debit_normal else 0.0,
+                   "credit": 0.0 if debit_normal else amount}
+            out.setdefault(_period_key(str(st.get("prior_year") or "prior"),
+                                      str((data or {}).get("period_end") or "")),
+                           []).append(row)
+    return out
+
+
+def prior_trial_balances_from_dataset(data: dict) -> tuple:
+    """({period_key: [prior TB rows]}, [sorted period keys]) for Mode B runs.
+
+    Prefers the trial balance's own prior-year columns (full account-level
+    comparatives); falls back to the draft AFS comparatives when the TB has
+    none. Returns ({}, []) when the snapshot carries no comparatives at all —
+    the caller keeps the old skip behaviour (never fabricates)."""
+    data = data or {}
+    prior = _prior_rows_from_tb_columns(data.get("trial_balance") or [])
+    if not prior:
+        prior = _prior_rows_from_draft_statements(data)
+    pe = str(data.get("period_end") or "")
+    keyed = {_period_key(yr, pe): rows for yr, rows in prior.items()}
+    return keyed, sorted(keyed.keys())
+
+
+# ═════════════════════════════════════════════════════════════════════════════
+# Module extras from supporting schedules (Mode B) — same run #36 follow-up
+# ═════════════════════════════════════════════════════════════════════════════
+# Integrated-mode runs feed the transaction-level tests from the client's
+# modules (extras); external-mode runs returned {} so 17+ data-dependent tests
+# skipped. The uploaded schedules genuinely support SOME of those populations
+# and are bridged here under DEDICATED keys (never masquerading as richer data
+# than they are — an ageing schedule is not an invoice listing, so REV-04 /
+# TX-01 / AR-02 keep their honest skips):
+#
+#   * AR ageing schedule    → "receivable_ageing_invoices"  (AR-01 fallback)
+#   * payroll schedule      → "payroll_schedule_rows"       (PAY-05 fallback)
+#   * stocktake rows        → "inventory_stocktake_lines"   (INV-03 fallback)
+#
+# Tests consuming these keys: AR-01 and PAY-05 gained explicit fallbacks
+# (analytics/tests_modules.py, analytics/tests_payroll.py); INV-03 already
+# reads "inventory_stocktake_lines" as-is.
+
+_AGEING_KIND_RE = re.compile(r"ar_schedule|ageing|aged|debtor", re.I)
+_BUCKET_EXCLUDE_RE = re.compile(r"total|balance|grand|amount due", re.I)
+_CURRENT_RE = re.compile(r"\bcurrent\b|\bnot due\b", re.I)
+_BUCKET_NUM_RE = re.compile(r"\d{1,3}")
+
+
+def receivables_ageing_rows(data: dict) -> list:
+    """AR-ageing schedule rows → {customer, days_past_due, amount} lines.
+
+    'Current / not yet due' buckets become days_past_due 0; day-labelled
+    buckets take the bucket's older bound (conservative for the oldest-balance
+    metric). 'total'/'balance' columns are excluded so balances never
+    double-count with their buckets. Rows without a customer label and the
+    schedule's own total rows are skipped."""
+    out: list = []
+    for ch in schedule_chunks(data):
+        sched = ch.get("schedule") or {}
+        kind = str(ch.get("kind") or "")
+        sheet = str(ch.get("sheet") or "")
+        if not (_AGEING_KIND_RE.search(kind) or _AGEING_KIND_RE.search(sheet)):
+            continue
+        for r in (sched.get("rows") or []):
+            if not isinstance(r, dict):
+                continue
+            customer = (_row_text(r, "customer") or _row_text(r, "debtor")
+                        or _row_text(r, "client") or _row_text(r, "account name"))
+            if not customer or re.search(r"\btotal\b", customer, re.I):
+                continue
+            for k, v in r.items():
+                kl = str(k).lower()
+                if not isinstance(v, (int, float)) or v <= 0:
+                    continue
+                if _BUCKET_EXCLUDE_RE.search(kl):
+                    continue  # the row's own total column
+                if _CURRENT_RE.search(kl):
+                    days = 0
+                else:
+                    nums = _BUCKET_NUM_RE.findall(kl)
+                    # day-labelled buckets ('31 - 60 days', 'over 90', '60'):
+                    # take the OLDER bound so the oldest-balance metric stays
+                    # conservative; headers without any day number are not
+                    # ageing buckets
+                    days = int(nums[-1]) if nums else None
+                if days is None:
+                    continue
+                out.append({"customer": customer,
+                            "days_past_due": days,
+                            "amount": round(float(v), 2),
+                            "source": "document_ar_ageing",
+                            "source_document": ch.get("file_name")})
+    return out
+
+
+def payroll_schedule_rows(data: dict) -> list:
+    """Payroll schedule rows → per-employee lines for PAY-05's headcount.
+
+    Only rows with an employee name/code qualify; identifier fields (id/tax
+    number, bank account) are carried through WHEN the schedule has them so
+    downstream tests can decide honestly — the bridge never invents them."""
+    out: list = []
+    for ch in schedule_chunks(data, "payroll"):
+        sched = ch.get("schedule") or {}
+        for r in (sched.get("rows") or []):
+            if not isinstance(r, dict):
+                continue
+            name = (_row_text(r, "employee name") or _row_text(r, "employee")
+                    or _row_text(r, "staff name") or _row_text(r, "name"))
+            code = _row_text(r, "employee code") or _row_text(r, "staff no") \
+                or _row_text(r, "emp no") or _row_text(r, "payroll no")
+            if not name and not code:
+                continue
+            if re.search(r"\btotal\b", f"{name} {code}", re.I):
+                continue
+            row = {"employee_code": code,
+                   "employee_name": name or code,
+                   "employment_status": "active",
+                   "gross_pay": _row_num(r, "gross"),
+                   "source": "document_payroll_schedule",
+                   "source_document": ch.get("file_name")}
+            for field, needles in (("id_number", ("id number", "national id", "national id no")),
+                                   ("tax_number", ("tax number", "tin", "taxpin")),
+                                   ("bank_account", ("bank account", "account number", "iban"))):
+                v = _row_text(r, *needles)
+                if v:
+                    row[field] = v
+            out.append(row)
+    return out
+
+
+def stocktake_lines(data: dict) -> list:
+    """Inventory schedule rows that carry per-item variance columns →
+    stocktake lines for INV-03. Movement-only schedules (opening/purchases/
+    issues/closing) have no variance columns and yield [] — INV-03 then keeps
+    its honest skip."""
+    out: list = []
+    for ch in schedule_chunks(data, "inventory"):
+        sched = ch.get("schedule") or {}
+        for r in (sched.get("rows") or []):
+            if not isinstance(r, dict):
+                continue
+            item = (_row_text(r, "item") or _row_text(r, "description")
+                    or _row_text(r, "stock code") or _row_text(r, "product"))
+            if not item or re.search(r"\btotal\b", item, re.I):
+                continue
+            vq = _row_num(r, "variance", exclude=("value", "amount"))
+            vv = _row_num(r, "variance", "value")
+            if vv is None:  # explicit None check — 0.0 variances are real data
+                vv = _row_num(r, "variance", "amount")
+            if vq is None and vv is None:
+                continue
+            out.append({"item_id": item,
+                        "variance_qty": vq,
+                        "variance_value": vv,
+                        "source": "document_stocktake",
+                        "source_document": ch.get("file_name")})
+    return out
+
+
+def build_external_extras(data: dict) -> dict:
+    """All schedule-derived module extras for a Mode B run, keyed so the
+    analytical tests can consume them (keys omitted when the snapshot carries
+    no such schedule — tests then keep their clean skips)."""
+    extras: dict = {}
+    ar = receivables_ageing_rows(data)
+    if ar:
+        extras["receivable_ageing_invoices"] = ar
+    payroll = payroll_schedule_rows(data)
+    if payroll:
+        extras["payroll_schedule_rows"] = payroll
+    stock = stocktake_lines(data)
+    if stock:
+        extras["inventory_stocktake_lines"] = stock
+    return extras

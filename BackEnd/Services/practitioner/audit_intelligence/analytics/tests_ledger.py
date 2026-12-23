@@ -32,6 +32,19 @@ def _jdate(j) -> Optional[date]:
         return None
 
 
+def _id_key(v):
+    """Journal id/ref as a lookup key (FIX 2026-12-23, engagement 23 run #36:
+    JE-05 errored with "invalid literal for int()" on every external GL whose
+    journals carry string refs like 'AP-26-0001'). Numeric ids coerce to int
+    so 7 and '7' match; non-numeric refs keep their string form."""
+    if v is None:
+        return None
+    s = str(v).strip()
+    if s.isdigit():
+        return int(s)
+    return s
+
+
 def _journal_amount(j) -> float:
     lines = j.get("lines") or []
     d = sum(_num(l.get("debit")) for l in lines)
@@ -239,12 +252,12 @@ def test_journals_without_description(dataset: dict) -> dict:
 
 def test_quick_reversals(dataset: dict) -> dict:
     tid = "JE-05"
-    by_id = {int(j.get("id") or 0): j for j in dataset.get("journals") or []}
+    by_id = {_id_key(j.get("id")): j for j in dataset.get("journals") or []}
     flagged = []
     for j in dataset.get("journals") or []:
         if not j.get("reversal_of_journal_id"):
             continue
-        orig = by_id.get(int(j["reversal_of_journal_id"] or 0))
+        orig = by_id.get(_id_key(j.get("reversal_of_journal_id")))
         if not orig:
             continue
         d1, d2 = _jdate(orig), _jdate(j)
@@ -386,6 +399,12 @@ def test_dormant_account_activity(dataset: dict, coa_map: dict) -> dict:
 def test_duplicate_invoices(dataset: dict, extras: dict) -> dict:
     tid = "TX-01"
     invoices = extras.get("invoices") or []
+    if not invoices:
+        # FIX 2026-12-23 (run #36 honesty): with no invoice population the old
+        # code fell through to a vacuous "pass" — absent data must read as
+        # information status, never as a satisfactory result.
+        return make_result(tid, "Duplicate sales invoices", "transactions", "skipped",
+                           message="No invoices data available.")
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for inv in invoices:
         amt = round(_num(inv.get("total_amount")), 2)
@@ -433,6 +452,10 @@ def test_duplicate_invoices(dataset: dict, extras: dict) -> dict:
 def test_duplicate_supplier_payments(dataset: dict, extras: dict) -> dict:
     tid = "TX-02"
     payments = extras.get("vendor_payments") or []
+    if not payments:
+        # FIX 2026-12-23 (run #36 honesty): empty population was a vacuous pass
+        return make_result(tid, "Duplicate supplier payments", "transactions", "skipped",
+                           message="No vendor payment data available.")
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for p in payments:
         amt = round(_num(p.get("amount")), 2)

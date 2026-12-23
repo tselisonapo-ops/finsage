@@ -234,17 +234,31 @@ def test_unposted_payroll_runs(dataset: dict, extras: dict) -> dict:
 
 def test_headcount_vs_expense(dataset: dict, classified: dict, extras: dict,
                               prior_classified: Optional[dict]) -> dict:
-    """Headcount change vs payroll expense change consistency."""
+    """Headcount change vs payroll expense change consistency.
+
+    Two accepted headcount sources (FIX 2026-12-23, engagement 23 run #36):
+    the integrated module's employee master (``extras["payroll_employees"]``)
+    or, when no master data exists, the per-employee rows bridged from an
+    uploaded payroll schedule (``extras["payroll_schedule_rows"]``). Schedule
+    rows carry no employment-status history, so every bridged row counts as
+    one active employee — the headcount metric is the schedule's own line
+    count, never an invented master-data field."""
     tid = "PAY-05"
     employees = extras.get("payroll_employees") or []
+    schedule_rows = extras.get("payroll_schedule_rows") or []
     pe = str(dataset.get("period_end") or "")[:10]
     year = pe[:4]
-    if not employees:
+    if not employees and not schedule_rows:
         return make_result(tid, "Headcount vs payroll expense", "payroll", "skipped",
                            message="No employee master data.")
-    active = [e for e in employees
-              if str(e.get("employment_status") or "").lower() in ("active", "employed", "on_payroll")]
+    if employees:
+        active = [e for e in employees
+                  if str(e.get("employment_status") or "").lower() in ("active", "employed", "on_payroll")]
+    else:
+        active = schedule_rows
     metrics = {"active_headcount": len(active)}
+    if not employees:
+        metrics["headcount_source"] = "uploaded payroll schedule"
     if prior_classified:
         pri_payroll = class_total(prior_classified, "payroll")
         cur_payroll = class_total(classified, "payroll")
