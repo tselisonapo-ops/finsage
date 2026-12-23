@@ -159,5 +159,85 @@ class TestApexFY2026Regression(unittest.TestCase):
         self.assertAlmostEqual(rt["gross_cost"], REGISTER_GROSS_COST, places=2)
 
 
+class TestNormaliseExternalJournals(unittest.TestCase):
+    """F6 (run #33 regression, engagement 23): parsed journals from
+    parse_general_ledger_table are NESTED dicts ({"lines": [...]}) — the
+    snapshot normaliser must keep their lines. It read the flat-GL-row schema
+    only, so all 725 snapshot journals became single-line husks (empty
+    account_code, 0.0/0.0 amounts): every ledger test skipped while the
+    GL-balance reconciliation passed vacuously (0 == 0) and the run produced
+    zero findings from a complete dataset. Needs no workbooks."""
+
+    NESTED = [{
+        "id": "AP-26-0001", "date": "2026-03-14", "ref": "AP-26-0001",
+        "description": "Supplier invoice batch", "source": "external_upload",
+        "is_reversal": False,
+        "lines": [
+            {"account_code": "5000", "description": "Materials invoice",
+             "debit": 45_200.5, "credit": 0.0, "source": "external_upload",
+             "source_id": 2},
+            {"account_code": "2100", "description": "Trade creditors",
+             "debit": 0.0, "credit": 45_200.5, "source": "external_upload",
+             "source_id": 3},
+        ],
+    }]
+    TB = [
+        {"account_code": "1000", "account_name": "Bank", "debit": 100.0,
+         "credit": 0.0, "balance": 100.0},
+        {"account_code": "4000", "account_name": "Revenue", "debit": 0.0,
+         "credit": 100.0, "balance": -100.0},
+        # deliberately different from the nested GL net (+45,200.5) so the
+        # per-account consistency check has a real mismatch to report
+        {"account_code": "5000", "account_name": "Materials", "debit": 999.0,
+         "credit": 0.0, "balance": 999.0},
+    ]
+
+    def test_f6_parsed_journal_lines_survive(self):
+        from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
+            _normalise_external_journals)
+        out = {j["ref"]: j for j in _normalise_external_journals(self.NESTED)}
+        self.assertIn("AP-26-0001", out)
+        lines = out["AP-26-0001"]["lines"]
+        self.assertEqual(len(lines), 2, "nested journal lines must not be flattened away")
+        self.assertEqual(lines[0]["account_code"], "5000")
+        self.assertEqual(lines[0]["debit"], 45_200.5)
+        self.assertEqual(lines[1]["credit"], 45_200.5)
+
+    def test_f6_flat_rows_still_group_by_ref(self):
+        from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
+            _normalise_external_journals)
+        flat = [
+            {"id": 1, "ref": "CSV-1", "date": "2026-06-01", "account_code": "1010",
+             "debit": 300.0, "credit": 0.0},
+            {"id": 2, "ref": "CSV-1", "date": "2026-06-01", "account_code": "1000",
+             "debit": 0.0, "credit": 300.0},
+        ]
+        out = _normalise_external_journals(flat)
+        self.assertEqual(len(out), 1)
+        self.assertEqual(len(out[0]["lines"]), 2)
+
+    def test_f6_reconciliation_sums_nested_lines(self):
+        from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
+            reconcile_external_documents)
+        checks = {c["check"]: c for c in
+                  reconcile_external_documents(self.TB, [], self.NESTED, [])["checks"]}
+        self.assertTrue(checks["uploaded_gl_amounts_present"]["ok"])
+        self.assertEqual(checks["uploaded_gl_debit_credit_equality"]["difference"], 0.0)
+        # per-account movements must see the nested lines (5000: net +45200.5)
+        cons = checks.get("uploaded_gl_vs_tb_account_consistency") or {}
+        self.assertGreater(cons.get("mismatch_count", 0) + len(cons.get("mismatches", [])), 0,
+                           "GL movements vs TB balances must be computed from nested lines")
+
+    def test_f6_reconciliation_flags_amountless_gl(self):
+        from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
+            reconcile_external_documents)
+        husks = [{"id": "OPEN", "date": "2026-01-01", "ref": "OPEN",
+                  "lines": [{"account_code": "", "debit": 0.0, "credit": 0.0}]}]
+        checks = {c["check"]: c for c in
+                  reconcile_external_documents(self.TB, [], husks, [])["checks"]}
+        self.assertFalse(checks["uploaded_gl_amounts_present"]["ok"],
+                         "a GL export with rows but no amounts must not pass vacuously")
+
+
 if __name__ == "__main__":
     unittest.main()

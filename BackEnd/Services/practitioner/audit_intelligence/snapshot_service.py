@@ -442,6 +442,22 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
                          "re-parse the documents, then assemble the snapshot.")
 
     tb_agg = _aggregate_tb(tb_rows)
+    # FIX 2026-12-23 (engagement 23): with the assemble date left empty and no
+    # engagement fiscal_year_end, period_end was stored NULL and the DB column
+    # default made it TODAY — the run narrative, BU period_label and
+    # period-sensitive checks then read the wrong date. Infer from the data:
+    # the latest journal date (the GL export runs to period end), else the
+    # latest year in the documents' period labels (→ 31 December).
+    if not period_end:
+        jdates = [str(j.get("date") or "") for j in _normalise_external_journals(gl_rows)]
+        jdates = [d for d in jdates if d[:4].isdigit() and len(d) >= 10]
+        if jdates:
+            period_end = max(jdates)[:10]
+        else:
+            years = [int(y) for y in _PERIOD_YEAR_RE.findall(
+                " ".join(str((d or {}).get("period_label") or "") for d in included_docs))]
+            if years:
+                period_end = f"{max(years)}-12-31"
     recon = reconcile_external_documents(tb_agg, merged_from, gl_rows, fs_texts)
     if recon_warnings:
         recon["warnings"] = recon_warnings  # duplicate / period findings (review §5)
@@ -583,10 +599,50 @@ def _aggregate_tb(tb_rows: list[dict]) -> list[dict]:
 
 
 def _normalise_external_journals(gl_rows: list[dict]) -> list[dict]:
-    """Normalise uploaded GL rows into journal structures the engine understands."""
+    """Normalise uploaded GL data into journal structures the engine understands.
+
+    FIX 2026-12-23 (engagement 23 run #33 — findings-vs-data mismatch): two
+    input shapes arrive here and only one was handled:
+      * ALREADY-PARSED journal dicts (parse_workbook_v2 →
+        parse_general_ledger_table): {"id","date","ref","description",
+        "lines":[{account_code, debit, credit, …}]} — pass through with
+        per-line normalisation. The old code read account_code/debit/credit
+        from the TOP level (absent on journal dicts), so every snapshot
+        journal became a single-line husk with an empty account code and
+        0.0/0.0 amounts — all 725 of them — and every ledger test skipped
+        while the GL-balance reconciliation passed vacuously (0 == 0).
+      * flat GL rows (CSV / legacy path): one dict per line with the fields
+        at the top level — grouped into journals by journal ref, as before.
+    """
     by_ref: dict = {}
-    for r in gl_rows:
+    for r in gl_rows or []:
+        r = r or {}
         ref = str(r.get("journal_ref") or r.get("ref") or r.get("id") or len(by_ref) + 1)
+        lines_in = r.get("lines")
+        if lines_in:
+            # already-parsed journal — keep its lines, never flatten it
+            slot = by_ref.setdefault(ref, {
+                "id": r.get("journal_id") or r.get("id") or ref,
+                "date": str(r.get("date") or r.get("transaction_date") or ""),
+                "ref": ref,
+                "description": r.get("description") or r.get("memo") or "",
+                "source": r.get("source") or "external_upload",
+                "is_reversal": bool(r.get("is_reversal")),
+                "lines": [],
+            })
+            if not slot["date"] and r.get("date"):
+                slot["date"] = str(r.get("date"))
+            for l in (lines_in or []):
+                l = l or {}
+                slot["lines"].append({
+                    "account_code": str(l.get("account_code") or l.get("account") or "").strip(),
+                    "description": l.get("description") or l.get("line_description") or "",
+                    "debit": float(l.get("debit") or 0.0),
+                    "credit": float(l.get("credit") or 0.0),
+                    "source": l.get("source") or "external_upload",
+                    "source_id": l.get("source_id"),
+                })
+            continue
         slot = by_ref.setdefault(ref, {
             "id": r.get("journal_id") or ref,
             "date": str(r.get("date") or r.get("transaction_date") or ""),
@@ -597,7 +653,7 @@ def _normalise_external_journals(gl_rows: list[dict]) -> list[dict]:
             "lines": [],
         })
         slot["lines"].append({
-            "account_code": str(r.get("account_code") or r.get("account") or ""),
+            "account_code": str(r.get("account_code") or r.get("account") or "").strip(),
             "description": r.get("line_description") or "",
             "debit": float(r.get("debit") or 0.0),
             "credit": float(r.get("credit") or 0.0),
@@ -630,18 +686,52 @@ def reconcile_external_documents(tb_rows: list[dict], merged_from: list[dict],
         "difference": round(total_d - total_c, 2),
         "ok": abs(total_d - total_c) < 0.01,
     }]
-    gl_d = round(sum(float(r.get("debit") or 0.0) for r in gl_rows), 2)
-    gl_c = round(sum(float(r.get("credit") or 0.0) for r in gl_rows), 2)
+    # FIX 2026-12-23 (run #33): gl_rows may be nested journal dicts
+    # (parse_general_ledger_table output) whose amounts live in r["lines"] —
+    # reading r.get("debit") at the top level always yielded 0.0, so the GL
+    # balance check passed vacuously (0 == 0) and per-account movements were
+    # all zero. Sum over lines when present, fall back to flat rows.
+    def _gl_amounts(rows) -> tuple:
+        d = c = 0.0
+        for r in rows or []:
+            r = r or {}
+            if r.get("lines"):
+                for l in (r["lines"] or []):
+                    l = l or {}
+                    d += float(l.get("debit") or 0.0)
+                    c += float(l.get("credit") or 0.0)
+            else:
+                d += float(r.get("debit") or 0.0)
+                c += float(r.get("credit") or 0.0)
+        return round(d, 2), round(c, 2)
+
+    gl_d, gl_c = _gl_amounts(gl_rows)
     checks.append({
         "check": "uploaded_gl_debit_credit_equality",
         "difference": round(gl_d - gl_c, 2),
         "ok": abs(gl_d - gl_c) < 0.01,
+    })
+    # a GL export whose rows carry NO amounts must not pass vacuously (0 == 0)
+    checks.append({
+        "check": "uploaded_gl_amounts_present",
+        "difference": round(gl_d + gl_c, 2),
+        "ok": (not gl_rows) or bool(gl_d or gl_c),
     })
 
     # per-account GL movements vs TB balances (cross-document consistency)
     from BackEnd.Services.practitioner.audit_intelligence.ingestion import _text_numbers
     gl_by_account: dict[str, float] = {}
     for r in gl_rows:
+        r = r or {}
+        if r.get("lines"):
+            for l in (r["lines"] or []):
+                l = l or {}
+                acc = str(l.get("account_code") or l.get("account") or "").strip()
+                if not acc:
+                    continue
+                gl_by_account[acc] = gl_by_account.get(acc, 0.0) + \
+                    float(l.get("debit") or 0.0) - float(l.get("credit") or 0.0)
+            continue
         acc = str(r.get("account_code") or r.get("account") or "").strip()
         if not acc:
             continue
