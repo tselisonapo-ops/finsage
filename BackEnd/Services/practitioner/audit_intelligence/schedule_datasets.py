@@ -55,6 +55,25 @@ def _row_text(row: dict, *needles: str) -> str:
     return ""
 
 
+def _first_text(row: dict, *alternatives: str) -> str:
+    """First non-empty value whose header contains ANY of the alternatives
+    (OR semantics — _row_text's needles are AND)."""
+    for alt in alternatives:
+        v = _row_text(row, alt)
+        if v:
+            return v
+    return ""
+
+
+def _first_num(row: dict, *alternatives: str) -> Optional[float]:
+    """_first_text for numeric columns (OR semantics)."""
+    for alt in alternatives:
+        v = _row_num(row, alt)
+        if v is not None:
+            return v
+    return None
+
+
 def _is_land(asset: dict) -> bool:
     # the asset NAME decides ("Land — Ha Thetsane industrial erf" vs
     # "Workshop, offices & stores buildings") — the CLASS column of a mixed
@@ -410,21 +429,61 @@ def _draft_item_prior_value(item: dict, st: dict) -> Optional[float]:
     return None
 
 
+_DRAFT_GP_RE = re.compile(r"\bgross\s+profit\b", re.I)
+_DRAFT_NP_RE = re.compile(
+    r"\bprofit(\s+(and|&)\s+.*\s+comprehensive\s+income)?\s+for\s+the\s+(year|period)\b", re.I)
+
+
+def _draft_prior_subtotals(data: dict) -> dict:
+    """The draft AFS's own PRIOR-year subtotals (gross profit, profit for the
+    year) — the internal yardstick the synthesized prior TB must reconcile to."""
+    out: dict = {}
+    for role, st in _iter_draft_statements(data):
+        if role not in _DRAFT_SOURCE_ROLES or not isinstance(st, dict):
+            continue
+        for it in (st.get("items") or []):
+            if not isinstance(it, dict):
+                continue
+            label = str(it.get("label") or "").strip()
+            if not label:
+                continue
+            prior_v = _draft_item_prior_value(it, st)
+            if prior_v is None:
+                continue
+            if "gross_profit" not in out and _DRAFT_GP_RE.search(label):
+                out["gross_profit"] = float(prior_v)
+            elif "net_profit" not in out and _DRAFT_NP_RE.search(label) \
+                    and not re.search(r"before|prior", label, re.I):
+                out["net_profit"] = float(prior_v)
+    return out
+
+
 def _prior_rows_from_draft_statements(data: dict) -> dict:
     """Prior trial balances synthesized from the draft AFS comparatives
     (source 2 — fallback for TBs without prior-year columns).
 
     Each statement line classified with the engine's own classifier; the
     |prior| value is posted on the class's normal side (DEBIT_NORMAL /
-    CREDIT_NORMAL) so classify_tb nets every class to a positive magnitude."""
+    CREDIT_NORMAL) so classify_tb nets every class to a positive magnitude.
+
+    Guards (engagement 23 run #37 follow-up — the positional column layout of
+    a stacked AFS sheet fed doubled revenue / dropped expense classes into run
+    #37's prior ratios):
+      * a label seen in an earlier accepted statement is skipped (first wins —
+        a line swallowed into two sections must not count twice);
+      * the synthesized rows are class-totalled and RECONCILED to the draft's
+        own prior-year subtotals (gross profit / profit for the year) before
+        they are returned — a mismatch beyond 0.5% rejects the whole fallback
+        ({}), because wrong comparatives are worse than honest skips."""
     from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
         classify_account,
     )
     from BackEnd.Services.practitioner.audit_intelligence.analytics.ratios import (
-        CREDIT_NORMAL, DEBIT_NORMAL,
+        CREDIT_NORMAL, DEBIT_NORMAL, classify_tb, class_total, compute_ratio_set,
     )
     out: dict = {}
     seq = 0
+    seen_labels: set = set()
     for role, st in _iter_draft_statements(data):
         if role not in _DRAFT_SOURCE_ROLES or not isinstance(st, dict):
             continue  # changes-in-equity / notes roles would double-count
@@ -434,12 +493,16 @@ def _prior_rows_from_draft_statements(data: dict) -> dict:
             label = str(it.get("label") or "").strip()
             if not label or _DRAFT_SUBTOTAL_RE.search(label):
                 continue
+            key = re.sub(r"\s+", " ", label.lower())
+            if key in seen_labels:
+                continue  # first wins — never let one line enter two statements
             prior_v = _draft_item_prior_value(it, st)
             if not prior_v:
                 continue
             cls = classify_account("", label)
             if cls not in DEBIT_NORMAL and cls not in CREDIT_NORMAL:
                 continue  # 'other' — never feed an unclassified line
+            seen_labels.add(key)
             seq += 1
             amount = round(abs(float(prior_v)), 2)
             debit_normal = cls in DEBIT_NORMAL
@@ -450,6 +513,21 @@ def _prior_rows_from_draft_statements(data: dict) -> dict:
             out.setdefault(_period_key(str(st.get("prior_year") or "prior"),
                                       str((data or {}).get("period_end") or "")),
                            []).append(row)
+    if out:
+        subtotals = _draft_prior_subtotals(data)
+        if subtotals:
+            rows = next(iter(out.values()))
+            derived = compute_ratio_set(classify_tb(rows, {}, {}))["derived"]
+            tol_gp = max(abs(subtotals.get("gross_profit") or 0.0) * 0.005, 1.0)
+            tol_np = max(abs(subtotals.get("net_profit") or 0.0) * 0.005, 1.0)
+            gp_ok = ("gross_profit" not in subtotals) or (
+                abs((derived.get("gross_profit") or 0.0)
+                    - (subtotals.get("gross_profit") or 0.0)) <= tol_gp)
+            np_ok = ("net_profit" not in subtotals) or (
+                abs((derived.get("net_profit") or 0.0)
+                    - (subtotals.get("net_profit") or 0.0)) <= tol_np)
+            if not (gp_ok and np_ok):
+                return {}  # synthesized comparatives do not reconcile — refuse them
     return out
 
 
@@ -541,11 +619,16 @@ def receivables_ageing_rows(data: dict) -> list:
 
 
 def payroll_schedule_rows(data: dict) -> list:
-    """Payroll schedule rows → per-employee lines for PAY-05's headcount.
+    """Payroll schedule rows → per-employee lines for the payroll tests.
 
     Only rows with an employee name/code qualify; identifier fields (id/tax
     number, bank account) are carried through WHEN the schedule has them so
-    downstream tests can decide honestly — the bridge never invents them."""
+    downstream tests can decide honestly — the bridge never invents them.
+    Pay-amount columns (gross, net, PAYE, pension, months paid, role,
+    department) are carried too so PAY-03's net-pay outlier statistics can run
+    off a summary schedule (engagement 23 run #37 follow-up: the Apex summary
+    carries 106 employees with net pay but no identifier columns — PAY-05 and
+    PAY-03 can therefore analyse it, PAY-01/02 honestly cannot)."""
     out: list = []
     for ch in schedule_chunks(data, "payroll"):
         sched = ch.get("schedule") or {}
@@ -566,41 +649,118 @@ def payroll_schedule_rows(data: dict) -> list:
                    "gross_pay": _row_num(r, "gross"),
                    "source": "document_payroll_schedule",
                    "source_document": ch.get("file_name")}
-            for field, needles in (("id_number", ("id number", "national id", "national id no")),
-                                   ("tax_number", ("tax number", "tin", "taxpin")),
-                                   ("bank_account", ("bank account", "account number", "iban"))):
-                v = _row_text(r, *needles)
-                if v:
+            for field, kind, needles in (
+                    ("id_number", "text", ("id number", "national id", "national id no")),
+                    ("tax_number", "text", ("tax number", "tin", "taxpin")),
+                    ("bank_account", "text", ("bank account", "account number", "iban")),
+                    ("net_pay", "num", ("net pay", "net")),
+                    ("paye", "num", ("paye",)),
+                    ("pension_employee", "num", ("pension employee",)),
+                    ("months_paid", "num", ("months paid", "months")),
+                    ("job_role", "text", ("role", "position", "designation")),
+                    ("department", "text", ("dept", "department", "project"))):
+                if kind == "num":
+                    v = _first_num(r, *needles)
+                else:
+                    v = _first_text(r, *needles)
+                if v not in (None, ""):
                     row[field] = v
             out.append(row)
     return out
 
 
+_COUNT_NO_VARIANCE_RE = re.compile(
+    r"no\s+var|nil|none|agree|no\s+diff|ok\b|balanced", re.I)
+_COUNT_NOT_COUNTED_RE = re.compile(r"not\s+count|no\s+count|n/a|pending|outstanding", re.I)
+_NUM = re.compile(r"(\d[\d,]*(?:\.\d+)?)")
+
+
+def _count_check_variance(text: str):
+    """A 'count check' TEXT column → (variance_value, counted?) for INV-03.
+
+    'Counted - no variance' → (0.0, counted) — a real zero-variance result,
+    not missing data. A numeric variance inside the text ('variance 1,200')
+    → that value. 'Not counted' / blank → (None, False) — excluded honestly."""
+    t = str(text or "").strip()
+    if not t or _COUNT_NOT_COUNTED_RE.search(t):
+        return None, False
+    m = _NUM.search(t.replace(",", ""))
+    if m and not _COUNT_NO_VARIANCE_RE.search(t):
+        try:
+            return round(float(m.group(1)), 2), True
+        except ValueError:
+            return None, False
+    if _COUNT_NO_VARIANCE_RE.search(t):
+        return 0.0, True
+    return None, False
+
+
 def stocktake_lines(data: dict) -> list:
-    """Inventory schedule rows that carry per-item variance columns →
-    stocktake lines for INV-03. Movement-only schedules (opening/purchases/
-    issues/closing) have no variance columns and yield [] — INV-03 then keeps
-    its honest skip."""
+    """Inventory schedule rows that carry per-item variance information →
+    stocktake lines for INV-03. Two accepted shapes: numeric variance columns
+    ('variance qty' / 'variance value'), or a TEXT 'count check' column whose
+    'Counted - no variance' entries are real zero-variance count results
+    (engagement 23 run #37 follow-up: the Apex schedule's counts agree — that
+    is a testable result, not a skip)."""
     out: list = []
     for ch in schedule_chunks(data, "inventory"):
         sched = ch.get("schedule") or {}
         for r in (sched.get("rows") or []):
             if not isinstance(r, dict):
                 continue
-            item = (_row_text(r, "item") or _row_text(r, "description")
-                    or _row_text(r, "stock code") or _row_text(r, "product"))
+            item = (_first_text(r, "item", "description", "category", "stock code", "product")
+                    or _row_text(r, "account name"))
             if not item or re.search(r"\btotal\b", item, re.I):
                 continue
             vq = _row_num(r, "variance", exclude=("value", "amount"))
             vv = _row_num(r, "variance", "value")
             if vv is None:  # explicit None check — 0.0 variances are real data
                 vv = _row_num(r, "variance", "amount")
+            counted = None
             if vq is None and vv is None:
-                continue
+                cc = _first_text(r, "count check", "count result", "physical count",
+                                 "count verification")
+                vv, counted = _count_check_variance(cc)
+                if not counted:
+                    continue
             out.append({"item_id": item,
                         "variance_qty": vq,
                         "variance_value": vv,
+                        "counted": counted if counted is not None else True,
                         "source": "document_stocktake",
+                        "source_document": ch.get("file_name")})
+    return out
+
+
+def inventory_movement_rows(data: dict) -> list:
+    """Inventory movement-schedule rows (opening / purchases / issues /
+    closing per item) for INV-02's movement-integrity fallback.
+
+    A summary schedule is not a transaction ledger, so the negative-stock
+    ledger walk stays unavailable — but the movement ARITHMETIC (opening +
+    purchases − issues = closing per item) is fully testable and the closing
+    balances must stay positive. Rows without the four movement columns are
+    skipped; the schedule's total rows are excluded (totals are recomputed)."""
+    out: list = []
+    for ch in schedule_chunks(data, "inventory"):
+        sched = ch.get("schedule") or {}
+        for r in (sched.get("rows") or []):
+            if not isinstance(r, dict):
+                continue
+            item = (_first_text(r, "item", "description", "category", "stock code", "product")
+                    or _row_text(r, "account name"))
+            if not item or re.search(r"\btotal\b", item, re.I):
+                continue
+            opening = _first_num(r, "opening", "brought forward", "b/f", "opening balance")
+            purchases = _first_num(r, "purchases", "receipts", "purchased")
+            issues = _first_num(r, "issues", "issued", "consumption")
+            closing = _first_num(r, "closing", "closing stock", "closing balance", "c/f")
+            if opening is None and purchases is None and issues is None and closing is None:
+                continue
+            out.append({"item_id": item,
+                        "opening": opening, "purchases": purchases,
+                        "issues": issues, "closing": closing,
+                        "source": "document_inventory_schedule",
                         "source_document": ch.get("file_name")})
     return out
 
@@ -619,4 +779,7 @@ def build_external_extras(data: dict) -> dict:
     stock = stocktake_lines(data)
     if stock:
         extras["inventory_stocktake_lines"] = stock
+    movements = inventory_movement_rows(data)
+    if movements:
+        extras["inventory_movement_rows"] = movements
     return extras

@@ -80,12 +80,26 @@ INDUSTRIES: dict[str, dict] = {
         "label": "Construction & engineering",
         "model": "Recognises revenue over contracts (IFRS 15 stage of completion)",
         "name_keywords": ("construction", "engineering", "civils", "building",
-                          "roads", "contracting"),
+                          "roads", "contracting", "contractor", "contract"),
         "account_keywords": ("contract revenue", "contract asset", "contract work in progress",
-                             "subcontractor", "variation order", "retention"),
+                             "subcontractor", "variation order", "retention",
+                             "site labour", "plant hire", "plant and machinery",
+                             "certificates", "mobilisation"),
         "text_keywords": ("contracts", "projects", "stage of completion", "certificates",
-                          "variations", "cost to complete"),
-        "drivers": ["projects", "headcount", "plant_utilisation"],
+                          "variations", "cost to complete", "contract price",
+                          "revenue recognised", "retention", "mobilisation"),
+        # structural markers that identify an IFRS 15 contractor even when the
+        # generic trading vocabulary (cost of sales / inventory / purchases) is
+        # present — contractors hold materials stores too (run #37 follow-up:
+        # 'cost of sales' + 'inventory' outvoted contract assets/WIP and Apex
+        # Engineering was profiled as retail)
+        "strong_keywords": ("contract asset", "contract liabilities", "unbilled contract",
+                            "contract work in progress", "retention", "variation order",
+                            "stage of completion", "progress certificate", "certificates to date",
+                            "cost to complete", "mobilisation advance", "site labour",
+                            "plant hire", "subcontractor", "contract price",
+                            "revenue recognised", "contracts wip"),
+        "drivers": ["projects", "stock_movements", "headcount", "plant_utilisation"],
     },
     "hospitality": {
         "label": "Hospitality & accommodation",
@@ -198,6 +212,12 @@ OPERATIONAL_DATASETS: dict[str, dict] = {
 }
 
 _NUM = re.compile(r"(\d[\d,\s]*(?:\.\d+)?)")
+
+# trading vocabulary every goods-moving business carries (retail AND
+# construction AND manufacturing) — weak evidence on its own; structural
+# markers (strong_keywords) outvote it (run #37 follow-up: Apex Engineering
+# was profiled retail because 'cost of sales' outvoted its contract assets)
+_GENERIC_TRADE_WORDS = ("cost of sales", "sales", "inventory", "purchases")
 _EMPLOYEE_RE = re.compile(
     r"(\d[\d,\s]*)\s*(?:permanent\s+|full[-\s]?time\s+|casual\s+)?employees?\b", re.I)
 
@@ -222,6 +242,14 @@ def infer_industry(*, revenue_labels: list[str] = None, account_names: list[str]
     """Score each industry against the available signals and return
     {industry, label, confidence, evidence}.
 
+    Weights (review — run #37 follow-up):
+      * strong structural keywords (``strong_keywords``): 0.30 each, capped
+        1.0 — IFRS 15 contract markers etc. identify the business MODEL;
+      * revenue-label keyword hits: 0.35, but only 0.12 when the hit is a
+        GENERIC trading word (cost of sales / sales / inventory / purchases —
+        every goods-moving business carries those, contractors and
+        manufacturers included);
+      * account/sheet/text hits keep the original weights.
     Confidence bands: >= 0.45 high (auditor can rely on the inference, still
     confirms), 0.2-0.45 medium (confirm with the client), < 0.2 low → 'general'.
     """
@@ -236,14 +264,25 @@ def infer_industry(*, revenue_labels: list[str] = None, account_names: list[str]
         if key == "general":
             continue
         score, ev = 0.0, []
+        strong = spec.get("strong_keywords") or ()
         for label in revenue_labels:
+            if any(kw in label for kw in strong):
+                score += 0.30
+                ev.append(f"revenue line '{label.strip()}' carries a structural "
+                          f"{key} marker")
+                continue
             for kw in spec["name_keywords"] + spec["account_keywords"]:
                 if kw in label:
-                    score += 0.35
+                    score += 0.12 if kw in _GENERIC_TRADE_WORDS else 0.35
                     ev.append(f"revenue line '{label.strip()}' mentions '{kw}'")
                     break
         hits = 0
         for name in account_names:
+            if any(kw in name for kw in strong):
+                hits += 2  # strong markers count double toward the cap
+                if hits <= 6:
+                    ev.append(f"account '{name.strip()}' carries a structural {key} marker")
+                continue
             for kw in spec["account_keywords"]:
                 if kw in name:
                     hits += 1
@@ -253,6 +292,11 @@ def infer_industry(*, revenue_labels: list[str] = None, account_names: list[str]
         score += min(0.5, hits * 0.08)
         hits = 0
         for name in sheet_names:
+            if any(kw in name for kw in strong):
+                hits += 2
+                if hits <= 6:
+                    ev.append(f"sheet '{name.strip()}' matches a structural {key} marker")
+                continue
             for kw in spec["name_keywords"] + spec["account_keywords"]:
                 if kw in name:
                     hits += 1
@@ -261,7 +305,7 @@ def infer_industry(*, revenue_labels: list[str] = None, account_names: list[str]
                     break
         score += min(0.4, hits * 0.15)
         thits = 0
-        for kw in spec["text_keywords"]:
+        for kw in tuple(strong) + tuple(spec["text_keywords"]):
             if kw in text_l:
                 thits += 1
                 if thits <= 3:

@@ -355,7 +355,8 @@ def _build_library() -> list:
         return None, "", "awaiting_information"
 
     rel("REL-05", "Cost of sales vs units sold and unit costs", "cost_of_sales",
-        ("units_sold", "stock_movements"), ["retail", "manufacturing"], expect_cos,
+        ("units_sold", "stock_movements"), ["retail", "manufacturing", "construction"],
+        expect_cos,
         ["Purchase price movements (input cost inflation).",
          "Wastage, shrinkage or obsolescence above normal levels.",
          "Stock adjustments not reflected in unit records.",

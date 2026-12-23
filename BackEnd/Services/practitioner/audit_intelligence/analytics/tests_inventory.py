@@ -33,11 +33,88 @@ def _signed_qty(tx_type: str, qty: float) -> float:
 
 
 def test_negative_stock(dataset: dict, extras: dict) -> dict:
-    """Items whose cumulative movement goes negative — a valuation red flag."""
+    """Items whose cumulative movement goes negative — a valuation red flag.
+
+    Transaction-ledger population (``inventory_tx_lines`` + ``inventory_tx``)
+    walks the perpetual ledger. When no ledger exists, an uploaded movement
+    schedule (``inventory_movement_rows``: opening / purchases / issues /
+    closing per item — engagement 23 run #37 follow-up) is reconciled instead:
+    opening + purchases − issues must equal closing per item and closing
+    balances must stay positive. A summary cannot show intra-year negative
+    dips, so the schedule path says so in its metrics (source honesty)."""
     tid = "INV-02"
     lines = extras.get("inventory_tx_lines") or []
     txs = {t.get("id"): t for t in (extras.get("inventory_tx") or [])}
     if not lines or not txs:
+        movements = extras.get("inventory_movement_rows") or []
+        if movements:
+            mismatches, negative_closing = [], []
+            t_open = t_pur = t_iss = t_close = 0.0
+            for r in movements:
+                op = _num(r.get("opening"))
+                pu = _num(r.get("purchases"))
+                is_ = _num(r.get("issues"))
+                cl = _num(r.get("closing"))
+                t_open += op or 0.0; t_pur += pu or 0.0
+                t_iss += is_ or 0.0; t_close += cl or 0.0
+                if cl is not None and cl < -0.0001:
+                    negative_closing.append({"item_id": r.get("item_id"), "closing": cl})
+                known = [v for v in (op, pu, is_, cl) if v is not None]
+                if len(known) == 4 and abs((op + pu - is_) - cl) > 0.01:
+                    mismatches.append({"item_id": r.get("item_id"),
+                                       "expected_closing": round(op + pu - is_, 2),
+                                       "reported_closing": cl})
+            metrics = {"items_checked": len(movements),
+                       "arithmetic_mismatches": len(mismatches),
+                       "negative_closing_items": len(negative_closing),
+                       "total_opening": round(t_open, 2), "total_purchases": round(t_pur, 2),
+                       "total_issues": round(t_iss, 2), "total_closing": round(t_close, 2),
+                       "source": "uploaded inventory movement schedule",
+                       "limitation": "per-transaction negative-stock walk needs the "
+                                    "perpetual stock ledger"}
+            if mismatches or negative_closing:
+                sev = "high" if len(mismatches) + len(negative_closing) > 3 else "medium"
+                impact = sum(abs(m["expected_closing"] - m["reported_closing"])
+                             for m in mismatches)
+                return make_result(
+                    tid, "Negative inventory movements", "inventory", "flag", sev, metrics,
+                    message=f"{len(mismatches)} item(s) fail the movement arithmetic "
+                            f"(opening + purchases − issues = closing) and "
+                            f"{len(negative_closing)} closing balance(s) are negative "
+                            "in the uploaded schedule.",
+                    sample_size=len(mismatches) + len(negative_closing),
+                    details={"mismatches": mismatches[:15], "negative": negative_closing[:15]},
+                    finding=finding_payload(
+                        tid, "Inventory movement schedule does not reconcile", "inventory",
+                        sev,
+                        f"The uploaded inventory schedule fails its own movement arithmetic "
+                        f"on {len(mismatches)} item(s) (value impact {impact:,.2f}) and "
+                        f"carries {len(negative_closing)} negative closing balance(s). "
+                        "Movement errors flow straight into the inventory valuation.",
+                        period_label=str(dataset.get("period_end") or ""),
+                        financial_impact=round(impact, 2),
+                        supporting_figures=metrics,
+                        source_refs=[{"source_table": "document_inventory_schedule",
+                                      "source_id": None,
+                                      "document_ref": m["item_id"]}
+                                     for m in (mismatches + negative_closing)[:5]],
+                        assertions=["existence", "valuation", "accuracy"],
+                        isa_refs=ISA_INV,
+                        suggested_procedures=[
+                            "Re-perform the movement reconciliation for the flagged items.",
+                            "Trace the disputed closing balances to count sheets.",
+                            "Obtain the perpetual stock ledger for transaction-level testing.",
+                        ],
+                        missing_evidence="Perpetual stock ledger, count sheets.",
+                        alternative_explanations=["Timing differences between postings.",
+                                                  "Unrecorded returns or write-offs."],
+                        ai_confidence=60.0))
+            return make_result(tid, "Negative inventory movements", "inventory", "pass",
+                               metrics=metrics,
+                               message=f"Movement arithmetic agrees for all "
+                                       f"{len(movements)} scheduled items and no closing "
+                                       "balance is negative (uploaded schedule; the "
+                                       "per-transaction ledger walk needs the stock ledger).")
         return make_result(tid, "Negative inventory movements", "inventory", "skipped",
                            message="No stock movement data.")
     balance: dict = defaultdict(float)
@@ -145,7 +222,9 @@ def test_unit_cost_anomalies(dataset: dict, extras: dict) -> dict:
     txs = {t.get("id"): t for t in (extras.get("inventory_tx") or [])}
     if not lines:
         return make_result(tid, "Unit cost anomalies", "inventory", "skipped",
-                           message="No stock movement data.")
+                           message="No stock movement data — unit-cost testing needs "
+                                   "per-receipt quantities and costs (the perpetual stock "
+                                   "ledger); a movement summary cannot support it.")
     by_item: dict = defaultdict(list)
     for ln in lines:
         tx = txs.get(ln.get("tx_id")) or {}

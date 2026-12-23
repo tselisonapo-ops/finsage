@@ -22,12 +22,32 @@ ISA_PAYROLL = [{"standard": "ISA 500", "reference": "par. 8-10",
 
 def test_duplicate_employee_identifiers(dataset: dict, extras: dict) -> dict:
     """Ghost-employee indicator: same national ID / tax number / email on
-    multiple employee records."""
+    multiple employee records.
+
+    Two accepted populations (engagement 23 run #37 follow-up): the employee
+    master (``extras["payroll_employees"]``), or — when the master is absent —
+    per-employee rows bridged from an uploaded payroll schedule
+    (``extras["payroll_schedule_rows"]``) PROVIDED the schedule carries
+    identifier columns. A summary schedule with names and amounts only has
+    nothing to dedupe, so it skips with the missing columns named (a large
+    headcount is not identifier evidence — 'too small' was the wrong story)."""
     tid = "PAY-01"
     employees = extras.get("payroll_employees") or []
+    source = "payroll_employees"
     if len(employees) < 5:
-        return make_result(tid, "Duplicate employee identifiers", "payroll", "skipped",
-                           message="Payroll master data too small to test.")
+        schedule_rows = extras.get("payroll_schedule_rows") or []
+        have_ids = [e for e in schedule_rows
+                    if any(e.get(f) for f in ("id_number", "tax_number", "email", "bank_account"))]
+        if len(have_ids) < 5:
+            n = len(schedule_rows)
+            return make_result(tid, "Duplicate employee identifiers", "payroll", "skipped",
+                               metrics={"schedule_employee_rows": n} if n else None,
+                               message="Payroll population carries no employee identifier "
+                                       "columns (national ID / tax number / email / bank "
+                                       "account) — obtain the employee master or a payroll "
+                                       "register with identifiers to test ghost-employee "
+                                       "indicators.")
+        employees, source = have_ids, "uploaded payroll schedule"
     fields = ("id_number", "tax_number", "email")
     dupes: dict[str, list] = {}
     for f in fields:
@@ -43,7 +63,8 @@ def test_duplicate_employee_identifiers(dataset: dict, extras: dict) -> dict:
                     "employee_id": g.get("id"), "employee_no": g.get("employee_no"),
                     "name": f"{g.get('first_name') or ''} {g.get('last_name') or ''}".strip(),
                 } for g in group[:5]]
-    metrics = {"employee_count": len(employees), "duplicate_identifier_groups": len(dupes)}
+    metrics = {"employee_count": len(employees), "duplicate_identifier_groups": len(dupes),
+               "identifier_source": source}
     if dupes:
         sev = "high" if len(dupes) >= 5 else "medium"
         return make_result(
@@ -77,12 +98,28 @@ def test_duplicate_employee_identifiers(dataset: dict, extras: dict) -> dict:
 
 
 def test_shared_bank_accounts(dataset: dict, extras: dict) -> dict:
-    """One bank account paid for multiple employees — classic ghost-employee pattern."""
+    """One bank account paid for multiple employees — classic ghost-employee pattern.
+
+    Employee-bank rows from an uploaded payroll schedule (the bridge carries
+    ``bank_account`` WHEN the schedule has such a column) are accepted as a
+    fallback population; a summary schedule with no bank column skips with
+    that stated, not as a generic 'no data'."""
     tid = "PAY-02"
     accounts = extras.get("payroll_bank_accounts") or []
+    source = "payroll_bank_accounts"
     if not accounts:
+        schedule_rows = extras.get("payroll_schedule_rows") or []
+        accounts = [{"employee_id": r.get("employee_code") or r.get("employee_name"),
+                     "account_number": r.get("bank_account")}
+                    for r in schedule_rows if r.get("bank_account")]
+        source = "uploaded payroll schedule"
+    if not accounts:
+        n = len(extras.get("payroll_schedule_rows") or [])
         return make_result(tid, "Shared bank accounts", "payroll", "skipped",
-                           message="No employee bank account data.")
+                           metrics={"schedule_employee_rows": n} if n else None,
+                           message="No employee bank account data — the uploaded payroll "
+                                   "schedule carries no bank-account column; obtain the "
+                                   "payroll payment register or employee bank mandate list.")
     by_acc: dict[str, list] = defaultdict(list)
     for a in accounts:
         acc = str(a.get("account_number") or "").strip()
@@ -90,7 +127,8 @@ def test_shared_bank_accounts(dataset: dict, extras: dict) -> dict:
             continue
         by_acc[acc].append(a.get("employee_id"))
     shared = {k: v for k, v in by_acc.items() if len(set(v)) >= 2}
-    metrics = {"bank_account_records": len(accounts), "shared_accounts": len(shared)}
+    metrics = {"bank_account_records": len(accounts), "shared_accounts": len(shared),
+               "account_source": source}
     if shared:
         sev = "high" if len(shared) >= 5 else "medium"
         sample = [{"account_number_tail": k[-4:], "employee_ids": v[:8]}
@@ -125,13 +163,64 @@ def test_shared_bank_accounts(dataset: dict, extras: dict) -> dict:
 
 
 def test_net_pay_outliers(dataset: dict, extras: dict) -> dict:
-    """Statistical outliers in per-employee net pay within the final payroll run."""
+    """Statistical outliers in per-employee net pay within the final payroll run.
+
+    An uploaded payroll schedule's NET PAY column is an accepted fallback
+    population (engagement 23 run #37 follow-up): a summary with 100+
+    per-employee net amounts supports the same z-score / IQR screen, flagged
+    as schedule-sourced in the metrics. Run-level data still takes priority."""
     tid = "PAY-03"
     run_emps = extras.get("payroll_run_employees") or []
     runs = extras.get("payroll_runs") or []
+    schedule_rows = [r for r in (extras.get("payroll_schedule_rows") or [])
+                     if _num(r.get("net_pay")) > 0]
     if not run_emps or not runs:
+        if len(schedule_rows) >= 10:
+            pays = [(r.get("employee_code") or r.get("employee_name"), _num(r.get("net_pay")))
+                    for r in schedule_rows]
+            run_id = "schedule"
+            pairs = z_scores([p for _, p in pays])
+            bounds = iqr_bounds([p for _, p in pays])
+            flagged = []
+            for (emp, val), (val_, z) in zip(pays, pairs):
+                iqr_out = bounds and (val > bounds["upper"] or val < bounds["lower"])
+                if abs(z) >= 3.0 or iqr_out:
+                    flagged.append((emp, val, z))
+            metrics = {"run_id": run_id, "employees_paid": len(pays), "outliers": len(flagged),
+                       "method": "z_score_ge_3_or_tukey_iqr",
+                       "net_pay_source": "uploaded payroll schedule"}
+            if flagged:
+                sev = "medium"
+                sample = [{"employee": e, "net_pay": round(v, 2), "z_score": round(z, 2)}
+                          for e, v, z in flagged[:10]]
+                return make_result(
+                    tid, "Net pay outliers", "payroll", "flag", sev, metrics,
+                    message=f"{len(flagged)} employee(s) with net pay 3+ standard deviations "
+                            "from the schedule mean (population: uploaded payroll summary).",
+                    sample_size=len(flagged),
+                    details={"outliers": sample},
+                    finding=finding_payload(
+                        tid, "Statistical outliers in payroll net pay", "payroll", sev,
+                        f"{len(flagged)} employee(s) in the uploaded payroll summary receive "
+                        "net pay more than three standard deviations from the mean. Outliers "
+                        "may reflect legitimate seniority, bonuses or the ghost-employee "
+                        "pattern — verify against contracts and approvals.",
+                        period_label=str(dataset.get("period_end") or ""),
+                        supporting_figures=metrics,
+                        source_refs=[{"source_table": "document_payroll_schedule",
+                                      "source_id": None, "document_ref": e}
+                                     for e, _, _ in flagged[:5]],
+                        assertions=["occurrence", "accuracy"],
+                        isa_refs=ISA_PAYROLL,
+                        suggested_procedures=["Verify the flagged employees' contracts and pay approvals."],
+                        alternative_explanations=["Executive remuneration or contractual bonuses.",
+                                                  "Overtime-heavy roles in the period."],
+                        ai_confidence=55.0))
+            return make_result(tid, "Net pay outliers", "payroll", "pass", metrics=metrics,
+                               message="Net pay distribution shows no statistical outliers "
+                                       "(population: uploaded payroll summary).")
         return make_result(tid, "Net pay outliers", "payroll", "skipped",
-                           message="No payroll run data.")
+                           message="No payroll run or schedule net-pay population.")
     pe = str(dataset.get("period_end") or "")[:10]
     run_id = None
     for r in sorted(runs, key=lambda x: str(x.get("period_end") or ""), reverse=True):
@@ -191,7 +280,9 @@ def test_unposted_payroll_runs(dataset: dict, extras: dict) -> dict:
     runs = extras.get("payroll_runs") or []
     if not runs:
         return make_result(tid, "Unposted payroll runs", "payroll", "skipped",
-                           message="No payroll run data.")
+                           message="No payroll run data — run-level posting cannot be "
+                                   "tested from a summary schedule; obtain the payroll "
+                                   "module runs or the payroll journal batch.")
     pe = str(dataset.get("period_end") or "")[:10]
     year = pe[:4]
     in_year = [r for r in runs if str(r.get("period_end") or "")[:4] == year]

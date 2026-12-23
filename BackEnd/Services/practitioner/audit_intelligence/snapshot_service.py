@@ -150,6 +150,47 @@ DOCUMENT_TYPE_LABELS = {
 
 _PERIOD_YEAR_RE = re.compile(r"(20\d{2})")
 
+# explicit period-end dates in labels / file names: '31Dec2026', '31 Dec 26',
+# '2026-12-31', '31-12-2026' — the reporting date the client names, preferred
+# over the GL's last posting date (run #37 follow-up)
+_EXPLICIT_DATE_RE = re.compile(
+    r"(?:(20\d{2})-(\d{2})-(\d{2})"
+    r"|(?<![0-9])(\d{1,2})\s*(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s*(\d{2,4})"
+    r"|(?<![0-9])(\d{1,2})-(\d{2})-(20\d{2}))", re.I)
+_MONTHS = {"jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6, "jul": 7,
+           "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12}
+
+
+def _explicit_period_dates(docs: list) -> list:
+    """Explicit period-end dates ('31Dec2026' in a schedule file name, an ISO
+    date in a period label) found across the snapshot's documents, as ISO
+    strings. Only plausible period ENDS are kept (day >= 15 — a reporting
+    date late in its month, avoiding day-of-posting noise)."""
+    out: list = []
+    for d in (docs or []):
+        blob = f"{(d or {}).get('period_label') or ''} {(d or {}).get('file_name') or ''}"
+        for m in _EXPLICIT_DATE_RE.finditer(blob):
+            y = mo = dy = None
+            if m.group(1):
+                y, mo, dy = int(m.group(1)), int(m.group(2)), int(m.group(3))
+            elif m.group(5):
+                dy, mo, y = int(m.group(4)), _MONTHS.get(m.group(5).lower()), int(m.group(6))
+                if y < 100:
+                    y += 2000
+            else:
+                dy, mo, y = int(m.group(7)), int(m.group(8)), int(m.group(9))
+            if not y or not mo or not dy or not (1 <= mo <= 12) or not (1 <= dy <= 31):
+                continue
+            if dy < 15:
+                continue  # a reporting date sits late in its month
+            try:
+                from datetime import date as _d
+                _d(y, mo, dy)
+            except ValueError:
+                continue
+            out.append(f"{y:04d}-{mo:02d}-{dy:02d}")
+    return out
+
 
 def _doc_period_year(doc: dict) -> Optional[int]:
     years = _PERIOD_YEAR_RE.findall(str((doc or {}).get("period_label") or ""))
@@ -449,15 +490,24 @@ def create_external_snapshot(firm_company_id: int, engagement: dict, actor: int,
     # the latest journal date (the GL export runs to period end), else the
     # latest year in the documents' period labels (→ 31 December).
     if not period_end:
-        jdates = [str(j.get("date") or "") for j in _normalise_external_journals(gl_rows)]
-        jdates = [d for d in jdates if d[:4].isdigit() and len(d) >= 10]
-        if jdates:
-            period_end = max(jdates)[:10]
+        # run #37 follow-up: the GL's last posting date is NOT the period end
+        # (an export through 23 December on a 31-December year end shifted the
+        # reporting date). Prefer an explicit date in the documents' period
+        # labels / file names ('31Dec2026', '31 Dec 26', '2026-12-31'), then
+        # the latest journal date, then the latest period-label year.
+        explicit = _explicit_period_dates(included_docs)
+        if explicit:
+            period_end = max(explicit)
         else:
-            years = [int(y) for y in _PERIOD_YEAR_RE.findall(
-                " ".join(str((d or {}).get("period_label") or "") for d in included_docs))]
-            if years:
-                period_end = f"{max(years)}-12-31"
+            jdates = [str(j.get("date") or "") for j in _normalise_external_journals(gl_rows)]
+            jdates = [d for d in jdates if d[:4].isdigit() and len(d) >= 10]
+            if jdates:
+                period_end = max(jdates)[:10]
+            else:
+                years = [int(y) for y in _PERIOD_YEAR_RE.findall(
+                    " ".join(str((d or {}).get("period_label") or "") for d in included_docs))]
+                if years:
+                    period_end = f"{max(years)}-12-31"
     recon = reconcile_external_documents(tb_agg, merged_from, gl_rows, fs_texts)
     if recon_warnings:
         recon["warnings"] = recon_warnings  # duplicate / period findings (review §5)
