@@ -421,7 +421,8 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         run_summary["preliminary_analytics"] = outcome.get("preliminary_analytics")
         run_summary["business_profile"] = outcome.get("business_profile")
         run_summary["relationship_analysis"] = outcome.get("relationship_analysis")
-
+        
+        results = outcome.get("results") or []
         # persist: results + findings joined to the run (transactional)
         if db_service is not None:
             with db_service.transaction() as (conn, cur):
