@@ -139,10 +139,16 @@ def _external_snapshot_stale(firm_cid: int, engagement_id: int, snapshot: dict) 
     FIX 2026-12-23 (findings-vs-data mismatch, engagement 23 run #31): the
     document centre showed 12 parsed workbooks while the snapshot's data_json
     held no trial_balance / journals / schedules — the snapshot had been
-    assembled before those documents existed. Two detection layers:
+    assembled before those documents existed. Three detection layers:
       1. dataset presence: the snapshot's record_counts say 0 trial-balance
          accounts / <5 journals although parsed TB/GL documents are active;
-      2. recency: any active document was updated after the snapshot was
+      2. dataset VALUE integrity (engagement 23 run #35): record_counts look
+         complete (61 TB accounts, 725 journals) but the stored journals are
+         empty husks — every line carries an empty account_code and 0.0/0.0
+         amounts (the pre-fix _normalise_external_journals flattened nested
+         parser journals). A GL document is active yet the snapshot's journal
+         lines total ZERO — no ledger test can ever run on it.
+      3. recency: any active document was updated after the snapshot was
          assembled (uploads, re-parses and updates all bump updated_at).
     Returns (stale, reason) — the reason is recorded on the run row's params.
     """
@@ -174,6 +180,25 @@ def _external_snapshot_stale(firm_cid: int, engagement_id: int, snapshot: dict) 
         return True, "snapshot has no trial balance although a parsed TB document is active"
     if has_gl_doc and snap_gl < 5:
         return True, "snapshot has no journals although a parsed GL document is active"
+    if has_gl_doc and snap_gl:
+        # husk detection: journals present in the counts but amountless in the
+        # data_json — the snapshot was assembled by the pre-fix normaliser
+        try:
+            import json  # module scope has no json import; parse the DB row locally
+            dj = snapshot.get("data_json")
+            if isinstance(dj, str):
+                dj = json.loads(dj or "{}")
+            journals = (dj or {}).get("journals") or []
+            total = 0.0
+            for j in journals:
+                for l in (j.get("lines") or []):
+                    total += float(l.get("debit") or 0.0) + float(l.get("credit") or 0.0)
+            if not total:
+                return True, ("snapshot journals carry no account codes or amounts "
+                              "(assembled by the pre-fix normaliser) although a parsed "
+                              "GL document is active — rebuilding")
+        except Exception:
+            pass
     snap_built = str(snapshot.get("created_at") or "")
     newest_doc = max(str(d.get("updated_at") or d.get("created_at") or "") for d in active)
     if snap_built and newest_doc and newest_doc > snap_built:
