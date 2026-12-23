@@ -133,6 +133,54 @@ def _fy_start(period_end):
         return str(period_end)
 
 
+def _external_snapshot_stale(firm_cid: int, engagement_id: int, snapshot: dict) -> tuple:
+    """True when a Mode B snapshot predates the engagement's parsed documents.
+
+    FIX 2026-12-23 (findings-vs-data mismatch, engagement 23 run #31): the
+    document centre showed 12 parsed workbooks while the snapshot's data_json
+    held no trial_balance / journals / schedules — the snapshot had been
+    assembled before those documents existed. Two detection layers:
+      1. dataset presence: the snapshot's record_counts say 0 trial-balance
+         accounts / <5 journals although parsed TB/GL documents are active;
+      2. recency: any active document was updated after the snapshot was
+         assembled (uploads, re-parses and updates all bump updated_at).
+    Returns (stale, reason) — the reason is recorded on the run row's params.
+    """
+    try:
+        from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
+            classify_document)
+    except Exception:
+        return False, ""
+    docs = ai_data.list_documents(firm_cid, engagement_id) or []
+    active = [d for d in docs
+              if d.get("is_active") and not d.get("archived") and d.get("id")]
+    if not active:
+        return False, ""
+    kinds = []
+    for d in active:
+        try:
+            kinds.append((classify_document(d) or {}).get("kind"))
+        except Exception:
+            continue
+    has_tb_doc = any(k in ("tb", "tb_gl") for k in kinds)
+    has_gl_doc = any(k in ("gl", "tb_gl") for k in kinds)
+    counts = snapshot.get("record_counts") or {}
+    try:
+        snap_tb = int(counts.get("trial_balance_accounts") or 0)
+        snap_gl = int(counts.get("journals") or 0)
+    except (TypeError, ValueError):
+        snap_tb, snap_gl = 0, 0
+    if has_tb_doc and snap_tb == 0:
+        return True, "snapshot has no trial balance although a parsed TB document is active"
+    if has_gl_doc and snap_gl < 5:
+        return True, "snapshot has no journals although a parsed GL document is active"
+    snap_built = str(snapshot.get("created_at") or "")
+    newest_doc = max(str(d.get("updated_at") or d.get("created_at") or "") for d in active)
+    if snap_built and newest_doc and newest_doc > snap_built:
+        return True, "documents changed after the snapshot was assembled"
+    return False, ""
+
+
 # ── Defensive schema ensure (once per firm per process) ──────────────────────
 # ensure_company_schema provisions the audit_ai_* tables, and api_server runs
 # ensure_audit_intelligence_schema lazily per firm — but a run must never fail
@@ -208,6 +256,32 @@ def execute_run(firm_cid: int, engagement: dict, actor: int, *,
     if not snapshot:
         raise ValueError("No data snapshot available for this engagement — create one first.")
 
+    # FIX 2026-12-23 (findings-vs-data mismatch): a Mode B run must never
+    # analyse a snapshot assembled BEFORE the engagement's documents were
+    # uploaded/parsed — the engine then sees an empty dataset (all financial
+    # tests skip, only BU findings persist) while every document reads
+    # "parsed". Detect staleness and rebuild the snapshot from the active
+    # parsed documents; any failure falls back to the previous behaviour.
+    _rebuild_note = None
+    if (snapshot.get("mode") or mode) == "external":
+        try:
+            _stale, _why = _external_snapshot_stale(firm_cid, engagement_id, snapshot)
+            if _stale:
+                from BackEnd.Services.practitioner.audit_intelligence.snapshot_service import (
+                    create_external_snapshot)
+                _doc_ids = [d.get("id") for d in
+                            (ai_data.list_documents(firm_cid, engagement_id) or [])
+                            if d.get("is_active") and not d.get("archived") and d.get("id")]
+                if _doc_ids:
+                    snapshot = create_external_snapshot(
+                        firm_cid, engagement, actor,
+                        period_end=(snapshot.get("period_end")
+                                    or engagement.get("fiscal_year_end")),
+                        document_ids=_doc_ids)
+                    _rebuild_note = _why
+        except Exception:
+            pass  # auto-rebuild is additive — never block the run
+
     run_id = ai_data.create_run(firm_cid, engagement_id, {
         "snapshot_id": snapshot.get("id"),
         "mode": snapshot.get("mode") or mode,
@@ -217,6 +291,7 @@ def execute_run(firm_cid: int, engagement: dict, actor: int, *,
         "params": {
             "comparative_granularity": comparative_granularity or None,
             "non_financial_indicators": int(len(non_financial_indicators or [])),
+            "snapshot_autorebuild": _rebuild_note,
         },
     }, actor)
 
@@ -421,7 +496,10 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         run_summary["preliminary_analytics"] = outcome.get("preliminary_analytics")
         run_summary["business_profile"] = outcome.get("business_profile")
         run_summary["relationship_analysis"] = outcome.get("relationship_analysis")
-        
+
+        # FIX 2026-12-23 (production, run #30): the persist block below reads a
+        # bare `results` name that was never assigned — the engine returns the
+        # test rows under outcome["results"].
         results = outcome.get("results") or []
         # persist: results + findings joined to the run (transactional)
         if db_service is not None:
