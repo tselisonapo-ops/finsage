@@ -256,11 +256,18 @@ def ai_runs(cid: int):
             return denied
         if request.method == "GET":
             return _json_ok({"runs": ai_data.list_runs(cid, engagement_id)})
+        # Runs are ASYNC by default (2026-12-23): the POST returns the queued
+        # run immediately and the worker executes it in the background — a run
+        # holds no HTTP worker for minutes and the frontend polls the run row
+        # for stage/progress (see aar_ai_screens.js aiWatchRun). Explicit
+        # escape hatches: body {"sync": true} or {"async": false} restores the
+        # old blocking behaviour (kept for CLI scripts / tests).
+        sync_requested = bool(body.get("sync")) or body.get("async") is False
         run = execute_run(
             cid, eng, _actor(payload),
             snapshot_id=body.get("snapshot_id") or None,
             module_set=body.get("module_set") or None,
-            async_mode=bool(body.get("async") or False),
+            async_mode=not sync_requested,
             comparative_granularity=(
                 body.get("comparative_granularity")
                 if body.get("comparative_granularity") in ("monthly", "quarterly", "fy")
@@ -273,7 +280,7 @@ def ai_runs(cid: int):
         actor = _actor(payload)
         _audit_aar(cid, actor, "run_ai_analysis", ENTITY, run.get("id"),
                    entity_ref=f"engagement={engagement_id},snapshot={run.get('snapshot_id')}",
-                   after={"status": run.get("status")},
+                   after={"status": run.get("status"), "stage": run.get("stage")},
                    message="AI audit analysis run initiated")
         return _json_ok({"run": run}, 201)
     except ValueError as e:

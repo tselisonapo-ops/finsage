@@ -1,4 +1,4 @@
-"""FinSage AI Audit Intelligence — AI reasoning layer (Phase 10).
+"""FinSage AI Audit Intelligence — AI reasoning layer (Phase 10, hardened).
 
 Provider abstraction (plan §10.6): the analytical engine never hardcodes a
 provider. Two implementations ship:
@@ -11,16 +11,39 @@ provider. Two implementations ship:
   client datasets, never personal data) and its output is clearly marked as AI
   interpretation. Any failure falls back to the rule-based provider.
 
+Hardening (2026-12-23 — see AI Flow Improvement Review, findings F-04..F-06,
+F-08):
+
+* RETRY: every chat call retries transient failures (timeouts, connection
+  errors, HTTP 429/5xx) with exponential backoff + jitter, honouring
+  Retry-After. A hard per-attempt timeout still applies.
+* CIRCUIT BREAKER: a per-run breaker stops calling the model after N
+  consecutive failures — the rest of the run falls back to rule-based text
+  immediately instead of paying the timeout for every finding. The run row
+  records ai_status='circuit_open' so the UI can show an honest banner.
+* STRUCTURED OUTPUT: explanations are requested as strict JSON
+  ({explanation, alternative_explanations, suggested_next_step, confidence}),
+  parsed tolerantly (fences stripped, outermost braces extracted) and
+  validated; malformed output gets ONE retry, then the rule-based fallback.
+* MODEL CONFIDENCE: the model self-assesses confidence (0..1); it is stored in
+  ai_confidence with ai_confidence_source='model' so it is never confused with
+  the deterministic rating proxy (ai_confidence_source='indicator').
+* BATCHING: explain_findings() groups findings into one chat call per batch
+  (echoed refs allow exact re-association), cutting N sequential requests to
+  ceil(N / batch_size) and letting the run report progress per batch.
+
 The AI explains and contextualises the deterministic results; it never
-calculates balances and its confidence score is stored separately from the
-auditor's assessed risk (plan §10.1, §3.3).
+calculates balances.
 """
 from __future__ import annotations
 
 import json
 import os
+import random
+import time
+import urllib.error
 import urllib.request
-from typing import Optional
+from typing import Callable, Optional
 
 
 class AuditAIProvider:
@@ -31,6 +54,79 @@ class AuditAIProvider:
 
     def summarise_run(self, summary: dict) -> str:
         raise NotImplementedError
+
+
+class RunCircuitBreaker:
+    """Per-run circuit breaker for LLM availability.
+
+    After ``threshold`` consecutive failures the breaker opens and every later
+    call short-circuits to the rule-based fallback — one dead provider must not
+    cost the run ``30s × findings`` of pure timeout. Callers surface
+    ``opened`` (+ ``reason``) as the run's ai_status."""
+
+    def __init__(self, threshold: int = 2):
+        self.threshold = max(1, int(threshold))
+        self.failures = 0
+        self.opened = False
+        self.reason = ""
+
+    def record_success(self) -> None:
+        self.failures = 0
+
+    def record_failure(self, reason: str) -> None:
+        self.failures += 1
+        self.reason = str(reason or "llm_failure")[:120]
+        if self.failures >= self.threshold:
+            self.opened = True
+
+    def allow(self) -> bool:
+        return not self.opened
+
+
+def _chat_with_retry(payload: dict, timeout: int, max_attempts: int) -> Optional[dict]:
+    """POST an OpenAI-compatible /chat/completions with transient-failure retry.
+
+    Retries (with exponential backoff + jitter) on: socket timeouts, connection
+    errors, HTTP 429 and HTTP 5xx — the failures that clear on their own. HTTP
+    4xx responses (bad request, bad key) fail fast: retrying cannot fix them.
+    Returns the parsed response dict, or None when every attempt failed.
+    """
+    api_base = os.getenv("AUDIT_AI_API_BASE", "").rstrip("/")
+    api_key = os.getenv("AUDIT_AI_API_KEY", "")
+    if not api_base or not api_key:
+        return None
+    url = f"{api_base}/chat/completions"
+    body = json.dumps(payload).encode("utf-8")
+    last_err = ""
+    for attempt in range(1, max_attempts + 1):
+        req = urllib.request.Request(url, data=body, headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {api_key}",
+        })
+        try:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            last_err = f"HTTP {exc.code}"
+            if exc.code == 429 or 500 <= exc.code < 600:
+                # honour Retry-After when the provider sends one
+                delay = 1.0
+                try:
+                    delay = float(exc.headers.get("Retry-After") or 1.0)
+                except (TypeError, ValueError):
+                    delay = 1.0
+                if attempt < max_attempts:
+                    time.sleep(min(max(delay, 0.5), 30.0))
+                    continue
+            break  # 4xx: not retryable
+        except Exception as exc:  # timeout, URLError, JSON decode …
+            last_err = str(exc)[:120]
+            if attempt < max_attempts:
+                time.sleep(min((2 ** (attempt - 1)) + random.uniform(0, 0.5), 15.0))
+                continue
+            break
+    print(f"[audit_ai] chat failed after {attempt} attempt(s): {last_err}", flush=True)
+    return None
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -62,8 +158,8 @@ class RuleBasedProvider(AuditAIProvider):
         "percentage threshold, and every flag cites the two periods compared. They direct the "
         "audit strategy: corroborate each explanation with source evidence and expand "
         "substantive testing where explanations are not supported.",
-        "receivables": "Receivables behaviour (growth, ageing or concentration) is unusual "
-        "against the revenue base. Valuation (expected credit losses) and existence of the "
+        "receivables": "Receivables behaviour (growth, ageing or concentration) diverges from "
+        "the revenue base. Valuation (expected credit losses) and existence of the "
         "flagged balances need direct testing.",
         "estimates": "The flagged movements relate to areas where management judgement sets "
         "the recorded amounts. ISA 540 requires testing the assumptions and a retrospective "
@@ -134,6 +230,7 @@ class RuleBasedProvider(AuditAIProvider):
                 "Data completeness issues in the source records.",
             ],
             "provider": self.name,
+            "confidence_source": "indicator",
         }
 
     @staticmethod
@@ -184,6 +281,79 @@ class RuleBasedProvider(AuditAIProvider):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
+# Structured-output plumbing (shared by single + batch explanation paths)
+# ─────────────────────────────────────────────────────────────────────────────
+EXPLANATION_SCHEMA_HINT = (
+    'Return ONLY a JSON object with exactly these keys: '
+    '{"explanation": string (<=180 words, professional audit language), '
+    '"alternative_explanations": array of 2-3 short strings, '
+    '"suggested_next_step": string (one concrete audit action), '
+    '"confidence": number between 0 and 1 (how confident the model is in the '
+    "primary explanation — not the audit risk)}."
+)
+
+_BATCH_SCHEMA_HINT = (
+    "Return ONLY a JSON array with ONE object per input finding, in the same "
+    "order, each object carrying: \"ref\" (echoed verbatim from the input), "
+    '"explanation" (string, <=180 words, professional audit language), '
+    '"alternative_explanations" (array of 2-3 short strings), '
+    '"suggested_next_step" (string, one concrete audit action), '
+    '"confidence" (number 0..1, confidence in the primary explanation).'
+)
+
+
+def _extract_json_text(text: str) -> Optional[str]:
+    """Strip markdown fences and slice the outermost JSON value.
+
+    Mirrors the tolerant extraction ai_parse_rescue uses for rescued
+    datasets: providers wrap JSON in ```json fences or prefix commentary, so
+    the parser cannot assume the response IS the JSON."""
+    if not text:
+        return None
+    s = text.strip()
+    if s.startswith("```"):
+        s = s.split("\n", 1)[1] if "\n" in s else s[3:]
+        if s.rstrip().endswith("```"):
+            s = s.rstrip()[:-3]
+        s = s.strip()
+    # The outermost JSON value starts at the EARLIEST opener — for a batch
+    # response (a JSON array) the naive "first {" would slice the array into
+    # two comma-separated objects and fail json.loads. Pick the earliest of
+    # "[" / "{" and match it with the LAST closer of its kind.
+    start_pos, opener, closer = min(
+        ((p, o, c) for p, o, c in ((s.find("["), "[", "]"), (s.find("{"), "{", "}"))
+         if p != -1),
+        key=lambda t: t[0], default=(-1, "", ""))
+    if start_pos != -1:
+        end = s.rfind(closer)
+        if end > start_pos:
+            return s[start_pos:end + 1]
+    return None
+
+
+def _validate_explanation_obj(obj: dict) -> bool:
+    if not isinstance(obj, dict):
+        return False
+    if not isinstance(obj.get("explanation"), str) or not obj.get("explanation").strip():
+        return False
+    alt = obj.get("alternative_explanations", [])
+    if alt is not None and not isinstance(alt, list):
+        return False
+    conf = obj.get("confidence")
+    if conf is not None and not isinstance(conf, (int, float)):
+        return False
+    return True
+
+
+def _model_confidence_pct(obj: dict) -> Optional[float]:
+    """Model self-assessed confidence (0..1) → the ai_confidence scale (0..100)."""
+    conf = obj.get("confidence")
+    if isinstance(conf, (int, float)) and 0.0 <= float(conf) <= 1.0:
+        return round(float(conf) * 100.0, 2)
+    return None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
 # LLM provider (optional; OpenAI-compatible endpoint via env config)
 # ─────────────────────────────────────────────────────────────────────────────
 class LLMProvider(AuditAIProvider):
@@ -193,6 +363,9 @@ class LLMProvider(AuditAIProvider):
         AUDIT_AI_API_KEY=...
         AUDIT_AI_MODEL=...
         AUDIT_AI_TIMEOUT_SECONDS=30 (optional)
+        AUDIT_AI_MAX_ATTEMPTS=3 (optional)
+        AUDIT_AI_BATCH_SIZE=8 (optional, findings per explanation call)
+        AUDIT_AI_MAX_TOKENS=2000 (optional, hard output cap per call)
 
     Data protection (plan §10.6): prompts contain ONLY the computed finding
     metrics — no client datasets, no personal information, no full ledgers.
@@ -204,43 +377,47 @@ class LLMProvider(AuditAIProvider):
         self.api_key = os.getenv("AUDIT_AI_API_KEY", "")
         self.model = os.getenv("AUDIT_AI_MODEL", "gpt-4o-mini")
         self.timeout = int(os.getenv("AUDIT_AI_TIMEOUT_SECONDS", "30"))
+        self.max_attempts = max(1, int(os.getenv("AUDIT_AI_MAX_ATTEMPTS", "3")))
+        self.batch_size = max(1, int(os.getenv("AUDIT_AI_BATCH_SIZE", "8")))
+        self.max_tokens = max(300, int(os.getenv("AUDIT_AI_MAX_TOKENS", "2000")))
 
     def available(self) -> bool:
         return bool(self.api_base and self.api_key)
 
-    def _chat(self, system: str, user: str) -> Optional[str]:
+    def _chat(self, system: str, user: str, max_tokens: Optional[int] = None) -> Optional[str]:
         if not self.available():
             return None
-        url = f"{self.api_base}/chat/completions"
-        body = json.dumps({
+        payload = {
             "model": self.model,
             "messages": [{"role": "system", "content": system},
                          {"role": "user", "content": user}],
             "temperature": 0.2,
-        }).encode("utf-8")
-        req = urllib.request.Request(url, data=body, headers={
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {self.api_key}",
-        })
-        try:
-            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                choices = data.get("choices") or []
-                if choices:
-                    return (choices[0].get("message") or {}).get("content")
-        except Exception:
+            "max_tokens": max_tokens or self.max_tokens,
+        }
+        data = _chat_with_retry(payload, self.timeout, self.max_attempts)
+        if not isinstance(data, dict):  # tolerate proxies returning non-envelope bodies
             return None
+        choices = data.get("choices") or []
+        if choices:
+            return (choices[0].get("message") or {}).get("content")
         return None
 
-    def explain_finding(self, finding: dict, context: Optional[dict] = None) -> dict:
+    # ── single finding ────────────────────────────────────────────────────────
+    def explain_finding(self, finding: dict, context: Optional[dict] = None,
+                        breaker: Optional[RunCircuitBreaker] = None) -> dict:
         rule = RuleBasedProvider().explain_finding(finding, context)
+        if breaker is not None and not breaker.allow():
+            fallback = dict(rule)
+            fallback["fallback_reason"] = "circuit_open"
+            return fallback
         system = (
             "You are an audit analytics assistant. You receive the COMPUTED metrics of an "
             "automated audit analytical test and must explain what the indicator could mean "
             "for the audit. RULES: never invent transactions, balances or standards; never "
             "state that fraud occurred; always present alternative legitimate explanations; "
-            "keep under 180 words; write in professional audit language. "
-            "The figures given are verified calculations from the accounting records."
+            "keep the explanation under 180 words; write in professional audit language. "
+            "The figures given are verified calculations from the accounting records. "
+            + EXPLANATION_SCHEMA_HINT
         )
         user = json.dumps({
             "test": finding.get("test_id"), "title": finding.get("title"),
@@ -249,24 +426,158 @@ class LLMProvider(AuditAIProvider):
             "financial_impact": finding.get("financial_impact"),
             "accounts_affected": finding.get("accounts_affected"),
             "period": finding.get("period_label"),
+            "run_context": {"data_mode": (context or {}).get("summary", {}).get("data_mode")},
         }, default=str)
-        text = self._chat(system, user)
-        if not text:
-            return rule
-        return {
-            "explanation": text.strip(),
-            "alternative_explanations": rule["alternative_explanations"],
-            "provider": f"{self.name}:{self.model}",
-            "ai_interpretation": True,
-        }
+        for attempt in (1, 2):  # one structured-output repair retry
+            text = self._chat(system, user)
+            raw = _extract_json_text(text or "")
+            try:
+                obj = json.loads(raw) if raw else None
+            except Exception:
+                obj = None
+            if _validate_explanation_obj(obj or {}):
+                if breaker is not None:
+                    breaker.record_success()
+                return {
+                    "explanation": obj["explanation"].strip(),
+                    "alternative_explanations": [
+                        str(a) for a in (obj.get("alternative_explanations") or []) if str(a).strip()
+                    ][:5] or rule["alternative_explanations"],
+                    "suggested_next_step": str(obj.get("suggested_next_step") or "")[:600] or None,
+                    "confidence": _model_confidence_pct(obj),
+                    "confidence_source": "model",
+                    "provider": f"{self.name}:{self.model}",
+                    "model": self.model,
+                    "ai_interpretation": True,
+                }
+        if breaker is not None:
+            breaker.record_failure("invalid_or_missing_structured_output")
+        fallback = dict(rule)
+        fallback["fallback_reason"] = "invalid_output"
+        return fallback
+
+    # ── batched findings (run path) ───────────────────────────────────────────
+    def explain_findings(self, findings: list, context: Optional[dict] = None,
+                         breaker: Optional[RunCircuitBreaker] = None,
+                         progress: Optional[Callable[[int, int], None]] = None) -> list:
+        """Explain every finding in ceil(N/batch_size) chat calls.
+
+        Each input is tagged with its test_id as ``ref`` and the model must echo
+        it back, so results re-associate exactly even if the model reorders.
+        Findings the model skipped (or failed batches) fall back to rule-based
+        text individually — a partial AI run is still a complete run."""
+        rule = RuleBasedProvider()
+        out: list = [None] * len(findings)  # type: ignore[list-item]
+        batch_size = max(1, int(getattr(self, "batch_size", 8)))
+        total = len(findings)
+        done = 0
+        for start in range(0, total, batch_size):
+            chunk = findings[start:start + batch_size]
+            if breaker is not None and not breaker.allow():
+                for i in range(start, start + len(chunk)):
+                    fb = rule.explain_finding(findings[i], context)
+                    fb["fallback_reason"] = "circuit_open"
+                    out[i] = fb
+                done += len(chunk)
+                if progress:
+                    progress(done, total)
+                continue
+            system = (
+                "You are an audit analytics assistant. You receive COMPUTED metrics of "
+                "automated audit analytical tests and must explain what each indicator "
+                "could mean for the audit. RULES: never invent transactions, balances or "
+                "standards; never state that fraud occurred; always present alternative "
+                "legitimate explanations; write in professional audit language. "
+                + _BATCH_SCHEMA_HINT
+            )
+            items = []
+            for f in chunk:
+                items.append({
+                    "ref": str(f.get("test_id") or f"{f.get('risk_category')}/{id(f)%10000}"),
+                    "title": f.get("title"),
+                    "risk_category": f.get("risk_category"),
+                    "computed_metrics": f.get("supporting_figures") or {},
+                    "financial_impact": f.get("financial_impact"),
+                    "period": f.get("period_label"),
+                })
+            max_tokens = min(8000, 600 * len(chunk) + 300)
+            text = self._chat(system, json.dumps(items, default=str), max_tokens=max_tokens)
+            parsed: dict = {}
+            raw = _extract_json_text(text or "")
+            try:
+                arr = json.loads(raw) if raw else None
+                if isinstance(arr, list):
+                    for obj in arr:
+                        if isinstance(obj, dict) and obj.get("ref") is not None:
+                            if _validate_explanation_obj(obj):
+                                parsed[str(obj["ref"])] = obj
+            except Exception:
+                parsed = {}
+            for i, f in enumerate(chunk):
+                ref = str(items[i]["ref"])
+                obj = parsed.get(ref)
+                if obj:
+                    if breaker is not None:
+                        breaker.record_success()
+                    out[start + i] = {
+                        "explanation": obj["explanation"].strip(),
+                        "alternative_explanations": [
+                            str(a) for a in (obj.get("alternative_explanations") or []) if str(a).strip()
+                        ][:5] or rule.explain_finding(f, context)["alternative_explanations"],
+                        "suggested_next_step": str(obj.get("suggested_next_step") or "")[:600] or None,
+                        "confidence": _model_confidence_pct(obj),
+                        "confidence_source": "model",
+                        "provider": f"{self.name}:{self.model}",
+                        "model": self.model,
+                        "ai_interpretation": True,
+                    }
+                else:
+                    if breaker is not None:
+                        breaker.record_failure("missing_item_in_batch_response")
+                    fb = rule.explain_finding(f, context)
+                    fb["fallback_reason"] = "invalid_output"
+                    out[start + i] = fb
+                done += 1
+                if progress:
+                    progress(done, total)
+        return out
 
     def summarise_run(self, summary: dict) -> str:
         rule = RuleBasedProvider().summarise_run(summary)
         system = ("You are an audit analytics assistant. Summarise the run results for the "
                   "engagement partner in under 120 words. Use ONLY the provided figures.")
         user = json.dumps(summary, default=str)
-        text = self._chat(system, user)
+        text = self._chat(system, user, max_tokens=600)
         return text.strip() if text else rule
+
+
+def explain_findings_for_run(findings: list, context: Optional[dict] = None,
+                             breaker: Optional[RunCircuitBreaker] = None,
+                             progress: Optional[Callable[[int, int], None]] = None) -> list:
+    """Run-path entry point: batched explanations with graceful degradation.
+
+    Dispatches to the LLM provider when one is configured; otherwise every
+    finding gets the deterministic rule-based explanation. Never raises —
+    explanation quality must never break a run."""
+    provider = get_provider()
+    if isinstance(provider, LLMProvider):
+        try:
+            return provider.explain_findings(findings, context,
+                                             breaker=breaker, progress=progress)
+        except Exception as exc:  # LLM path must never break the run
+            if breaker is not None:
+                breaker.record_failure(f"batch_pipeline_error: {exc}")
+    rule = RuleBasedProvider()
+    total = len(findings)
+    out = []
+    for i, f in enumerate(findings):
+        exp = rule.explain_finding(f, context)
+        if breaker is not None and not breaker.allow():
+            exp["fallback_reason"] = "circuit_open"
+        out.append(exp)
+        if progress:
+            progress(i + 1, total)
+    return out
 
 
 _provider: Optional[AuditAIProvider] = None

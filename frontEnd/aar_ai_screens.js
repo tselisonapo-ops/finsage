@@ -242,45 +242,103 @@
     return `<span class="${AI_DOC_STATUS_CLASSES[String(status || "").toLowerCase()] || "badge badge-slate"}">${aiEsc(String(status || "--").replace(/_/g, " "))}</span>`;
   }
 
+  /* ── Run observability (2026-12-23): run badges, live stepper, watcher ────
+     The backend executes runs ASYNC by default now: POST /runs returns the
+     queued row immediately, the worker claims it atomically, reports
+     stage/progress onto the row and keeps a heartbeat fresh (ai_schema.sql
+     2026-12-23 ALTERs; reap_stale_runs fails crashed workers). These helpers
+     poll GET /runs/<id> and render a live stepper — replacing the old blind
+     one-shot POST → reload flow (review finding F-03). */
+  const AI_RUN_STATUS_CLASSES = {
+    queued: "badge badge-slate", running: "badge badge-warn",
+    completed: "badge badge-ok", failed: "badge badge-danger"
+  };
+  function aiRunStatusBadge(status) {
+    return `<span class="${AI_RUN_STATUS_CLASSES[String(status || "").toLowerCase()] || "badge badge-slate"}">${aiEsc(String(status || "--").replace(/_/g, " "))}</span>`;
+  }
+
+  const AI_RUN_STAGES = [
+    { key: "loading", label: "Loading data" },
+    { key: "analytics", label: "Analytics" },
+    { key: "risk_scoring", label: "Risk scoring" },
+    { key: "ai_explanations", label: "AI explanations" },
+    { key: "persisting", label: "Saving" },
+  ];
+  function aiRunStepperHtml(run) {
+    const status = String(run?.status || "").toLowerCase();
+    const stage = String(run?.stage || "").toLowerCase();
+    const idx = AI_RUN_STAGES.findIndex((s) => s.key === stage);
+    const pills = AI_RUN_STAGES.map((s, i) => {
+      const cls = status === "failed" ? "badge badge-danger"
+        : (status === "completed" || (idx >= 0 && i < idx)) ? "badge badge-ok"
+        : i === idx ? "badge badge-brand" : "badge badge-slate";
+      return `<span class="${cls}">${aiEsc(s.label)}</span>`;
+    }).join("");
+    let progress = "";
+    if (stage === "ai_explanations" && Number(run?.progress_total) > 0) {
+      const pct = Math.min(100, Math.round(((run.progress_done || 0) / run.progress_total) * 100));
+      progress = `<div class="mt-2 text-xs text-slate-500">Explaining findings — ${aiEsc(run.progress_done ?? 0)} / ${aiEsc(run.progress_total)} (${pct}%)</div>`;
+    }
+    const aiNote = status === "completed" && run?.ai_status && run.ai_status !== "ok"
+      ? `<div class="mt-2 text-xs ${run.ai_status === "circuit_open" ? "text-amber-600" : "text-slate-500"}">${run.ai_status === "circuit_open"
+          ? "AI provider failed mid-run — some explanations use the deterministic fallback text."
+          : "AI explanations unavailable for this run — deterministic rule-based text shown."}</div>`
+      : "";
+    const err = status === "failed" && run?.error
+      ? `<div class="mt-2 text-xs text-rose-600">${aiEsc(run.error)}</div>` : "";
+    return `<div class="flex items-center gap-2 flex-wrap">${pills}</div>${progress}${aiNote}${err}`;
+  }
+
+  function aiMountRunProgress(host, run) {
+    const el = typeof host === "string" ? document.querySelector(host) : host;
+    if (!el) return null;
+    let box = document.getElementById("aiRunProgress");
+    if (!box) {
+      box = document.createElement("div");
+      box.id = "aiRunProgress";
+      box.className = "card p-4 mb-4";
+      el.prepend(box);
+    }
+    box.innerHTML =
+      `<div class="text-xs text-slate-500 mb-1">Run #${aiEsc(run?.id ?? "")} — ${aiRunStatusBadge(run?.status)}</div>` +
+      aiRunStepperHtml(run);
+    return box;
+  }
+
+  async function aiWatchRun(cid, eid, runId, onTick, opts = {}) {
+    // Poll GET /runs/<id> with exponential backoff until the run finishes or
+    // the deadline passes. Returns the terminal run row; throws on timeout
+    // (the UI keeps the last rendered state + points at Analysis History).
+    const deadline = Date.now() + (opts.timeoutMs || 10 * 60 * 1000);
+    let delay = opts.initialDelayMs || 1500;
+    while (Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, delay));
+      const json = await aiFetch(root.AI_ENDPOINTS.aiRun(cid, runId, { engagement_id: eid }), { method: "GET" });
+      const run = json?.run || json;
+      if (typeof onTick === "function") { try { onTick(run); } catch (_) {} }
+      const st = String(run?.status || "").toLowerCase();
+      if (st === "completed" || st === "failed") return run;
+      delay = Math.min(Math.round(delay * 1.5), 10000);
+    }
+    throw new Error("The run is still in progress after 10 minutes — check Analysis History; the worker may have been restarted.");
+  }
+
   // Human-readable parse outcome for the Documents table — replaces the raw
   // JSON.stringify(…) dump, and surfaces the FIRST warning in full (the old
   // 90-char slice cut off the actionable part, e.g. which parser is missing).
-  // Updated to describe the document's ACTUAL content (review §1): a workbook
-  // with statements/schedules is described as such instead of falling through
-  // to "Text evidence only".
   function aiDocParseSummary(d) {
     const ps = d.parsed_summary || {};
     const t = ps.totals || {};
     const parts = [];
-    const kind = aiDocKind(d);
-    if (kind === "tb" || kind === "tb_gl") {
-      const rows = t.trial_balance_rows || t.rows || 0;
-      parts.push(`Trial balance — ${rows} account(s)`
-        + ((t.debit || t.credit) ? `, Dr ${aiMoney(t.debit)} / Cr ${aiMoney(t.credit)}` : ""));
-    }
-    if (kind === "gl" || kind === "tb_gl") {
-      parts.push(`General ledger — ${t.journals || 0} journal(s)`
-        + ((t.debit || t.credit) ? `, Dr ${aiMoney(t.debit)} / Cr ${aiMoney(t.credit)}` : ""));
-    }
-    if (kind === "statements") {
-      const found = Array.isArray(t.statements_found) ? t.statements_found
-        : Object.keys((d.data_json || {}).draft_statements || {});
-      parts.push(`Draft financial statements — ${found.length ? found.map((s) => String(s).replace(/_/g, " ")).join(", ") : "recognised"}`);
-    }
-    const schedulesFound = Array.isArray(t.schedules_found) ? t.schedules_found
-      : Object.keys((d.data_json || {}).schedules || {});
-    if ((kind === "schedule" || schedulesFound.length) && kind !== "statements") {
-      if (schedulesFound.length) parts.push(`Supporting schedules — ${schedulesFound.map((s) => String(s).replace(/_/g, " ")).join(", ")}`);
-    }
-    if (!parts.length && (ps.text_chars || (d.parsed_text || "").length)) {
-      parts.push("Text evidence only — no structured financial dataset detected");
-    }
-    if (!parts.length && String(ps.layout || "") === "workbook") {
-      const sheets = ps.sheets || (d.data_json || {}).sheets || [];
-      parts.push(`Workbook read — ${sheets.length} sheet(s) parsed, no dataset recognised`);
+    if (String(ps.layout || "") === "trial_balance" && (t.rows || 0) > 0) {
+      parts.push(`Trial balance — ${t.rows} account(s), Dr ${aiMoney(t.debit)} / Cr ${aiMoney(t.credit)}`);
+    } else if (String(ps.layout || "") === "general_ledger" && (t.journals || 0) > 0) {
+      parts.push(`General ledger — ${t.journals} journal(s), Dr ${aiMoney(t.debit)} / Cr ${aiMoney(t.credit)}`);
+    } else if (ps.text_chars || (d.parsed_text || "").length) {
+      parts.push("Text evidence only — no trial-balance / general-ledger layout detected");
     }
     const warns = Array.isArray(ps.warnings) ? ps.warnings : [];
-    let html = parts.length ? `<div>${aiEsc(parts.join(" · "))}</div>` : "";
+    let html = parts.length ? `<div>${aiEsc(parts[0])}</div>` : "";
     if (warns.length) {
       html += `<div class="text-rose-600 mt-1">${aiEsc(warns[0])}</div>`;
       if (warns.length > 1) html += `<div class="text-slate-400 mt-1">+ ${warns.length - 1} more warning(s)</div>`;
@@ -288,89 +346,18 @@
     return html || "--";
   }
 
-  // Dataset-aware classification of what the parser ACTUALLY extracted from a
-  // document (review §1). The legacy version recognised only the two single-table
-  // layouts (parsed_summary.layout === "trial_balance" / "general_ledger"), so a
-  // multi-sheet workbook — whose layout is "workbook" — fell through to
-  // "Text evidence" even when its trial balance, journals, draft statements and
-  // supporting schedules had been parsed successfully. The classification reads
-  // data_json first and parsed_summary second (the compact list endpoint omits
-  // data_json), so a workbook is never mislabelled as a trial balance just
-  // because it is a workbook.
-  function aiDocKind(d) {
+  // What a document can contribute to an external snapshot:
+  //   tb / gl → parsed dataset feeding the analytical engine
+  //   text    → evidence text (FS-vs-TB consistency signals, non-financial indicators)
+  function aiDocEligibility(d) {
     const ps = d.parsed_summary || {};
-    const totals = ps.totals || {};
-    let data = d.data_json;
-    if (typeof data === "string") {
-      try { data = JSON.parse(data); } catch (_) { data = {}; }
-    }
-    data = data || {};
-    const sheets = Array.isArray(ps.sheets) ? ps.sheets
-      : (Array.isArray(data.sheets) ? data.sheets : []);
-
-    const hasRows = (value) => Array.isArray(value) && value.length > 0;
-    const sheetRows = (role) => sheets.some((s) =>
-      s && s.role === role && Number(s.rows_parsed || 0) > 0);
-
-    const hasTb =
-      Number(totals.trial_balance_rows || 0) > 0 ||
-      Number(totals.rows || 0) > 0 ||                       // legacy CSV TB totals
-      hasRows(data.trial_balance) ||
-      sheetRows("trial_balance");
-
-    const hasGl =
-      Number(totals.journals || 0) > 0 ||
-      hasRows(data.journals) ||
-      sheetRows("general_ledger");
-
-    const statements = data.draft_statements || {};
-    const hasStatements = Object.keys(statements).length > 0 ||
-      (Array.isArray(totals.statements_found) && totals.statements_found.length > 0) ||
-      sheetRows("draft_income_statement") ||
-      sheetRows("draft_financial_position") ||
-      sheetRows("draft_cash_flows");
-
-    const schedules = data.schedules || {};
-    const hasSchedules = Object.keys(schedules).length > 0 ||
-      (Array.isArray(totals.schedules_found) && totals.schedules_found.length > 0) ||
-      sheetRows("supporting_schedule");
-
-    if (hasTb && hasGl) return "tb_gl";
-    if (hasTb) return "tb";
-    if (hasGl) return "gl";
-    if (hasStatements) return "statements";
-    if (hasSchedules) return "schedule";
+    const t = ps.totals || {};
+    const layout = String(ps.layout || "");
+    if (layout === "trial_balance" && (t.rows || 0) > 0) return "tb";
+    if (layout === "general_ledger" && (t.journals || 0) > 0) return "gl";
     if (ps.text_chars || (d.parsed_text || "").length) return "text";
     return null;
   }
-
-  // Back-compat wrapper — existing call sites keep working.
-  function aiDocEligibility(d) {
-    return aiDocKind(d);
-  }
-
-  // Document Centre labels distinguish the document's ACTUAL content
-  // (review §1) — a fixed-asset register workbook is not presented as a TB.
-  const AI_DOC_KIND_LABELS = {
-    tb: "Trial balance",
-    gl: "General ledger",
-    tb_gl: "Trial balance + general ledger",
-    statements: "Draft financial statements",
-    schedule: "Supporting schedules",
-    text: "Text evidence",
-    null: "Not parsed",
-  };
-
-  function aiDocKindLabel(kind) {
-    return Object.prototype.hasOwnProperty.call(AI_DOC_KIND_LABELS, String(kind))
-      ? AI_DOC_KIND_LABELS[String(kind)] : "Not parsed";
-  }
-
-  // Snapshot eligibility is a separate concept from classification (review §1):
-  // classification says WHAT was extracted; eligibility says whether a given
-  // analysis can use it. Statements and schedules are eligible for their own
-  // analytical procedures; the engine still decides per test.
-  const AI_SNAPSHOT_ELIGIBLE = new Set(["tb", "gl", "tb_gl", "statements", "schedule"]);
 
   // Snapshot document picker: checkbox per document, dataset documents
   // pre-selected, unparseable ones disabled with the reason spelled out.
@@ -378,19 +365,20 @@
     if (!docs.length) {
       return `<div class="text-sm text-slate-400">No documents uploaded yet — uploaded documents will be listed here.</div>`;
     }
+    const kinds = { tb: "Trial balance", gl: "General ledger", text: "Text evidence" };
     const rows = docs.map((d) => {
-      const kind = aiDocKind(d);
-      const on = AI_SNAPSHOT_ELIGIBLE.has(kind);
-      const label = aiDocKindLabel(kind);
+      const kind = aiDocEligibility(d);
+      const on = kind === "tb" || kind === "gl";
+      const label = kind ? kinds[kind] : "Not parsed";
       return `<label class="flex items-center gap-2 text-sm ${kind ? "text-slate-700" : "text-slate-400"}">
         <input type="checkbox" class="aiSnapDoc" value="${aiEsc(d.id)}" ${on ? "checked" : ""} ${kind ? "" : "disabled"}>
         <span>#${aiEsc(String(d.id))} ${aiEsc(d.file_name || "")}</span>
         <span class="badge badge-slate">${aiEsc(label)}</span>
       </label>`;
     }).join("");
-    const anyDataset = docs.some((d) => AI_SNAPSHOT_ELIGIBLE.has(aiDocKind(d)));
+    const anyDataset = docs.some((d) => ["tb", "gl"].includes(aiDocEligibility(d)));
     return rows + (anyDataset ? "" :
-      `<div class="text-xs text-amber-700 mt-2">None of these documents contain a parsed dataset yet — the analytical engine needs a trial balance, general ledger, draft statements or supporting schedules (CSV/XLSX upload, or Re-parse after installing the server parsers).</div>`);
+      `<div class="text-xs text-amber-700 mt-2">None of these documents contain parsed trial-balance / general-ledger data yet — the analytical engine needs a TB or GL (CSV/XLSX upload, or Re-parse after installing the server parsers).</div>`);
   }
 
   // Human-readable snapshot record counts — replaces the raw JSON.stringify
@@ -531,6 +519,7 @@
           <div class="card p-6">
             <div class="panel-title">Latest run</div>
             <div class="panel-subtitle mt-1">${lastRun ? aiEsc(lastRun.summary?.narrative || "Run in progress or no narrative available.") : "No analysis has been run yet — use Run Analysis."}</div>
+            <div id="aiRunProgressHost" class="mt-3"></div>
             <div class="mt-3 flex gap-2 flex-wrap">
               <button id="aiGoFindings" class="badge badge-brand">Open AI Findings</button>
               <button id="aiGoHistory" class="badge badge-slate">Analysis History</button>
@@ -546,7 +535,7 @@
         const runs = aiExtractRows(runsJson).slice(0, 8);
         document.getElementById("aiRecentRuns").innerHTML = aiTable(
           ["Run", "Status", "Mode", "Tests", "Engine", "Started", "Finished"],
-          runs.map((r) => [aiEsc("#" + r.id), aiStatusBadge(r.status), aiEsc(r.mode || ""),
+          runs.map((r) => [aiEsc("#" + r.id), aiRunStatusBadge(r.status), aiEsc(r.mode || ""),
             aiEsc(r.test_count ?? 0), aiEsc(r.engine_version || ""), aiEsc(fmtTime(r.started_at)),
             aiEsc(fmtTime(r.finished_at))]));
 
@@ -564,11 +553,23 @@
     document.getElementById("aiRunAnalysis")?.addEventListener("click", async () => {
       if (!eid) return;
       const btn = document.getElementById("aiRunAnalysis");
-      btn.disabled = true; btn.textContent = "Running...";
+      btn.disabled = true; btn.textContent = "Starting...";
       try {
-        await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), {
+        const res = await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), {
           method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
         });
+        const run = res?.run || null;
+        // Runs are async by default now — watch the run row and render the
+        // live stepper. A duplicate trigger returns the already-active run,
+        // which this watcher attaches to seamlessly.
+        if (run && (run.status === "queued" || run.status === "running")) {
+          aiMountRunProgress(document.getElementById("aiRunProgressHost"), run);
+          const finished = await aiWatchRun(cid, eid, run.id,
+            (r) => aiMountRunProgress(document.getElementById("aiRunProgressHost"), r));
+          if (finished.status === "failed") {
+            aiOpenModal("Run failed", `<div class="text-sm text-rose-600">${aiEsc(finished.error || "The analysis run failed — see Analysis History.")}</div>`);
+          }
+        }
         await load();
       } catch (err) {
         aiOpenModal("Run failed", `<div class="text-sm text-rose-600">${aiEsc(err?.message)}</div>`);
@@ -710,7 +711,7 @@
           <div class="panel-title mt-6">Documents</div>
           <div id="aiDocsTable"></div>
           <div class="panel-title mt-6">External snapshot</div>
-          <div class="panel-subtitle mt-1">Assemble a snapshot from the parsed documents so the analytical engine can run on external data. Trial-balance / general-ledger documents feed the ledger analytics; draft financial statements feed the statement analyses; supporting schedules feed their own procedures; text-evidence documents contribute consistency signals only. Duplicate uploads and mismatched periods are detected and flagged.</div>
+          <div class="panel-subtitle mt-1">Assemble a snapshot from the parsed documents so the analytical engine can run on external data. Trial-balance / general-ledger documents feed the analysis; text-evidence documents contribute consistency signals only.</div>
           <div id="aiSnapDocsWrap" class="mt-2 space-y-1">${aiSnapDocList(docs)}</div>
           <div class="mt-3 flex gap-2 items-center flex-wrap">
             <input id="aiSnapPeriod" type="date" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
@@ -727,8 +728,6 @@
             aiDocParseSummary(d),
             aiEsc(d.period_label || ""),
             `<button class="badge badge-slate" data-reparse="${aiEsc(d.id)}">Re-parse</button>`
-            + `<button class="badge badge-slate" data-rescue-reparse="${aiEsc(d.id)}"
-                 title="Re-parse and, only if the AI-rescue layer is enabled on the server, attempt the LLM rescue (explicitly invoked — never automatic)">Re-parse + AI rescue</button>`
           ]), { emptyMessage: "No documents uploaded yet for this engagement." });
 
         body.querySelectorAll("[data-reparse]").forEach((btn) => {
@@ -736,22 +735,7 @@
             btn.disabled = true;
             try {
               await aiFetch(root.AI_ENDPOINTS.aiDocumentReparse(cid, btn.getAttribute("data-reparse")), {
-                method: "POST", body: JSON.stringify({ engagement_id: Number(eid), rescue: false })
-              });
-              await load();
-            } catch (err) { alert(err.message); btn.disabled = false; }
-          });
-        });
-
-        // explicit AI-rescue re-parse: the endpoint refuses with a clear message
-        // when the rescue layer is disabled on the server
-        body.querySelectorAll("[data-rescue-reparse]").forEach((btn) => {
-          btn.addEventListener("click", async () => {
-            if (!confirm("Re-parse this document and, if the AI-rescue layer is enabled, send its extracted text to the configured LLM endpoint for rescue? The deterministic result is kept unless the rescued figures pass the arithmetic invariants.")) return;
-            btn.disabled = true;
-            try {
-              await aiFetch(root.AI_ENDPOINTS.aiDocumentReparse(cid, btn.getAttribute("data-rescue-reparse")), {
-                method: "POST", body: JSON.stringify({ engagement_id: Number(eid), rescue: true })
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
               });
               await load();
             } catch (err) { alert(err.message); btn.disabled = false; }
@@ -786,7 +770,7 @@
             .map((el) => parseInt(el.value, 10)).filter((n) => !isNaN(n));
           if (!ids.length) {
             aiActionMsg(msg, "Select at least one document with parsed data "
-              + "(trial balance / general ledger / draft statements / schedules / text evidence).", false);
+              + "(trial balance / general ledger / text evidence).", false);
             return;
           }
           try {
@@ -1135,11 +1119,23 @@
 
   async function runAnalysisFlow(cid, eid, after) {
     const btn = document.getElementById("aiCatRun") || document.getElementById("aiRunAnalysis");
-    if (btn) { btn.disabled = true; btn.textContent = "Running..."; }
+    if (btn) { btn.disabled = true; btn.textContent = "Starting..."; }
     try {
-      await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), {
+      const res = await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), {
         method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
       });
+      const run = res?.run || null;
+      if (run && (run.status === "queued" || run.status === "running")) {
+        // Async run: mount a live stepper at the top of the active AI screen
+        // and poll until it finishes (review F-03 — no more blind reload).
+        const host = document.querySelector('[id^="screen-aar-ai-"]');
+        aiMountRunProgress(host, run);
+        const finished = await aiWatchRun(cid, eid, run.id,
+          (r) => aiMountRunProgress(host, r));
+        if (finished.status === "failed") {
+          aiOpenModal("Run failed", `<div class="text-sm text-rose-600">${aiEsc(finished.error || "The analysis run failed — see Analysis History.")}</div>`);
+        }
+      }
       if (after) await after();
     } catch (err) {
       aiOpenModal("Run failed", `<div class="text-sm text-rose-600">${aiEsc(err?.message)}</div>`);
@@ -1546,9 +1542,9 @@
         const json = await aiFetch(root.AI_ENDPOINTS.aiRuns(cid, { engagement_id: eid }), { method: "GET" });
         const runs = aiExtractRows(json);
         body.innerHTML = aiTable(
-          ["Run", "Status", "Mode", "Snapshot", "Tests", "Engine", "Provider", "Started", "Finished", "Actions"],
+          ["Run", "Status", "Stage", "Mode", "Snapshot", "Tests", "Engine", "Provider", "Started", "Finished", "Actions"],
           runs.map((r) => [
-            aiEsc("#" + r.id), aiStatusBadge(r.status), aiEsc(r.mode || ""),
+            aiEsc("#" + r.id), aiRunStatusBadge(r.status), aiEsc(r.stage || "--"), aiEsc(r.mode || ""),
             r.snapshot_id ? aiEsc("#" + r.snapshot_id) : "--", aiEsc(r.test_count ?? 0),
             aiEsc(r.engine_version || ""), aiEsc((r.summary || {}).provider || "rule_based_v1"),
             aiEsc(fmtTime(r.started_at)), aiEsc(fmtTime(r.finished_at)),

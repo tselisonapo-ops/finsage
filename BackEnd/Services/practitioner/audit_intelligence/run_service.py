@@ -8,12 +8,18 @@ Connects the pure analytics engine to persistence + the AI layer:
     5. apply transparent risk scoring + AI explanations (rule-based default)
     6. persist run, test results and findings with full traceability
 
-Runs are synchronous by default; `async=True` executes in a background thread
-and the status can be polled via GET /runs/<id> (plan §3.5 — background jobs
-for large analyses).
+Runs are ASYNC by default since 2026-12-23 (AI Flow Improvement Review F-01/
+F-02/F-03): execute_run queues the run and returns immediately; the worker
+claims the row atomically (single-claimant guarantee), reports stage/progress
+to the row the frontend polls, and keeps a heartbeat fresh while it works.
+reap_stale_runs() fails runs whose worker died, so nothing sticks at
+'running'. A per-engagement concurrency cap suppresses duplicate triggers.
+`async_mode=False` (explicit) keeps the old synchronous behaviour for tests
+and CLI scripts.
 """
 from __future__ import annotations
 
+import os
 import threading
 import traceback
 from typing import Optional
@@ -21,16 +27,23 @@ from typing import Optional
 from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
     AccountingDataAccess, dataset_fingerprint,
 )
-# ── AI EXPLANATION: Use the Copilot Bridge for provider integration ──
-# This integrates with the existing AI providers (NVIDIA, Gemini, Groq)
-# configured in ai_copilot_service.py, with rule-based fallback.
+# ── AI EXPLANATIONS: batched, structured, retried, circuit-broken ──
+# The run path goes through explain_findings_for_run(): one batched chat call
+# per AUDIT_AI_BATCH_SIZE findings (echoed refs re-associate results), strict
+# JSON output validated before storage, model self-assessed confidence stored
+# with ai_confidence_source='model', and a per-run circuit breaker that stops
+# paying the provider timeout once it has failed twice. Rule-based fallback
+# per finding — an AI outage degrades explanation quality, never the run.
+# NOTE: the NVIDIA/Gemini/Groq "integration" in ai_copilot_bridge only
+# annotates provider labels — the actual call always went through
+# get_provider() (verified 2026-12-23); the run summary now records the real
+# serving provider via get_audit_ai_status() instead of bridge internals.
 from BackEnd.Services.practitioner.audit_intelligence.ai_copilot_bridge import (
-    explain_audit_finding,
     get_audit_run_summary,
     get_audit_ai_status,
-    AuditCopilotBridge,
 )
 from BackEnd.Services.practitioner.audit_intelligence.ai_explanations import (
+    RunCircuitBreaker, explain_findings_for_run,  # run-path AI layer
     get_provider, RuleBasedProvider,  # kept for backward compatibility
 )
 from BackEnd.Services.practitioner.audit_intelligence.analytics.engine import (
@@ -120,15 +133,69 @@ def _fy_start(period_end):
         return str(period_end)
 
 
+# ── Defensive schema ensure (once per firm per process) ──────────────────────
+# ensure_company_schema provisions the audit_ai_* tables, and api_server runs
+# ensure_audit_intelligence_schema lazily per firm — but a run must never fail
+# on a firm whose AI columns were provisioned by an older DDL copy (the two
+# copies drifted before; the new run-observability columns ride the additive
+# ALTERs in ai_schema.sql). Idempotent + memoized, so the per-run cost is a
+# set lookup.
+_ENSURE_SCHEMA_LOCK = threading.Lock()
+_ENSURED_SCHEMAS: set = set()
+
+
+def _ensure_schema_once(firm_cid: int) -> None:
+    if db_service is None or firm_cid in _ENSURED_SCHEMAS:
+        return
+    with _ENSURE_SCHEMA_LOCK:
+        if firm_cid in _ENSURED_SCHEMAS:
+            return
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.schema import (
+                ensure_audit_intelligence_schema,
+            )
+            ensure_audit_intelligence_schema(db_service, firm_cid)
+        except Exception:
+            pass  # DDL best-effort: the idempotent ALTERs either applied or exist
+        _ENSURED_SCHEMAS.add(firm_cid)
+
+
 def execute_run(firm_cid: int, engagement: dict, actor: int, *,
                 snapshot_id: Optional[int] = None, module_set=None,
                 create_snapshot_if_missing: bool = True,
                 async_mode: bool = False,
                 comparative_granularity: Optional[str] = None,
                 non_financial_indicators: Optional[list] = None) -> dict:
-    """Create + execute an analysis run. Returns the run row (summary attached)."""
+    """Create + execute an analysis run. Returns the run row (summary attached).
+
+    async_mode=True (the route default since 2026-12-23): the run row is
+    created with status='queued' and a worker thread executes it; the HTTP
+    response returns immediately and the frontend watches the row. Duplicate
+    triggers are suppressed while a queued/running run exists for the same
+    engagement — the existing run is returned so the caller can watch it."""
     engagement_id = engagement["id"]
     mode = engagement_mode(engagement)
+
+    # Reaper pass: fail runs whose worker died mid-run BEFORE deciding whether
+    # a fresh run may start (otherwise a stuck 'running' row blocks the cap).
+    try:
+        ai_data.reap_stale_runs(firm_cid, stale_minutes=10, actor=actor)
+    except Exception:
+        pass  # reaping must never block a new run
+
+    if async_mode:
+        # Concurrency cap: one active run per engagement. The POST handler
+        # surfaces the existing run, and the frontend's watcher picks it up.
+        try:
+            rows = ai_data.list_runs(firm_cid, engagement_id, limit=10) or []
+            active = next((r for r in rows
+                           if (r.get("status") or "") in ("queued", "running")), None)
+            if active:
+                suppressed = dict(active)
+                suppressed["duplicate_suppressed"] = True
+                return suppressed
+        except Exception:
+            pass  # cap check is advisory; never block the run
 
     snapshot = ai_data.get_snapshot(firm_cid, snapshot_id, cur=None) if snapshot_id else None
     if not snapshot:
@@ -172,8 +239,46 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
                         comparative_granularity: Optional[str] = None,
                         non_financial_indicators: Optional[list] = None) -> dict:
     engagement_id = engagement["id"]
+    worker_id = f"{os.getpid()}:{threading.get_ident()}"
+    _ensure_schema_once(firm_cid)
+
+    # ── atomic claim: only ONE worker may move queued -> running ──
+    # Duplicate threads (retry storms, two app servers) lose this UPDATE and
+    # exit without re-executing the run.
     try:
+        if not ai_data.claim_run(firm_cid, run_id, worker_id, actor):
+            existing = ai_data.get_run(firm_cid, run_id)
+            if existing and (existing.get("status") or "") != "queued":
+                return existing  # already claimed / finished elsewhere
+            # Legacy row that never existed in claimable state — fall through
+            # to the legacy mark_run_started path below.
+            ai_data.mark_run_started(firm_cid, run_id, actor)
+    except Exception:
+        # claim infrastructure unavailable (old DDL without worker_id): run
+        # exactly as before rather than failing — observability is additive.
         ai_data.mark_run_started(firm_cid, run_id, actor)
+
+    # ── heartbeat: proves the worker is alive while the run executes ──
+    # reap_stale_runs() fails the row if this stops (worker crash, lost
+    # process), converting the old stuck-forever failure into a visible,
+    # retryable state.
+    heartbeat_stop = threading.Event()
+
+    def _heartbeat() -> None:
+        while not heartbeat_stop.wait(5.0):
+            try:
+                ai_data.touch_run_heartbeat(firm_cid, run_id)
+            except Exception:
+                pass  # a missed beat is reaped only after 10 min of silence
+
+    threading.Thread(target=_heartbeat, daemon=True,
+                     name=f"ai-audit-heartbeat-{run_id}").start()
+
+    try:
+        try:
+            ai_data.mark_run_stage(firm_cid, run_id, "loading")
+        except Exception:
+            pass  # stage reporting is additive observability
         dataset, extras = _load_dataset_for_snapshot(firm_cid, engagement, snapshot,
                                                      comparative_granularity)
         # auditor-supplied non-financial indicators (plan §9.8) merge with any
@@ -186,6 +291,10 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         materiality = _load_materiality(firm_cid, engagement_id)
         dataset["materiality"] = materiality
 
+        try:
+            ai_data.mark_run_stage(firm_cid, run_id, "analytics")
+        except Exception:
+            pass
         outcome = run_analysis(dataset, extras=extras, module_set=module_set)
 
         # ── PRE-AUDIT ANALYTICS (ISA 520 + ISA 570 GC-02) — document-only ──
@@ -247,38 +356,68 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         except Exception as exc:  # analytics enhancement must not fail the run
             outcome["business_profile"] = {"status": "error", "error": str(exc)}
 
-        # ── AI EXPLANATION: Use Copilot Bridge ──
-        # This integrates with NVIDIA/Gemini/Groq providers configured in ai_copilot_service.py
-        # Falls back to rule-based if AI providers are unavailable
-        bridge = AuditCopilotBridge()
-        provider = get_provider()  # kept for backward compatibility reference
+        try:
+            ai_data.mark_run_stage(firm_cid, run_id, "risk_scoring")
+        except Exception:
+            pass
+        scored = [apply_risk_scoring(f, materiality) for f in outcome["findings"]]
 
-        results = outcome["results"]
+        # ── AI EXPLANATIONS: batched + structured + circuit-broken ──
+        # One batched call per AUDIT_AI_BATCH_SIZE findings (was: one sequential
+        # call per finding, each constructing a fresh bridge). Progress streams
+        # into the run row the frontend polls.
+        breaker = RunCircuitBreaker()
+        provider = get_provider()  # kept for backward compatibility reference
+        context = {"summary": outcome["summary"]}
+
+        def _explanation_progress(done: int, total: int) -> None:
+            try:
+                ai_data.mark_run_stage(firm_cid, run_id, "ai_explanations",
+                                       done=done, total=total)
+            except Exception:
+                pass
+
+        explanations = explain_findings_for_run(scored, context, breaker=breaker,
+                                                progress=_explanation_progress)
         findings = []
-        for f in outcome["findings"]:
-            f = apply_risk_scoring(f, materiality)
-            # Use the copilot bridge for AI-powered explanations
-            explanation = explain_audit_finding(f, {"summary": outcome["summary"]})
+        for f, explanation in zip(scored, explanations):
             f["explanation"] = explanation.get("explanation")
             if explanation.get("alternative_explanations") and not f.get("alternative_explanations"):
                 f["alternative_explanations"] = explanation["alternative_explanations"]
-            if not f.get("ai_confidence"):
+            if explanation.get("suggested_next_step"):
+                f["suggested_next_step"] = explanation["suggested_next_step"]
+            if explanation.get("confidence_source") == "model" and explanation.get("confidence") is not None:
+                f["ai_confidence"] = explanation["confidence"]
+                f["ai_confidence_source"] = "model"
+            else:
                 f["ai_confidence"] = _confidence_for(f)
+                f["ai_confidence_source"] = "indicator"
             # Record provider/model info for audit trail
             f["ai_provider"] = explanation.get("provider", "rule_based")
             f["ai_model"] = explanation.get("model") if isinstance(explanation.get("model"), str) else None
             findings.append(f)
 
+        ai_status = _ai_status_for(breaker, explanations)
+
+        try:
+            ai_data.mark_run_stage(firm_cid, run_id, "persisting")
+        except Exception:
+            pass
+
+        status_report = get_audit_ai_status()
         run_summary = dict(outcome["summary"])
         run_summary["narrative"] = get_audit_run_summary(outcome["summary"])
         run_summary["engine_version"] = outcome["engine_version"]
-        run_summary["provider"] = bridge._selected_provider or "rule_based"
-        run_summary["ai_model"] = bridge._selected_model
+        run_summary["provider"] = status_report.get("primary_provider") or (
+            findings[0].get("ai_provider") if findings else "rule_based")
+        run_summary["ai_model"] = status_report.get("primary_model") or (
+            findings[0].get("ai_model") if findings else None)
+        run_summary["ai_status"] = ai_status
         run_summary["ratios"] = outcome.get("ratios")
         run_summary["horizontal_analysis"] = outcome.get("horizontal_analysis")
         run_summary["vertical_analysis"] = outcome.get("vertical_analysis")
         run_summary["dataset_fingerprint"] = dataset.get("fingerprint")
-        run_summary["ai_status"] = get_audit_ai_status()
+        run_summary["ai_status_detail"] = status_report
         run_summary["preliminary_analytics"] = outcome.get("preliminary_analytics")
         run_summary["business_profile"] = outcome.get("business_profile")
         run_summary["relationship_analysis"] = outcome.get("relationship_analysis")
@@ -298,6 +437,8 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
                 ai_data.deactivate_superseded_findings(
                     firm_cid, engagement_id, run_id,
                     [f.get("finding_ref") for f in findings], actor, cur=cur)
+                ai_data.update_run(firm_cid, run_id, {"ai_status": ai_status},
+                                   actor, cur=cur)
                 ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary,
                                           len(results), cur=cur)
         else:  # pragma: no cover — test harness without db_service
@@ -306,6 +447,7 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
                 f.pop("finding", None)
                 f["run_id"] = run_id
                 _persist_finding(firm_cid, engagement_id, f, actor)
+            ai_data.update_run(firm_cid, run_id, {"ai_status": ai_status}, actor)
             ai_data.mark_run_finished(firm_cid, run_id, actor, run_summary, len(results))
         return ai_data.get_run(firm_cid, run_id) or {"id": run_id, "status": "completed"}
     except Exception as exc:
@@ -314,6 +456,18 @@ def _execute_run_worker(firm_cid: int, engagement: dict, actor: int,
         except Exception:
             pass
         raise
+    finally:
+        heartbeat_stop.set()  # stop the heartbeat loop (thread exits on next wait)
+
+
+def _ai_status_for(breaker: RunCircuitBreaker, explanations: list) -> str:
+    """Honest machine-readable AI availability for the run (F-04: silent
+    rule-based degradation is now visible to the frontend)."""
+    if breaker.opened:
+        return "circuit_open"
+    if any(e.get("confidence_source") == "model" for e in explanations or []):
+        return "ok"
+    return "ai_unavailable"
 
 
 def _persist_finding(firm_cid: int, engagement_id: int, f: dict, actor: int, cur=None) -> int:
@@ -342,8 +496,8 @@ def _persist_finding(firm_cid: int, engagement_id: int, f: dict, actor: int, cur
         "run_id", "title", "risk_rating", "description", "accounts_affected",
         "period_label", "supporting_figures", "source_refs", "assertions",
         "isa_refs", "explanation", "alternative_explanations",
-        "suggested_procedures", "missing_evidence",
-        "ai_confidence", "ai_provider", "ai_model",
+        "suggested_procedures", "missing_evidence", "suggested_next_step",
+        "ai_confidence", "ai_confidence_source", "ai_provider", "ai_model",
     )}
     # financial_impact may legitimately become None (e.g. text-only snapshots)
     refresh["financial_impact"] = f.get("financial_impact")
@@ -352,7 +506,11 @@ def _persist_finding(firm_cid: int, engagement_id: int, f: dict, actor: int, cur
 
 
 def _confidence_for(finding: dict) -> float:
-    """Deterministic AI confidence proxy — NOT audit risk (kept separate)."""
+    """Deterministic AI confidence proxy — NOT audit risk (kept separate).
+
+    Stored with ai_confidence_source='indicator' so the UI can always tell
+    this apart from the model's self-assessed confidence (ai_confidence_source
+    ='model')."""
     base = {"critical": 80.0, "high": 72.0, "medium": 62.0,
             "low": 50.0, "informational": 40.0}.get(finding.get("risk_rating") or "medium", 55.0)
     if finding.get("source_refs"):

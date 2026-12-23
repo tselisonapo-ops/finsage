@@ -4602,12 +4602,17 @@ async function runPractitionerScreenBinder(screen, me) {
     } catch (err) {
       console.error("[AAR] render failed for", screen, err && err.message);
       try {
+        // XSS guard (review F-13): err.stack can carry fragments of the failing
+        // markup (e.g. innerHTML assignments) — inject it HTML-escaped.
+        const prEsc = (v) => String(v ?? "")
+          .replaceAll("&", "&amp;").replaceAll("<", "&lt;")
+          .replaceAll(">", "&gt;").replaceAll('"', "&quot;").replaceAll("'", "&#039;");
         const host = document.getElementById("screen-" + screen);
         if (host) host.innerHTML =
           '<div class="card p-6"><div class="panel-title">AAR screen error</div>' +
-          '<div class="panel-subtitle mt-1">Could not render ' + String(screen) + '.</div>' +
+          '<div class="panel-subtitle mt-1">Could not render ' + prEsc(String(screen)) + '.</div>' +
           '<pre class="mt-4 text-xs text-rose-600 whitespace-pre-wrap">' +
-          String((err && err.stack) || (err && err.message) || err) + '</pre></div>';
+          prEsc((err && err.stack) || (err && err.message) || err) + '</pre></div>';
       } catch (_) {}
     }
     return;

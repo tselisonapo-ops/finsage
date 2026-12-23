@@ -42481,15 +42481,9 @@ class DatabaseService:
         conn=None,
         **kwargs,
     ):
-        import traceback
-
-        print(
-            f"\n[ENSURE-COMPANY-SCHEMA-CALLED] company={company_id}",
-            flush=True,
-        )
-
-        traceback.print_stack(limit=12)
-
+        # FIX 2026-12-23 (review F-12): the debug print + stack trace that ran
+        # on EVERY ensure_company_schema call (hot provisioning path) is gone —
+        # callers that need provisioning telemetry log the returned report.
         # existing function continues below...
         schema = f"company_{company_id}"
 

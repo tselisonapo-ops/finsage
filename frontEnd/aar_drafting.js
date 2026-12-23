@@ -324,8 +324,33 @@
     document.getElementById("drReload").addEventListener("click", () => {
       if (sel.value) refresh(sel.value).catch(e => { msg.textContent = e.message; });
     });
-    genReportBtn.addEventListener("click", () => {
-      if (sel.value) refresh(sel.value).catch(e => { msg.textContent = e.message; });
+    // FIX 2026-12-23 (review F-13): this button re-rendered the catalog — the
+    // "Generate audit report" action never generated anything. Wire it to the
+    // real generation endpoint with the selected opinion fields, exactly like
+    // the audit_report branch of the .drGen catalog handler above.
+    genReportBtn.addEventListener("click", async () => {
+      if (!sel.value) { msg.textContent = "Select an engagement first."; return; }
+      genReportBtn.disabled = true;
+      try {
+        await drFetch(DR_ENDPOINTS.draftingGenerate(cid), {
+          method: "POST",
+          body: JSON.stringify({
+            engagement_id: Number(sel.value),
+            doc_type: "audit_report",
+            include_plain_text: true,
+            opinion_type: document.getElementById("drOpinion")?.value || "",
+            opinion_basis: document.getElementById("drOpinionBasis")?.value || ""
+          })
+        });
+        msg.className = "text-xs mt-2 text-emerald-600";
+        msg.textContent = "Audit report generated.";
+      } catch (e) {
+        msg.className = "text-xs mt-2 text-rose-600";
+        msg.textContent = e.message;
+      } finally {
+        genReportBtn.disabled = false;
+        refresh(sel.value).catch(() => {});
+      }
     });
 
     await loadEngagements();

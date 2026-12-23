@@ -62,6 +62,8 @@ FIELDS = {
     "audit_ai_analysis_runs": [
         "snapshot_id", "mode", "status", "engine_version", "module_set",
         "params", "test_count", "summary", "error", "started_at", "finished_at",
+        "stage", "progress_total", "progress_done", "heartbeat_at", "worker_id",
+        "ai_status",
     ],
     "audit_ai_findings": [
         "run_id", "test_id", "finding_ref", "title", "risk_category", "risk_rating",
@@ -70,7 +72,7 @@ FIELDS = {
         "alternative_explanations", "suggested_procedures", "missing_evidence",
         "ai_confidence", "ai_provider", "ai_model", "review_status", "reviewer_user_id",
         "reviewed_at", "review_notes", "conclusion", "assigned_to", "audit_risk_id",
-        "procedure_ids", "workpaper_id",
+        "procedure_ids", "workpaper_id", "ai_confidence_source", "suggested_next_step",
     ],
     "audit_ai_documents": [
         "category", "file_name", "file_path", "mime_type", "size_bytes", "sha256",
@@ -239,6 +241,87 @@ class IntelligenceDataService:
             (actor, row_id, company_id), cur=cur,
         )
         return True
+
+    # ── run lifecycle: claim / heartbeat / stage / reaper (2026-12-23) ────────
+    # The old model was a bare daemon thread with no liveness signal: a crashed
+    # worker left the row at 'running' forever, nothing reported progress, and
+    # nothing stopped two servers from executing the same queued run. These
+    # helpers give the runs table the three properties a durable mini-queue
+    # needs: an atomic claim, a heartbeat, and a reaper.
+    def claim_run(self, company_id, row_id, worker_id, actor, cur=None) -> bool:
+        """Atomically transition queued -> running (single claimer wins).
+
+        The WHERE clause is the queue guard: only one worker's UPDATE can move
+        a row out of 'queued', so duplicate workers (retries, two app servers)
+        cannot double-execute one run."""
+        sch = self._sch(company_id)
+        row = self._fetch_one(
+            f"UPDATE {sch}.audit_ai_analysis_runs "
+            f"SET status='running', started_at=NOW(), worker_id=%s, "
+            f"    heartbeat_at=NOW(), stage='loading', updated_by=%s, updated_at=NOW() "
+            f"WHERE id=%s AND company_id=%s AND status='queued' "
+            f"RETURNING id",
+            (str(worker_id)[:80], actor, row_id, company_id), cur=cur,
+        )
+        return bool(row)
+
+    def touch_run_heartbeat(self, company_id, row_id, cur=None) -> bool:
+        sch = self._sch(company_id)
+        self._exec(
+            f"UPDATE {sch}.audit_ai_analysis_runs SET heartbeat_at=NOW() "
+            f"WHERE id=%s AND company_id=%s AND status='running'",
+            (row_id, company_id), cur=cur,
+        )
+        return True
+
+    def mark_run_stage(self, company_id, row_id, stage, done=None, total=None,
+                       cur=None) -> bool:
+        """Report execution stage + optional AI-explanation progress to the row
+        the frontend polls (GET /runs/<id> returns SELECT *)."""
+        sch = self._sch(company_id)
+        sets = ["stage=%s", "heartbeat_at=NOW()", "updated_at=NOW()"]
+        vals: list = [str(stage or "")[:30]]
+        if done is not None:
+            sets.append("progress_done=%s"); vals.append(int(done))
+        if total is not None:
+            sets.append("progress_total=%s"); vals.append(int(total))
+        vals += [row_id, company_id]
+        self._exec(
+            f"UPDATE {sch}.audit_ai_analysis_runs SET {','.join(sets)} "
+            f"WHERE id=%s AND company_id=%s AND status='running'",
+            vals, cur=cur,
+        )
+        return True
+
+    def reap_stale_runs(self, company_id, stale_minutes: int = 10, actor=0, cur=None) -> int:
+        """Fail runs whose worker stopped heartbeating (crash / lost process).
+
+        Legacy rows provisioned before heartbeat_at existed have it NULL — for
+        those the reaper falls back to started_at, so pre-upgrade stuck runs
+        heal too. Returns the number of rows reaped."""
+        sch = self._sch(company_id)
+        row = self._fetch_one(
+            f"WITH reaped AS ( "
+            f"  UPDATE {sch}.audit_ai_analysis_runs "
+            f"  SET status='failed', error=%s, finished_at=NOW(), "
+            f"      updated_by=%s, updated_at=NOW() "
+            f"  WHERE company_id=%s AND status='running' "
+            f"    AND COALESCE(heartbeat_at, started_at) < NOW() - (%s || ' minutes')::interval "
+            f"  RETURNING id) "
+            f"SELECT COUNT(*) AS n FROM reaped",
+            ("Worker terminated mid-run — re-run required (stale heartbeat).",
+             actor, company_id, str(int(stale_minutes))), cur=cur,
+        )
+        return int((row or {}).get("n") or 0)
+
+    def count_active_runs(self, company_id, engagement_id, cur=None) -> int:
+        row = self._fetch_one(
+            f"SELECT COUNT(*) AS n FROM {self._sch(company_id)}.audit_ai_analysis_runs "
+            f"WHERE company_id=%s AND engagement_id=%s "
+            f"AND status IN ('queued','running')",
+            (company_id, engagement_id), cur=cur,
+        )
+        return int((row or {}).get("n") or 0)
 
     def mark_run_finished(self, company_id, row_id, actor, summary, test_count, cur=None,
                           error=None):

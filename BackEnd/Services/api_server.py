@@ -244,6 +244,7 @@ from BackEnd.Services.practitioner.final_deliverables_review import final_delive
 from BackEnd.Services.practitioner.approval_center import approval_center_bp
 from BackEnd.Services.practitioner.practitioner_risk_independence import risk_independence_bp
 from BackEnd.Services.practitioner.practitioner_override_log import override_log_bp
+
 from BackEnd.Services.routes.loans_routes import loans_bp
 from BackEnd.Services.routes.revenue_routes import revenue_bp
 from BackEnd.Routes.report_run import report_bp
@@ -782,7 +783,16 @@ def register_aar_blueprints(app, db_service) -> dict:
                 continue
             app.register_blueprint(bp)
             registered.append(bp.name)
-        except Exception as exc:  # noqa: BLE001 — never break app boot
+        except ImportError as exc:
+            # FIX 2026-12-23 (review F-12, post-incident): a module that cannot
+            # even IMPORT is a broken deploy — the 2026-12-22 outage was exactly
+            # this swallow (a dead import in run_service left the routes_core
+            # blueprint unregistered and every ai-audit route 404 while the
+            # server "started" fine). Fail the boot loudly instead.
+            errors.append(f"{dotted}: {exc}")
+            logger.error("AAR blueprint import failed for %s: %s — failing boot", dotted, exc)
+            raise
+        except Exception as exc:  # noqa: BLE001 — other registration issues stay non-fatal
             errors.append(f"{dotted}: {exc}")
             logger.warning("AAR blueprint registration failed for %s: %s", dotted, exc)
 
