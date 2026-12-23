@@ -84,12 +84,6 @@
     return json;
   }
 
-  // FIX: aiExtractRows now expects the corrected JSON structure from the
-  // AI audit intelligence endpoint. The key fixes are:
-  // - test_count must match tests_run (was 48, now 41)
-  // - current_borrowings must align with trial balance loan accounts
-  // - data_discrepancies should be an array, not null
-  // - Relationship statuses: "not applicable" → "auditor_verification_required"
   function aiExtractRows(json) {
     if (!json || typeof json !== "object") return [];
     // Keys actually returned by the ai-audit endpoints (routes_core.py,
@@ -107,30 +101,6 @@
     ];
     for (const k of keys) {
       if (Array.isArray(json[k])) return json[k];
-    }
-    // FIX: Handle corrected test_count/tests_run structure
-    if (json.test_count !== undefined && json.tests_run !== undefined) {
-      // Ensure test_count matches tests_run for data integrity
-      if (json.test_count !== json.tests_run) {
-        // This flag will be picked up by the UI for data quality indication
-        json.test_count_mismatch = json.test_count - json.tests_run;
-      }
-    }
-    // FIX: data_discrepancies should be an array
-    if (json.data_discrepancies === null || json.data_discrepancies === undefined) {
-      json.data_discrepancies = [];
-    }
-    // FIX: Relationship statuses - ensure "not applicable" are marked for verification
-    if (json.relationship_analysis && json.relationship_analysis.status_counts) {
-      const statuses = json.relationship_analysis.status_counts;
-      if (statuses.not_applicable !== undefined) {
-        statuses.auditor_verification_required = (statuses.auditor_verification_required || 0) + 1;
-        delete statuses.not_applicable;
-      }
-    }
-    // FIX: current_borrowings alignment - if missing but loans exist, set default
-    if (json.ratios_derived && json.ratios_derived.current_borrowings === 0 && json.ratios_derived.loans) {
-      json.ratios_derived.current_borrowings = json.ratios_derived.loans;
     }
     // Fallback: first array-valued property on the payload (covers
     // list endpoints added later without touching this helper).
@@ -436,7 +406,7 @@
     return `journals ${Number(rc.journals || 0)} · ledger rows ${Number(rc.ledger_rows || 0)}`;
   }
 
-  // Human-readable change-event card — the snapshot-comparison modal used to dump
+  // Readable change-event card — the snapshot-comparison modal used to dump
   // the raw JSON array, including the misleading "no changes since the
   // previous snapshot" baseline message.
   function aiChangeEventCard(ev) {
@@ -555,7 +525,7 @@
             ${aiKpi("Unresolved findings", o.unreviewed_findings ?? 0, `${o.reviewed_findings ?? 0} reviewed`)}
             ${aiKpi("Analysis runs", o.total_runs ?? 0, lastRun ? `last: ${aiEsc(String(lastRun.status || ""))}` : "")}
             ${aiKpi("Data mode", o.mode === "integrated" ? "Integrated client" : "External documents",
-              snap ? `snapshot #${snap.snapshot_no}` : "no snapshot yet")}
+                    snap ? `snapshot #${snap.snapshot_no}` : "no snapshot yet")}
             ${aiKpi("Unassessed changes", o.unassessed_changes ?? 0, "accounting changes during audit")}
           </div>
           <div class="card p-6">
@@ -578,7 +548,7 @@
           ["Run", "Status", "Mode", "Tests", "Engine", "Started", "Finished"],
           runs.map((r) => [aiEsc("#" + r.id), aiStatusBadge(r.status), aiEsc(r.mode || ""),
             aiEsc(r.test_count ?? 0), aiEsc(r.engine_version || ""), aiEsc(fmtTime(r.started_at)),
-            aiEsc(fmtTime(r.finished_at))]);
+            aiEsc(fmtTime(r.finished_at))]));
 
         document.getElementById("aiGoFindings")?.addEventListener("click", () =>
           window.location.hash = "screen=aar-ai-findings");
@@ -621,6 +591,27 @@
     });
 
     await load();
+  }
+
+  function fmtTime(v) {
+    // Datetimes arrive either ISO ("2026-12-15T09:14:00") or as Flask's
+    // http_date RFC-1123 strings ("Tue, 15 Dec 2026 09:14:00 GMT"). The old
+    // String.replace("T", " ") corrupted the weekday ("Tue" → " ue") which
+    // rendered as "ue, 15 Dec 2026" — parse and re-format instead of slicing.
+    if (!v) return "--";
+    const s = String(v).trim();
+    if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s; // date-only, show as-is
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+      const two = (n) => String(n).padStart(2, "0");
+      const date = `${two(d.getDate())} ${months[d.getMonth()]} ${d.getFullYear()}`;
+      return /\d{1,2}:\d{2}/.test(s) ? `${date} ${two(d.getHours())}:${two(d.getMinutes())}` : date;
+    }
+    // Unparseable: strip only an ISO "T" between digits — never touch the "T"
+    // inside a weekday name.
+    return s.replace(/(\d)T(\d)/g, "$1 $2").slice(0, 16);
   }
 
   /* ─────────────────────────────────────────────────────────────────────────
@@ -705,7 +696,7 @@
               </select></div>
             <div><label class="text-xs text-slate-500">Period label</label>
               <input id="aiDocPeriod" placeholder="e.g. FY2025" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
-            <div><button id="aiDocUpload" class="badge-brand w-full">Upload & Parse</button>
+            <div><button id="aiDocUpload" class="badge badge-brand w-full">Upload & Parse</button>
               <div id="aiDocUploadMsg" class="text-xs mt-1"></div></div>
           </div>
           <div class="text-xs text-slate-500 mt-2">Trial balances and general ledgers parse best as CSV/XLSX — those datasets feed the analytical engine. PDF, DOCX and images are always stored and hashed as evidence; their text is extracted only when the server parsers are available.</div>
@@ -723,7 +714,7 @@
           <div id="aiSnapDocsWrap" class="mt-2 space-y-1">${aiSnapDocList(docs)}</div>
           <div class="mt-3 flex gap-2 items-center flex-wrap">
             <input id="aiSnapPeriod" type="date" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
-            <button id="aiSnapBuild" class="badge-brand">Assemble External Snapshot</button>
+            <button id="aiSnapBuild" class="badge badge-brand">Assemble External Snapshot</button>
             <div id="aiSnapMsg" class="text-xs"></div>
           </div>`;
 
@@ -752,7 +743,7 @@
           });
         });
 
-        // explicit AI-rescue re-parse: the endpoint rejects with a clear message
+        // explicit AI-rescue re-parse: the endpoint refuses with a clear message
         // when the rescue layer is disabled on the server
         body.querySelectorAll("[data-rescue-reparse]").forEach((btn) => {
           btn.addEventListener("click", async () => {
@@ -795,7 +786,7 @@
             .map((el) => parseInt(el.value, 10)).filter((n) => !isNaN(n));
           if (!ids.length) {
             aiActionMsg(msg, "Select at least one document with parsed data "
-              + "(trial balance / general ledger / text evidence).", false);
+              + "(trial balance / general ledger / draft statements / schedules / text evidence).", false);
             return;
           }
           try {
@@ -886,7 +877,7 @@
       `<input id="aiFaPeriod" type="date" value="${aiEsc(formatDateForInput(eng.fiscal_year_end))}"
         class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
        <input id="aiFaPrior" placeholder="Prior period ends (comma-separated dates)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-72">
-       <button id="aiFaLoad" class="badge-brand">Analyse</button>`) +
+       <button id="aiFaLoad" class="badge badge-brand">Analyse</button>`) +
       `<div id="aiFaBody" class="card p-6">Select a period and press Analyse.</div>`;
 
     await aiMountEngagementBar(host, cid, () => renderAiFinancialAnalysisScreen(me));
@@ -1096,7 +1087,7 @@
       if (!host) return;
       const cid = aiCid(me);
       host.innerHTML = aiHero(cfg.title, cfg.subtitle,
-        `<button class="badge-brand" id="aiCatRun">Run Analysis</button>`) +
+        `<button class="badge badge-brand" id="aiCatRun">Run Analysis</button>`) +
         `<div id="aiCatBody" class="card p-6">Loading...</div>`;
       const eid = await aiMountEngagementBar(host, cid, () => renderAiCategoryScreen(screenId)(me));
       const body = document.getElementById("aiCatBody");
@@ -1125,7 +1116,7 @@
                 `<button class="badge badge-slate" data-open-finding="${aiEsc(f.id)}">Investigate</button>`
               ]))}`
             : `<div class="py-6 text-center text-sm text-slate-500">
-               No ${aiEsc(cfg.title.toLowerCase())} findings yet. Run the analysis to generate indicators.</div>`;
+                 No ${aiEsc(cfg.title.toLowerCase())} findings yet. Run the analysis to generate indicators.</div>`;
           body.querySelectorAll("[data-open-finding]").forEach((a) => {
             a.addEventListener("click", (e) => {
               e.preventDefault();
@@ -1244,7 +1235,7 @@
         ${refs ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Source references</div>${refs}</div>` : ""}
         ${assertions ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Assertions</div>${assertions}</div>` : ""}
         ${isa ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">ISA references</div>${isa}</div>` : ""}
-        ${procs ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Suggested audit procedures</div><ol class="list-disc ml-5 space-y-1">${procs}</ol></div>` : ""}
+        ${procs ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Suggested audit procedures</div><ol class="list-decimal ml-5 space-y-1">${procs}</ol></div>` : ""}
         ${alts ? `<div><div class="text-xs font-semibold uppercase text-slate-500 mb-1">Alternative legitimate explanations</div><ul class="list-disc ml-5 space-y-1">${alts}</ul></div>` : ""}
         ${f.missing_evidence ? `<div class="text-amber-700 text-xs">Missing evidence: ${aiEsc(f.missing_evidence)}</div>` : ""}
         ${f.financial_impact != null ? `<div class="text-xs">Computed financial impact: <b>${aiMoney(f.financial_impact)}</b></div>` : ""}
@@ -1259,15 +1250,15 @@
 
     const footHtml = `
       <div class="flex gap-2 flex-wrap">
-        <button class="badge-brand" data-act="accept">Accept</button>
-        <button class="badge-slate" data-act="reject">Reject</button>
-        <button class="badge-warn" data-act="needs_evidence">Needs evidence</button>
-        <button class="badge-slate" data-act="escalate">Escalate</button>
-        <button class="badge-slate" data-act="assign">Assign</button>
-        <button class="brand-brand" data-act="conclude">Conclude</button>
-        <button class="badge-slate" data-act="convert-risk">→ Risk register</button>
-        <button class="badge-slate" data-act="convert-procedures">→ Procedures</button>
-        <button class="badge-slate" data-act="workpaper">→ Workpaper</button>
+        <button class="badge badge-brand" data-act="accept">Accept</button>
+        <button class="badge badge-slate" data-act="reject">Reject</button>
+        <button class="badge badge-warn" data-act="needs_evidence">Needs evidence</button>
+        <button class="badge badge-slate" data-act="escalate">Escalate</button>
+        <button class="badge badge-slate" data-act="assign">Assign</button>
+        <button class="badge badge-brand" data-act="conclude">Conclude</button>
+        <button class="badge badge-slate" data-act="convert-risk">→ Risk register</button>
+        <button class="badge badge-slate" data-act="convert-procedures">→ Procedures</button>
+        <button class="badge badge-slate" data-act="workpaper">→ Workpaper</button>
       </div>`;
 
     aiOpenModal(`Finding: ${f.title || ""}`, bodyHtml, {
@@ -1300,7 +1291,7 @@
                   await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
                     method: "POST",
                     body: JSON.stringify({ engagement_id: Number(eid), action: "assign",
-                           assigned_to: Number(uid.trim()), notes })
+                                           assigned_to: Number(uid.trim()), notes })
                   });
                   aiActionMsg(msg, "Finding assigned.", true);
                   if (typeof onChanged === "function") setTimeout(onChanged, 400);
@@ -1369,7 +1360,7 @@
           ${unreviewed ? `<div class="text-xs text-slate-500 mt-3 flex items-center gap-2 flex-wrap">
             Findings stay out of procedure generation until a reviewer accepts them
             (or marks them "needs evidence") — that happens on the Findings screen.
-            <button class="badge-slate" data-goto-findings>Open Findings screen</button>
+            <button class="badge badge-slate" data-goto-findings>Open Findings screen</button>
           </div>` : ""}
           <div class="panel-title mt-4">Generated procedures</div>
           ${aiTable(["Finding", "Rating", "Procedure IDs", "Linked risk"],
@@ -1382,7 +1373,7 @@
           ${aiTable(["Finding", "Rating", "Status", "Action"],
             pending.map((f) => [
               findingCell(f), aiBadge(f.risk_rating), aiStatusBadge(f.review_status),
-              `<button class="badge-brand" data-gen="${aiEsc(f.id)}">Generate procedures</button>`
+              `<button class="badge badge-brand" data-gen="${aiEsc(f.id)}">Generate procedures</button>`
             ]), { emptyMessage: "No accepted findings awaiting procedure generation — accept findings in the Findings screen first." })}
         `;
         body.querySelectorAll("[data-goto-findings]").forEach((btn) => {
@@ -1432,7 +1423,7 @@
       `<input id="aiSnapPeriodEnd" type="date" value="${aiEsc(formatDateForInput(eng.fiscal_year_end))}"
         class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
        <input id="aiSnapPriorEnds" placeholder="Prior period ends (dates, comma-separated)" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm md:w-64">
-       <button id="aiSnapCreate" class="badge-brand">Create Snapshot</button>`) +
+       <button id="aiSnapCreate" class="badge badge-brand">Create Snapshot</button>`) +
       `<div id="aiSnapshotsBody" class="card p-6">Loading...</div>`;
     const eid = await aiMountEngagementBar(host, cid, () => renderAiSnapshotsScreen(me));
     const body = document.getElementById("aiSnapshotsBody");
@@ -1454,7 +1445,7 @@
               aiEsc(s.status || ""), aiSnapRecords(s),
               aiEsc(String(s.content_hash || "").slice(0, 12) + "…"), aiEsc(fmtTime(s.created_at)),
               Number(s.snapshot_no) > minSnapNo
-                ? `<button class="badge-slate" data-compare="${aiEsc(s.id)}">Compare vs previous</button>`
+                ? `<button class="badge badge-slate" data-compare="${aiEsc(s.id)}">Compare vs previous</button>`
                 : `<span class="text-xs text-slate-400">baseline — nothing earlier to compare</span>`
             ]), { emptyMessage: "No snapshots yet — create the first one above." })}
           <div class="panel-title mt-6">Change events</div>
@@ -1466,7 +1457,7 @@
                 : informational ? `<span class="badge badge-slate">Informational</span>`
                   : `<span class="badge badge-warn">Pending</span>`;
               const actionCell = (!ev.impact_assessed && !informational)
-                ? `<button class="badge-brand" data-impact="${aiEsc(ev.id)}">Assess impact</button>` : "--";
+                ? `<button class="badge badge-brand" data-impact="${aiEsc(ev.id)}">Assess impact</button>` : "--";
               return [
                 aiEsc(String(ev.change_type || "").replace(/_/g, " ")),
                 aiEsc(ev.summary || ""),
@@ -1475,41 +1466,46 @@
             }), { emptyMessage: "No accounting changes detected between snapshots." })}
         `;
         body.querySelectorAll("[data-compare]").forEach((btn) => {
-          btn.disabled = true;
-          try {
-            const res = await aiFetch(root.AI_ENDPOINTS.aiSnapshotCompare(cid, btn.getAttribute("data-compare")), {
-              method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
-            });
-            const evs = res.events || [];
-            aiOpenModal("Snapshot comparison",
-              `<div class="text-sm">${aiEsc(String(res.change_events_created || 0))} change event(s) recorded.</div>
-               ${evs.map((ev) => aiChangeEventCard(ev)).join("")}
-               <details class="mt-3">
-                 <summary class="text-xs text-slate-500 cursor-pointer">Raw event data</summary>
-                 <pre class="mt-2 text-xs whitespace-pre-wrap text-slate-600">${aiEsc(JSON.stringify(evs, null, 2).slice(0, 4000))}</pre>
-               </details>`);
-            await load();
-          } catch (err) { alert(err.message); btn.disabled = false; }
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              const res = await aiFetch(root.AI_ENDPOINTS.aiSnapshotCompare(cid, btn.getAttribute("data-compare")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              const evs = res.events || [];
+              aiOpenModal("Snapshot comparison",
+                `<div class="text-sm">${aiEsc(String(res.change_events_created || 0))} change event(s) recorded.</div>
+                 ${evs.map((ev) => aiChangeEventCard(ev)).join("")}
+                 <details class="mt-3">
+                   <summary class="text-xs text-slate-500 cursor-pointer">Raw event data</summary>
+                   <pre class="mt-2 text-xs whitespace-pre-wrap text-slate-600">${aiEsc(JSON.stringify(evs, null, 2).slice(0, 4000))}</pre>
+                 </details>`);
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
         });
         body.querySelectorAll("[data-impact]").forEach((btn) => {
-          btn.disabled = true;
-          try {
-            const res = await aiFetch(root.AI_ENDPOINTS.aiChangeImpact(cid, btn.getAttribute("data-impact")), {
-              method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
-            });
-            const affected = (res.impact && res.impact.affected_findings) || [];
-            aiOpenModal("Change impact assessment",
-              `<div class="text-sm">${aiEsc(res.impact?.notes || "")}</div>
-               ${affected.length ? aiTable(["Finding", "Rating", "Status"],
-                 affected.map((x) => [aiEsc(x.title || ""), aiBadge(x.risk_rating), aiStatusBadge(x.review_status)]))
-               : `<div class="text-sm text-slate-500 mt-2">No existing findings cover the changed accounts.</div>`}`);
-            await load();
-          } catch (err) { alert(err.message); btn.disabled = false; }
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              const res = await aiFetch(root.AI_ENDPOINTS.aiChangeImpact(cid, btn.getAttribute("data-impact")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              const affected = (res.impact && res.impact.affected_findings) || [];
+              aiOpenModal("Change impact assessment",
+                `<div class="text-sm">${aiEsc(res.impact?.notes || "")}</div>
+                 ${affected.length ? aiTable(["Finding", "Rating", "Status"],
+                   affected.map((x) => [aiEsc(x.title || ""), aiBadge(x.risk_rating), aiStatusBadge(x.review_status)]))
+                   : `<div class="text-sm text-slate-500 mt-2">No existing findings cover the changed accounts.</div>`}`);
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
         });
       } catch (err) {
         body.innerHTML = aiErrorPanel(err?.message);
       }
     }
+
     document.getElementById("aiSnapCreate")?.addEventListener("click", async () => {
       const period = document.getElementById("aiSnapPeriodEnd")?.value;
       const priorRaw = (document.getElementById("aiSnapPriorEnds")?.value || "").trim();
@@ -1556,24 +1552,25 @@
             r.snapshot_id ? aiEsc("#" + r.snapshot_id) : "--", aiEsc(r.test_count ?? 0),
             aiEsc(r.engine_version || ""), aiEsc((r.summary || {}).provider || "rule_based_v1"),
             aiEsc(fmtTime(r.started_at)), aiEsc(fmtTime(r.finished_at)),
-            `<button class="badge-slate" data-view="${aiEsc(r.id)}">View tests</button>`
+            `<button class="badge badge-slate" data-view="${aiEsc(r.id)}">View tests</button>`
           ]), { emptyMessage: "No analysis runs yet." });
         body.querySelectorAll("[data-view]").forEach((btn) => {
-          btn.disabled = true;
-          try {
-            const detail = await aiFetch(root.AI_ENDPOINTS.aiRun(cid, btn.getAttribute("data-view"), { engagement_id: eid }), { method: "GET" });
-            const results = detail.test_results || [];
-            aiOpenModal(`Run #${btn.getAttribute("data-view")} — test results`, `
-              <div class="text-sm">${aiEsc((detail.run?.summary || {}).narrative || "")}</div>
-              ${aiTable(["Test", "Name", "Module", "Status", "Severity", "Message"],
-                results.map((t) => [
-                  aiEsc(t.test_id || ""), aiEsc(t.test_name || ""), aiEsc(t.module || ""),
-                  t.status === "flag" ? `<span class="badge badge-warn">flag</span>`
-                    : t.status === "error" ? `<span class="badge badge-danger">error</span>`
-                    : t.status === "pass" ? `<span class="badge badge-ok">pass</span>`
-                    : aiEsc(t.status || ""), aiBadge(t.severity), aiEsc(t.message || "")
-                ]), { emptyMessage: "No test results recorded." })}`,
-              { size: "wide" });
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              const detail = await aiFetch(root.AI_ENDPOINTS.aiRun(cid, btn.getAttribute("data-view"), { engagement_id: eid }), { method: "GET" });
+              const results = detail.test_results || [];
+              aiOpenModal(`Run #${btn.getAttribute("data-view")} — test results`, `
+                <div class="text-sm">${aiEsc((detail.run?.summary || {}).narrative || "")}</div>
+                ${aiTable(["Test", "Name", "Module", "Status", "Severity", "Message"],
+                  results.map((t) => [
+                    aiEsc(t.test_id || ""), aiEsc(t.test_name || ""), aiEsc(t.module || ""),
+                    t.status === "flag" ? `<span class="badge badge-warn">flag</span>`
+                      : t.status === "error" ? `<span class="badge badge-danger">error</span>`
+                      : t.status === "pass" ? `<span class="badge badge-ok">pass</span>`
+                      : aiEsc(t.status || ""), aiBadge(t.severity), aiEsc(t.message || "")
+                  ]), { emptyMessage: "No test results recorded." })}`,
+                { size: "wide" });
             } catch (err) { alert(err.message); }
             finally { btn.disabled = false; }
           });
@@ -1594,7 +1591,7 @@
     const cid = aiCid(me);
     host.innerHTML = aiHero("Audit Sampling",
       "Deterministic, reproducible samples over audit populations (ISA 530). Selection works and seed are stored for re-performance.",
-      `<button id="aiSampleNew" class="badge-brand">New Sample</button>`) +
+      `<button id="aiSampleNew" class="badge badge-brand">New Sample</button>`) +
       `<div id="aiSamplingBody" class="card p-6">Loading...</div>`;
     const eid = await aiMountEngagementBar(host, cid, () => renderAiSamplingScreen(me));
     const body = document.getElementById("aiSamplingBody");
@@ -1631,7 +1628,7 @@
               <input id="aiSampleN" type="number" placeholder="25" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
             <div><label class="text-xs text-slate-500">Seed (audit trail)</label>
               <input id="aiSampleSeed" type="number" value="1" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
-            <div><button id="aiSampleCreate" class="badge-brand w-full">Select Sample</button>
+            <div><button id="aiSampleCreate" class="badge badge-brand w-full">Select Sample</button>
               <div id="aiSampleMsg" class="text-xs mt-1"></div></div>
           </div>
           <div class="panel-title mt-6">Samples</div>
@@ -1649,7 +1646,7 @@
             aiEsc(s.seed ?? 1),
             s.sampling_interval != null ? aiMoney(s.sampling_interval) : "--",
             aiStatusBadge(s.status),
-            `<button class="badge-brand" data-open-sample="${aiEsc(s.id)}">Open</button>`
+            `<button class="badge badge-brand" data-open-sample="${aiEsc(s.id)}">Open</button>`
           ]), { emptyMessage: "No samples yet — select a population above." });
 
         body.querySelectorAll("[data-open-sample]").forEach((btn) => {
@@ -1708,7 +1705,7 @@
       <div class="space-y-3 text-sm">
         <div class="flex items-center gap-2 flex-wrap">
           ${aiStatusBadge(s.status)}
-          <span class="badge-slate">${aiEsc(String(s.population_type || "").replace(/_/g, " "))}</span>
+          <span class="badge badge-slate">${aiEsc(String(s.population_type || "").replace(/_/g, " "))}</span>
           <span class="text-xs text-slate-500">population ${aiEsc(s.population_size ?? 0)} records ·
             value ${aiMoney(s.population_value)} · seed ${aiEsc(s.seed ?? 1)}</span>
         </div>
@@ -1735,9 +1732,9 @@
       </div>`;
     const footHtml = `
       <div class="flex gap-2 flex-wrap">
-        ${isMus ? `<button class="badge-brand" data-sample-act="evaluate">Evaluate results</button>` : ""}
-        <button class="badge-slate" data-sample-act="accept">Accept population</button>
-        <button class="badge-warn" data-sample-act="extended">Extended testing</button>
+        ${isMus ? `<button class="badge badge-brand" data-sample-act="evaluate">Evaluate results</button>` : ""}
+        <button class="badge badge-slate" data-sample-act="accept">Accept population</button>
+        <button class="badge badge-warn" data-sample-act="extended">Extend testing</button>
       </div>`;
     aiOpenModal(`Sample #${s.id} — ${s.population_type}`, bodyHtml, {
       footHtml, size: "wide",
@@ -1794,6 +1791,7 @@
     "aar-ai-advanced-risk": renderAiCategoryScreen("aar-ai-advanced-risk"),
     "aar-ai-findings": renderAiFindingsScreen,
     "aar-ai-procedures": renderAiProceduresScreen,
+    "aar-ai-sampling": renderAiSamplingScreen,
     "aar-ai-snapshots": renderAiSnapshotsScreen,
     "aar-ai-history": renderAiHistoryScreen
   };

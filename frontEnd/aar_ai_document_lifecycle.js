@@ -216,12 +216,15 @@
     return html || "--";
   }
 
-  // FIX: Dataset-aware classification that respects the corrected AI audit intelligence JSON structure.
-  // The key fixes from aar_ai_screens.js apply here too:
-  // - test_count vs tests_run integrity
-  // - data_discrepancies as array not null
-  // - Relationship statuses corrected
-  // - current_borrowings alignment
+  // Dataset-aware classification of what the parser ACTUALLY extracted from a
+  // document (review §1). The legacy version recognised only the two single-table
+  // layouts (parsed_summary.layout === "trial_balance" / "general_ledger"), so a
+  // multi-sheet workbook — whose layout is "workbook" — fell through to
+  // "Text evidence" even when its trial balance, journals, draft statements and
+  // supporting schedules had been parsed successfully. The classification reads
+  // data_json first and parsed_summary second (the compact list endpoint omits
+  // data_json), so a workbook is never mislabelled as a trial balance just
+  // because it is a workbook.
   function lcDocKind(d) {
     const ps = d.parsed_summary || {};
     const totals = ps.totals || {};
@@ -384,6 +387,50 @@
     el.className = `text-xs mt-2 ${ok ? "text-emerald-600" : "text-rose-600"}`;
   }
 
+  // Modal scroll safety — same one-time override as aar_ai_screens.js.
+  function lcEnsureModalScrollStyles() {
+    if (document.getElementById("pr-modal-scroll-style")) return;
+    const st = document.createElement("style");
+    st.id = "pr-modal-scroll-style";
+    st.textContent = [
+      ".pr-modal__dialog{max-height:min(90vh,960px);display:flex;flex-direction:column;overflow:hidden;}",
+      ".pr-modal__head,.pr-modal__foot{flex:0 0 auto;}",
+      ".pr-modal__body{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;}",
+      "@media (max-width:640px){.pr-modal__dialog{max-height:calc(100vh - 16px);max-height:calc(100dvh - 16px);}}",
+      ".pr-modal__body::-webkit-scrollbar{width:8px;}",
+      ".pr-modal__body::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:8px;}",
+    ].join("");
+    document.head.appendChild(st);
+  }
+
+  function lcOpenModal(title, bodyHtml, opts = {}) {
+    lcEnsureModalScrollStyles();
+    if (typeof root.aarOpenModal === "function") return root.aarOpenModal(title, bodyHtml, opts);
+    const wrap = document.createElement("div");
+    wrap.className = "pr-modal";
+    wrap.innerHTML = `
+      <div class="pr-modal__backdrop" data-close="1"></div>
+      <div class="pr-modal__dialog ${opts.size === "wide" ? "pr-modal__dialog--wide" : ""}">
+        <div class="pr-modal__head"><div><h3 class="pr-modal__title">${lcEsc(title)}</h3></div>
+        <button type="button" class="badge badge-slate" data-close="1">Close</button></div>
+        <div class="pr-modal__body">${bodyHtml || ""}</div>
+        ${opts.footHtml ? `<div class="pr-modal__foot">${opts.footHtml}</div>` : ""}
+      </div>`;
+    document.body.appendChild(wrap);
+    wrap.style.display = "flex";
+    const close = () => { wrap.remove(); document.removeEventListener("keydown", onKey); };
+    const onKey = (e) => { if (e.key === "Escape") close(); };
+    wrap.querySelectorAll("[data-close]").forEach((el) => el.addEventListener("click", close));
+    document.addEventListener("keydown", onKey);
+    if (typeof opts.onMount === "function") opts.onMount(wrap.querySelector(".pr-modal__body"), close);
+    return wrap;
+  }
+
+  function fmtTime(v) {
+    if (!v) return "--";
+    try { return new Date(v).toLocaleString(); } catch (_) { return String(v); }
+  }
+
   /* ─────────────────────────────────────────────────────────────────────────
    * Lifecycle endpoints (mirrors audit_intelligence/document_lifecycle.py;
    * query-string forms of the stock aiDocuments path builders)
@@ -427,7 +474,7 @@
       </div>
       <div id="aiDocUpdMsg" class="text-xs mt-2"></div>
     `, {
-      footHtml: `<button id="aiDocUpdSave" class="badge-brand">Save update</button>`,
+      footHtml: `<button id="aiDocUpdSave" class="badge badge-brand">Save update</button>`,
       onMount: (body, close) => {
         body.closest(".pr-modal").querySelector("#aiDocUpdSave").addEventListener("click", async () => {
           const msg = body.querySelector("#aiDocUpdMsg");
@@ -472,7 +519,7 @@
       </div>
       <div id="aiDocArchMsg" class="text-xs mt-2"></div>
     `, {
-      footHtml: `<button id="aiDocArchYes" class="badge-warn">Archive document</button>`,
+      footHtml: `<button id="aiDocArchYes" class="badge badge-warn">Archive document</button>`,
       onMount: (body, close) => {
         body.closest(".pr-modal").querySelector("#aiDocArchYes").addEventListener("click", async () => {
           const msg = body.querySelector("#aiDocArchMsg");
@@ -499,7 +546,7 @@
       <div class="text-sm text-slate-600">
         <b>Soft delete</b> removes the document from the centre but keeps the stored file, hash and
         version history — it can be restored from the Archived list. It is the safe default.
-        </div>
+      </div>
       <label class="flex items-start gap-2 text-sm text-slate-700 mt-3">
         <input type="checkbox" id="aiDocDelPermanent">
         <span><b>Delete permanently instead</b> — removes the database row, the stored file(s)
@@ -514,8 +561,8 @@
       <div id="aiDocDelMsg" class="text-xs mt-2"></div>
     `, {
       footHtml: `
-        <button id="aiDocDelSoft" class="badge-slate">Soft delete</button>
-        <button id="aiDocDelGo" class="badge-danger hidden">Delete permanently</button>`,
+        <button id="aiDocDelSoft" class="badge badge-slate">Soft delete</button>
+        <button id="aiDocDelGo" class="badge badge-danger hidden">Delete permanently</button>`,
       onMount: (body, close) => {
         const modal = body.closest(".pr-modal");
         const permBox = body.querySelector("#aiDocDelPermanent");
@@ -614,7 +661,7 @@
               </select></div>
             <div><label class="text-xs text-slate-500">Period label</label>
               <input id="aiDocPeriod" placeholder="e.g. FY2025" class="mt-1 w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"></div>
-            <div><button id="aiDocUpload" class="badge-brand w-full">Upload & Parse</button>
+            <div><button id="aiDocUpload" class="badge badge-brand w-full">Upload & Parse</button>
               <div id="aiDocUploadMsg" class="text-xs mt-1"></div></div>
           </div>
           <div class="text-xs text-slate-500 mt-2">Trial balances and general ledgers parse best as CSV/XLSX — those datasets feed the analytical engine. PDF, DOCX and images are always stored and hashed as evidence; their text is extracted only when the server parsers are available.</div>
@@ -632,12 +679,24 @@
           <div id="aiArchDocsTable"></div>
           ${archivedErr ? `<div class="text-xs text-slate-400 mt-1">Archived list unavailable: ${lcEsc(archivedErr)}</div>` : ""}
           <div class="panel-title mt-6">External snapshot</div>
-          <div class="panel-subtitle mt-1">Assemble a snapshot from the parsed documents so the analytical engine can run on external data. Trial-balance / general-ledger documents feed the ledger analytics; draft financial statements feed the statement analyses; supporting schedules feed their own procedures; text-evidence documents contribute consistency signals only. Duplicate uploads and mismatched periods are detected and flagged.</div>
+          <div class="panel-subtitle mt-1">Assemble a snapshot from the parsed documents so the analytical engine can run on external data. Trial-balance / general-ledger documents feed the analysis; text-evidence documents contribute consistency signals only.</div>
           <div id="aiSnapDocsWrap" class="mt-2 space-y-1">${lcSnapDocList(docs)}</div>
           <div class="mt-3 flex gap-2 items-center flex-wrap">
             <input id="aiSnapPeriod" type="date" class="rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm">
-            <button id="aiSnapBuild" class="badge-brand">Assemble External Snapshot</button>
+            <button id="aiSnapBuild" class="badge badge-brand">Assemble External Snapshot</button>
             <div id="aiSnapMsg" class="text-xs"></div>
+          </div>`;
+
+        // lifecycle action buttons per document row
+        const actionsHtml = (d) => `
+          <div class="flex gap-1 flex-wrap">
+            <button class="badge badge-slate" data-reparse="${lcEsc(d.id)}">Re-parse</button>
+            <button class="badge badge-slate" data-rescue-reparse="${lcEsc(d.id)}"
+              title="Re-parse and, only if the AI-rescue layer is enabled on the server, attempt the LLM rescue (explicitly invoked — never automatic)">Re-parse + AI rescue</button>
+            <button class="badge badge-brand" data-update="${lcEsc(d.id)}">Update</button>
+            <button class="badge badge-warn" data-archive="${lcEsc(d.id)}">Archive</button>
+            <button class="badge badge-slate" data-versions="${lcEsc(d.id)}">Versions</button>
+            <button class="badge badge-danger" data-delete="${lcEsc(d.id)}">Delete</button>
           </div>`;
 
         document.getElementById("aiDocsTable").innerHTML = lcTable(
@@ -648,15 +707,14 @@
             lcDocStatusBadge(d.parse_status),
             lcMoneySummary(d),
             lcEsc(d.period_label || ""),
-            `<button class="badge-slate" data-reparse="${lcEsc(d.id)}">Re-parse</button>
-            <button class="badge-slate" data-rescue-reparse="${lcEsc(d.id)}"
-              title="Re-parse and, only if the AI-rescue layer is enabled on the server, attempt the LLM rescue (explicitly invoked — never automatic)">Re-parse + AI rescue</button>`
+            actionsHtml(d),
           ]), { emptyMessage: "No documents uploaded yet for this engagement." });
 
         const byId = (id) => docs.find((d) => String(d.id) === String(id));
         const refresh = () => load();
 
-        // lifecycle action: re-parse (deterministic only)
+        // original action: re-parse (deterministic only — the AI rescue is
+        // never implicit)
         body.querySelectorAll("[data-reparse]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             btn.disabled = true;
@@ -668,8 +726,8 @@
             } catch (err) { alert(err.message); btn.disabled = false; }
           });
         });
-
-        // explicit AI-rescue re-parse
+        // explicit AI-rescue re-parse: the endpoint rejects the request with a
+        // clear message when the layer is disabled on the server
         body.querySelectorAll("[data-rescue-reparse]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             if (!confirm("Re-parse this document and, if the AI-rescue layer is enabled, send its extracted text to the configured LLM endpoint for rescue? The deterministic result is kept unless the rescued figures pass the arithmetic invariants.")) return;
@@ -682,8 +740,7 @@
             } catch (err) { alert(err.message); btn.disabled = false; }
           });
         });
-
-        // lifecycle actions: update, archive, versions, delete
+        // lifecycle actions
         body.querySelectorAll("[data-update]").forEach((btn) => {
           btn.addEventListener("click", () => {
             const d = byId(btn.getAttribute("data-update"));
@@ -709,7 +766,48 @@
           });
         });
 
-        // upload
+        // archived / deleted panel
+        document.getElementById("aiArchDocsTable").innerHTML = lcTable(
+          ["ID", "File", "Category", "State", "Parse status", "Archived at", "Actions"],
+          (archivedDocs || []).map((d) => {
+            const isArchived = !!d.archived;
+            const isDeleted = d.is_active === false && !isArchived;
+            return [
+              lcEsc("#" + d.id), lcEsc(d.file_name || ""),
+              lcEsc(String(d.category || "").replace(/_/g, " ")),
+              isArchived
+                ? `<span class="badge badge-warn">archived</span>`
+                : isDeleted
+                  ? `<span class="badge badge-danger">deleted</span>`
+                  : `<span class="badge badge-slate">inactive</span>`,
+              lcDocStatusBadge(d.parse_status),
+              lcEsc(fmtTime(d.archived_at)),
+              `<div class="flex gap-1 flex-wrap">
+                <button class="badge badge-ok" data-restore="${lcEsc(d.id)}">Restore</button>
+                <button class="badge badge-danger" data-purge="${lcEsc(d.id)}">Delete permanently</button>
+              </div>`,
+            ];
+          }), { emptyMessage: "Nothing archived or deleted — the active list above is the full history." });
+
+        body.querySelectorAll("[data-restore]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+              await lcFetch(lcEndpoints(cid).restore(btn.getAttribute("data-restore")), {
+                method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
+              });
+              await load();
+            } catch (err) { alert(err.message); btn.disabled = false; }
+          });
+        });
+        body.querySelectorAll("[data-purge]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            const d = (archivedDocs || []).find((x) => String(x.id) === String(btn.getAttribute("data-purge")));
+            if (d) openDeleteModal(d, cid, eid, refresh);
+          });
+        });
+
+        // original action: upload
         document.getElementById("aiDocUpload")?.addEventListener("click", async () => {
           const fileInput = document.getElementById("aiDocFile");
           const msg = document.getElementById("aiDocUploadMsg");
@@ -732,7 +830,7 @@
           } finally { btn.disabled = false; }
         });
 
-        // external snapshot
+        // original action: external snapshot
         document.getElementById("aiSnapBuild")?.addEventListener("click", async () => {
           const msg = document.getElementById("aiSnapMsg");
           const ids = Array.from(body.querySelectorAll(".aiSnapDoc:checked"))
