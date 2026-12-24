@@ -38,7 +38,6 @@ export default defineConfig({
     rollupOptions: {
       input: {
         main: fileURLToPath(new URL("./index.html", import.meta.url)),
-        launcher: fileURLToPath(new URL("./launcher.html", import.meta.url)),
       },
     },
   },

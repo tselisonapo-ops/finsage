@@ -134,6 +134,11 @@ const COMPANIES = [
   { id: 101, name: "Brilliant Retail Group", industry: "Retail — General Merchandise", is_retail: true },
   { id: 102, name: "Brilliant Online Retail", industry: "E-commerce Retail", is_retail: true },
   { id: 103, name: "Maseru Logistics & Freight", industry: "Logistics — Warehousing & Distribution", is_retail: false },
+  // Production incident replica: the dashboard launched Commerce with the
+  // company the user had selected (38) — but that row is missing/inactive
+  // in the backend database. The middleware authenticates the user and
+  // resolves HIS own active membership instead of dead-ending.
+  { id: 38, name: "Bafokeng Supermarket", industry: "Retail — Groceries & Supermarket", is_retail: true },
 ];
 const USERS = [
   { id: 1, first_name: "Brilliant", last_name: "Madire", name: "Brilliant Madire", title: "Managing Director", email: "brilliant@company.co.za", commerce_role: "Commerce Administrator", authorized: true },

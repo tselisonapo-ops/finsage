@@ -474,3 +474,544 @@ def db_transaction():
 def db_schema(cid: int) -> str:
     from BackEnd.Services.db_service import db_service
     return db_service.company_schema(cid)
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# Planning & Scope bridge (Stage 2) — 2026-12-24
+# ─────────────────────────────────────────────────────────────────────────
+# ISA 300 / 315 / 320: after the AI preliminary analysis has been reviewed
+# (Stage 1), the accepted findings must land in the formal planning
+# artifacts the AAR module already owns:
+#
+#   * audit_plans          — strategy / scope / approach (ISA 300)
+#   * audit_materiality    — benchmark, overall, performance (ISA 320)
+#   * audit_risk_register  — deduplicated formal risks (ISA 315)
+#   * audit_procedures     — planned responses per risk (ISA 330)
+#
+# AI PROPOSES, THE AUDITOR APPROVES: everything created here is draft
+# ("draft" materiality/plan, "planned" procedures, "open" risks). Plan and
+# materiality approvals still flow through the existing
+# /audit-plans/<id>/status and /audit-materiality/<id>/status endpoints,
+# and POST .../planning/advance-stage only moves the engagement to
+# "fieldwork" once the gate holds: plan approved + materiality approved +
+# every accepted finding represented in the risk register.
+#
+# Registered on the existing blueprint so api_server.py needs NO changes.
+import json
+import re
+
+PLANNING_IN_SCOPE_REVIEW = ("accepted", "converted")
+_PERF_MATERIALITY_PCT = 0.75        # standard 50–75% band, stated in basis_notes
+_PACK_PROCEDURES_PER_FINDING = 3    # bulk pack stays lean; per-finding flow allows 10
+
+# ISA 320 benchmark ladder — first benchmark with a usable figure wins.
+# Every figure comes from the latest COMPLETED run's persisted summary;
+# nothing is invented (no figures → materiality proposal is skipped and the
+# gate reports it).
+_BENCHMARK_LADDER = {
+    "profit_before_tax": ("profit", 0.05, "5% of profit before tax"),
+    "revenue": ("revenue", 0.005, "0.5% of revenue"),
+    "total_assets": ("total_assets", 0.01, "1% of total assets"),
+}
+_BENCHMARK_ORDER = ("profit_before_tax", "revenue", "total_assets")
+
+
+def _norm_area(raw) -> str:
+    """'revenue_recognition' → 'revenue recognition'; also the dedupe key."""
+    return re.sub(r"\s+", " ", str(raw or "general").replace("_", " ")).strip().lower()
+
+
+def _norm_title(raw, max_tokens: int = 10) -> str:
+    toks = re.sub(r"[^a-z0-9 ]", " ", str(raw or "").lower()).split()
+    return " ".join(toks[:max_tokens])
+
+
+def _aar_rating(rating) -> str:
+    """AI rating → AAR risk rating (register only accepts high/medium/low).
+
+    critical maps UP to high (the single-finding flow's "else medium" would
+    silently downgrade a critical finding); unknown values fall back to
+    medium for parity with that flow.
+    """
+    r = str(rating or "").lower()
+    if r in ("high", "medium", "low"):
+        return r
+    if r == "critical":
+        return "high"
+    if r == "informational":
+        return "low"   # parity with the single-finding convert flow
+    return "medium"
+
+
+def _in_scope(f) -> bool:
+    return str(f.get("review_status") or "").lower() in PLANNING_IN_SCOPE_REVIEW
+
+
+def _coverage_for(cid: int, engagement_id: int) -> dict:
+    """Coverage + planning state shared by all three planning endpoints."""
+    findings = ai_data.list_findings(cid, engagement_id) or []
+    in_scope = [f for f in findings if _in_scope(f)]
+    risk_missing = [f for f in in_scope if not f.get("audit_risk_id")]
+    proc_missing = [f for f in in_scope if not f.get("procedure_ids")]
+    wp_missing = [f for f in in_scope if not f.get("workpaper_id")]
+    coverage = {
+        "total_findings": len(findings),
+        "in_scope": len(in_scope),
+        "risk_covered": len(in_scope) - len(risk_missing),
+        "procedures_covered": len(in_scope) - len(proc_missing),
+        "workpaper_covered": len(in_scope) - len(wp_missing),
+        "uncovered": [{
+            "finding_id": f.get("id"),
+            "finding_ref": f.get("finding_ref"),
+            "title": (f.get("title") or "")[:120],
+            "risk_rating": f.get("risk_rating"),
+            "missing": [k for k, ok in (
+                ("risk", f.get("audit_risk_id")),
+                ("procedures", f.get("procedure_ids")),
+                ("workpaper", f.get("workpaper_id"))) if not ok],
+        } for f in risk_missing[:50]],
+        "ready": bool(in_scope) and not risk_missing,
+    }
+
+    from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+    plans = aar_data.list_audit_plans(cid, engagement_id) or []
+    mats = aar_data.list_audit_materiality(cid, engagement_id) or []
+    eng = aar_data.get_engagement_for_audit(cid, engagement_id) or {}
+    latest_run = next((r for r in (ai_data.list_runs(cid, engagement_id, limit=5) or [])
+                       if str(r.get("status") or "") == "completed"), None)
+    planning = {
+        "workflow_stage": eng.get("workflow_stage"),
+        "plan": ({k: plans[0].get(k) for k in ("id", "status", "updated_at")}
+                 if plans else None),
+        "plan_approved": any(str(p.get("status") or "").lower() == "approved"
+                             for p in plans),
+        "materiality": ({k: mats[0].get(k) for k in
+                         ("id", "status", "benchmark", "materiality_amount",
+                          "performance_materiality")} if mats else None),
+        "materiality_approved": any(str(m.get("status") or "").lower() == "approved"
+                                    for m in mats),
+        "latest_run": ({k: latest_run.get(k) for k in ("id", "status")}
+                       if latest_run else None),
+    }
+    return {"coverage": coverage, "planning": planning}
+
+
+def _financial_figures_from_run(run_row) -> dict | None:
+    """Latest completed run's persisted summary → usable ISA 320 figures.
+
+    Two summary shapes exist (run_service.mark_run_finished stores both):
+      * external mode: summary.preliminary_analytics.items — labelled P&L /
+        balance-sheet line items with current/prior columns;
+      * integrated mode: summary.ratios.derived — classified-TB totals.
+    Returns None when neither carries figures: the pack then skips the
+    materiality proposal honestly instead of inventing a benchmark amount.
+    """
+    s = (run_row or {}).get("summary") or {}
+    if isinstance(s, str):
+        try:
+            s = json.loads(s)
+        except Exception:
+            s = {}
+    if not isinstance(s, dict):
+        s = {}
+
+    items = ((s.get("preliminary_analytics") or {}).get("items")) or {}
+
+    def _cur(key):
+        v = (items.get(key) or {}).get("current")
+        try:
+            return abs(float(v)) if v is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    figures = {"revenue": _cur("revenue"),
+               "profit": None,
+               "total_assets": _cur("total_assets")}
+    for key in ("profit_before_tax", "profit_for_year"):
+        figures["profit"] = _cur(key)
+        if figures["profit"]:
+            break
+
+    if figures["revenue"] is None:
+        derived = ((s.get("ratios") or {}).get("derived")) or {}
+
+        def _dv(key):
+            v = derived.get(key)
+            try:
+                return abs(float(v)) if v is not None else None
+            except (TypeError, ValueError):
+                return None
+
+        figures["revenue"] = _dv("revenue")
+        figures["profit"] = figures["profit"] or _dv("net_profit")
+        figures["total_assets"] = figures["total_assets"] or _dv("total_assets")
+
+    if not any(figures[k] for k in ("revenue", "profit", "total_assets")):
+        return None
+    figures["run_id"] = (run_row or {}).get("id")
+    return figures
+
+
+def _propose_materiality_figures(figures: dict, benchmark_override=None,
+                                 pct_override=None) -> dict | None:
+    """ISA 320 benchmark ladder → a draft audit_materiality row payload.
+
+    Deterministic and fully disclosed in basis_notes; the auditor approves
+    or edits through the existing materiality endpoints.
+
+    pct_override is in PERCENT POINTS (5 = 5%, 0.5 = 0.5%), matching the
+    value stored in the audit_materiality.percentage column; internally the
+    math uses fractions (0.05).
+    """
+    order = _BENCHMARK_ORDER
+    if benchmark_override:
+        b = str(benchmark_override).strip().lower().replace(" ", "_")
+        if b in _BENCHMARK_LADDER:
+            order = (b,) + tuple(x for x in order if x != b)
+    for bench in order:
+        fig_key, default_pct, basis = _BENCHMARK_LADDER[bench]
+        amount = figures.get(fig_key)
+        if not amount or amount <= 0:
+            continue
+        pct = default_pct
+        if pct_override is not None:
+            try:
+                pp = float(pct_override)          # percent points, e.g. 5 = 5%
+                if pp > 0:
+                    pct = pp / 100.0
+            except (TypeError, ValueError):
+                pct = default_pct
+        overall = round(amount * pct, 2)
+        # ladder basis text always reads "<x>% of <benchmark>"; rebuild the
+        # leading percentage token (chained .replace() would corrupt "0.5%"
+        # because it contains "5%").
+        pct_txt = f"{pct * 100:g}%"
+        basis_txt = f"{pct_txt} of {basis.split('% of ', 1)[1]}" \
+            if "% of " in basis else basis
+        return {
+            "benchmark": bench,
+            "benchmark_amount": round(amount, 2),
+            "materiality_amount": overall,
+            "performance_materiality": round(overall * _PERF_MATERIALITY_PCT, 2),
+            "percentage": round(pct * 100, 4),   # percent points (5 = 5%)
+            "basis_notes": (
+                f"AI proposal: {basis_txt} (ISA 320), benchmark figure taken from the "
+                f"latest completed analysis run (run #{figures.get('run_id')}). "
+                f"Performance materiality set at 75% of overall materiality. "
+                f"DRAFT — requires auditor review and approval."),
+        }
+    return None
+
+
+def _draft_plan_fields(accepted: list, clusters: dict, mat_note: str) -> dict:
+    """ISA 300 draft strategy/scope/approach from the accepted finding set."""
+    n = len(accepted)
+    n_areas = len(clusters)
+    top = sorted(clusters.items(), key=lambda kv: (-len(kv[1]), kv[0]))
+    area_summary = "; ".join(
+        f"{area} ({len(fs)} finding{'s' if len(fs) != 1 else ''})"
+        for area, fs in top[:8]) or "no distinct areas"
+    hot = [area for area, fs in top
+           if any(str(f.get("risk_rating")) in ("critical", "high") for f in fs)]
+    hot_txt = ("Highest-risk areas flagged: " + ", ".join(hot) + ". ") if hot else ""
+
+    strategy = (
+        f"Risk-focused strategy (ISA 330) driven by the AI Audit Intelligence "
+        f"preliminary analysis: {n} accepted finding{'s' if n != 1 else ''} across "
+        f"{n_areas} area{'s' if n_areas != 1 else ''} ({area_summary}). "
+        f"{hot_txt}Audit effort concentrates on the flagged areas; balances without "
+        f"AI indicators follow the standard substantive programme.")
+    scope = (
+        f"Scope derived from accepted AI findings by area: {area_summary}. "
+        f"{mat_note}Areas not flagged by the engine remain in scope under the "
+        f"standard programme; the risk register (ISA 315) is the authoritative "
+        f"list of assessed risks.")
+    approach = (
+        "Substantive analytical procedures on AI-flagged areas, using the suggested "
+        "procedures attached to each register risk; sample sizes and methods are set "
+        "at fieldwork via the AI sampling screens (ISA 330 / 530). Workpapers open "
+        "from the register; findings feed the conclusions and reporting stages.")
+    timeline = "Fieldwork dates to be scheduled by the engagement manager on plan approval."
+    return {"strategy": strategy, "scope": scope, "approach": approach,
+            "timeline": timeline}
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/planning/coverage",
+          methods=["GET", "OPTIONS"])
+def ai_planning_coverage(cid: int):
+    """Planning-readiness snapshot for the findings screen chip (Stage 2)."""
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        engagement_id = _query_int("engagement_id")
+        payload, member, eng, denied = _guard(cid, engagement_id)
+        if denied:
+            return denied
+        return _json_ok(_coverage_for(cid, engagement_id))
+    except Exception as e:
+        current_app.logger.exception("ai_planning_coverage failed")
+        return _json_err(str(e), 500)
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/planning/generate-pack",
+          methods=["POST", "OPTIONS"])
+def ai_planning_generate_pack(cid: int):
+    """One action: accepted AI findings → draft planning pack (Stage 2).
+
+    Single transaction: bulk risk-register sync (deduplicated), planned
+    procedures for accepted findings, draft materiality (ISA 320 ladder over
+    the latest run's persisted figures) and a draft audit plan (ISA 300),
+    then the engagement moves to workflow_stage 'planning' (never a
+    downgrade). All artifacts stay draft until the auditor approves them.
+    """
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        body = _body_json()
+        engagement_id = int(body.get("engagement_id") or _query_int("engagement_id"))
+        payload, member, eng, denied = _guard(cid, engagement_id, manage=True)
+        if denied:
+            return denied
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        actor = _actor(payload)
+
+        force_plan = bool(body.get("force_plan"))
+        force_materiality = bool(body.get("force_materiality"))
+        try:
+            per_finding = max(1, min(int(body.get("procedures_per_finding")
+                                         or _PACK_PROCEDURES_PER_FINDING), 10))
+        except (TypeError, ValueError):
+            per_finding = _PACK_PROCEDURES_PER_FINDING
+
+        findings = ai_data.list_findings(cid, engagement_id) or []
+        accepted = [f for f in findings if _in_scope(f)]
+        if not accepted:
+            return _json_err("No accepted AI findings yet — review findings first; "
+                             "the planning pack converts accepted findings only.", 400)
+
+        with db_transaction() as (conn, cur):
+            # ── 1. risk register bulk sync (ISA 315), deduplicated ──────────
+            existing_risks = aar_data.list_audit_risks(cid, engagement_id) or []
+            risk_keys = set()
+            for r in existing_risks:
+                head = str(r.get("description") or "").split(" — from AI")[0]
+                risk_keys.add((_norm_area(r.get("area")), _norm_title(head)))
+            risks_created = risks_deduped = 0
+            for f in accepted:
+                if f.get("audit_risk_id"):
+                    continue  # already converted through the single-finding flow
+                key = (_norm_area(f.get("risk_category")),
+                       _norm_title(f.get("title")))
+                if key in risk_keys:
+                    risks_deduped += 1
+                    continue
+                rating = _aar_rating(f.get("risk_rating"))
+                risk_id = aar_data.create_audit_risk(cid, engagement_id, {
+                    "risk_type": "inherent",
+                    "area": _norm_area(f.get("risk_category")),
+                    "description": (f"{f.get('title') or 'AI finding'} — from AI Audit "
+                                    f"Intelligence finding {f.get('finding_ref')}. "
+                                    + (f.get("description") or "")),
+                    "rating": rating,
+                    "response": "; ".join((f.get("suggested_procedures") or [])[:5]),
+                    "status": "open",
+                }, actor, cur=cur)
+                risk_keys.add(key)
+                risks_created += 1
+                ai_data.update_finding(cid, f["id"], {
+                    "audit_risk_id": risk_id, "review_status": "converted",
+                    "reviewer_user_id": actor,
+                }, actor, cur=cur)
+                cur.execute(f"UPDATE {db_schema(cid)}.audit_ai_findings "
+                            f"SET reviewed_at=NOW() WHERE id=%s AND company_id=%s",
+                            (f["id"], cid))
+                ai_data.record_review(cid, engagement_id, f["id"], "convert_to_risk",
+                                      actor,
+                                      notes=f"audit_risk_register id={risk_id} "
+                                            f"(planning pack)", cur=cur)
+
+            # ── 2. planned procedures for accepted findings (ISA 330) ───────
+            procedures_created = 0
+            for f in accepted:
+                if f.get("procedure_ids"):
+                    continue
+                suggested = [p for p in (f.get("suggested_procedures") or []) if p]
+                if not suggested:
+                    continue
+                assertion = (f.get("assertions") or ["accuracy"])[0]
+                proc_ids = []
+                for desc in suggested[:per_finding]:
+                    pid = aar_data.create_audit_procedure(cid, engagement_id, {
+                        "risk_id": f.get("audit_risk_id") or None,
+                        "assertion": assertion,
+                        "procedure_type": "substantive_analytical",
+                        "description": desc,
+                        "status": "planned",
+                    }, actor, cur=cur)
+                    proc_ids.append(pid)
+                procedures_created += len(proc_ids)
+                ai_data.update_finding(cid, f["id"], {"procedure_ids": proc_ids},
+                                       actor, cur=cur)
+                ai_data.record_review(cid, engagement_id, f["id"], "generate_procedures",
+                                      actor,
+                                      notes=f"{len(proc_ids)} planned procedure(s) "
+                                            f"(planning pack)", cur=cur)
+
+            # ── 3. draft materiality (ISA 320) from the latest run ──────────
+            mats = aar_data.list_audit_materiality(cid, engagement_id) or []
+            approved_mat = any(str(m.get("status") or "").lower() == "approved"
+                               for m in mats)
+            figures = _financial_figures_from_run(
+                next((r for r in (ai_data.list_runs(cid, engagement_id, limit=5) or [])
+                      if str(r.get("status") or "") == "completed"), None))
+            mat_action, materiality_id, proposal = "skipped", None, None
+            if approved_mat and not force_materiality:
+                mat_action = "kept_approved_materiality"
+                materiality_id = next(m["id"] for m in mats
+                                      if str(m.get("status") or "").lower() == "approved")
+            elif not figures:
+                mat_action = "skipped_no_figures"
+            else:
+                proposal = _propose_materiality_figures(
+                    figures,
+                    benchmark_override=body.get("benchmark"),
+                    pct_override=body.get("percentage"))
+                if not proposal:
+                    mat_action = "skipped_no_figures"
+                elif mats and not approved_mat:
+                    materiality_id = mats[0]["id"]
+                    aar_data.update_audit_materiality(cid, materiality_id,
+                                                      proposal, actor, cur=cur)
+                    mat_action = "updated_draft_materiality"
+                else:
+                    materiality_id = aar_data.create_audit_materiality(
+                        cid, engagement_id, dict(proposal, status="draft"),
+                        actor, cur=cur)
+                    mat_action = "created_draft_materiality"
+
+            # ── 4. draft audit plan (ISA 300) ────────────────────────────────
+            clusters: dict = {}
+            for f in accepted:
+                clusters.setdefault(_norm_area(f.get("risk_category")), []).append(f)
+            mat_note = (f"Planning materiality draft: "
+                        f"{proposal['benchmark']} benchmark, overall "
+                        f"{proposal['materiality_amount']:,.2f} "
+                        f"(materiality id {materiality_id}). "
+                        if proposal else
+                        "Planning materiality not yet proposed (no usable figures "
+                        "from the latest analysis run). ")
+            plans = aar_data.list_audit_plans(cid, engagement_id) or []
+            approved_plan = any(str(p.get("status") or "").lower() == "approved"
+                                for p in plans)
+            plan_action, plan_id = "skipped", None
+            if approved_plan and not force_plan:
+                plan_action = "kept_approved_plan"
+                plan_id = next(p["id"] for p in plans
+                               if str(p.get("status") or "").lower() == "approved")
+            else:
+                plan_fields = _draft_plan_fields(accepted, clusters, mat_note)
+                plan_fields["materiality_reference"] = (
+                    f"audit_materiality id={materiality_id}" if materiality_id else None)
+                if body.get("reporting_framework"):
+                    plan_fields["reporting_framework"] = body.get("reporting_framework")
+                if plans:
+                    plan_id = plans[0]["id"]
+                    aar_data.update_audit_plan(cid, plan_id, plan_fields,
+                                               actor, cur=cur)
+                    plan_action = "updated_draft_plan"
+                else:
+                    plan_id = aar_data.create_audit_plan(cid, engagement_id,
+                                                         plan_fields, actor, cur=cur)
+                    plan_action = "created_draft_plan"
+
+            # ── 5. stage: proposed/accepted → planning (never a downgrade) ──
+            eng_row = aar_data.get_engagement_for_audit(cid, engagement_id) or {}
+            stage_now = str(eng_row.get("workflow_stage") or "").lower()
+            stage_action = f"unchanged_{stage_now or 'none'}"
+            if stage_now in ("proposed", "accepted", ""):
+                aar_data.set_engagement_workflow_stage(cid, engagement_id,
+                                                       "planning", actor, cur=cur)
+                stage_action = "set_planning"
+
+            result = {
+                "plan_id": plan_id, "plan_action": plan_action,
+                "materiality_id": materiality_id, "materiality_action": mat_action,
+                "materiality": proposal,
+                "risks_created": risks_created, "risks_deduped": risks_deduped,
+                "procedures_created": procedures_created,
+                "findings_in_scope": len(accepted),
+                "workflow_stage": ("planning" if stage_action == "set_planning"
+                                   else stage_now),
+                "stage_action": stage_action,
+                "next_steps": [
+                    "Review and approve the draft audit plan "
+                    "(POST /audit-plans/<id>/status status=approved).",
+                    "Review and approve the draft materiality "
+                    "(POST /audit-materiality/<id>/status status=approved).",
+                    "Then advance to fieldwork (POST .../planning/advance-stage).",
+                ],
+            }
+            _audit_aar(cid, actor, "ai_planning_pack_generated", ENTITY, None,
+                       entity_ref=f"engagement={engagement_id}",
+                       after={k: result[k] for k in
+                              ("plan_id", "materiality_id", "risks_created",
+                               "procedures_created", "workflow_stage")},
+                       message="AI planning pack generated — Stage 2 planning & scope",
+                       cur=cur)
+        return _json_ok(result, 201)
+    except Exception as e:
+        current_app.logger.exception("ai_planning_generate_pack failed")
+        return _json_err(str(e), 500)
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/planning/advance-stage",
+          methods=["POST", "OPTIONS"])
+def ai_planning_advance_stage(cid: int):
+    """Stage gate: planning → fieldwork (ISA 300/315/320 sign-off).
+
+    Validates the gate and returns the missing pieces as data so the UI can
+    show exactly what is outstanding; nothing is half-advanced.
+    """
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        body = _body_json()
+        engagement_id = int(body.get("engagement_id") or _query_int("engagement_id"))
+        payload, member, eng, denied = _guard(cid, engagement_id, manage=True)
+        if denied:
+            return denied
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        actor = _actor(payload)
+
+        state = _coverage_for(cid, engagement_id)
+        cov, planning = state["coverage"], state["planning"]
+        missing = []
+        if not planning.get("plan_approved"):
+            missing.append("Audit plan has no approved version (approve a plan in "
+                           "Planning, or generate the draft pack first).")
+        if not planning.get("materiality_approved"):
+            missing.append("Materiality has no approved version (approve a "
+                           "materiality row in Risks & Materiality).")
+        if not cov["in_scope"]:
+            missing.append("No accepted AI findings in scope for this engagement.")
+        elif cov["uncovered"]:
+            refs = ", ".join(str(u.get("finding_ref") or u.get("finding_id"))
+                             for u in cov["uncovered"][:10])
+            missing.append(f"{len(cov['uncovered'])} accepted finding(s) still have "
+                           f"no risk register entry: {refs}")
+        if missing:
+            return _json_ok({"ready": False, "missing": missing,
+                             "workflow_stage": planning.get("workflow_stage")}, 200)
+
+        aar_data.set_engagement_workflow_stage(cid, engagement_id, "fieldwork",
+                                               actor)
+        _audit_aar(cid, actor, "ai_planning_stage_advanced", ENTITY, None,
+                   entity_ref=f"engagement={engagement_id}",
+                   before={"workflow_stage": planning.get("workflow_stage")},
+                   after={"workflow_stage": "fieldwork"},
+                   message="Planning gate cleared — engagement advanced to fieldwork")
+        return _json_ok({"ready": True, "workflow_stage": "fieldwork",
+                         "coverage": cov}, 200)
+    except Exception as e:
+        current_app.logger.exception("ai_planning_advance_stage failed")
+        return _json_err(str(e), 500)

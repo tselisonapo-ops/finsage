@@ -366,6 +366,134 @@ def commerce_inventory_adjust(company_id):
     return jsonify({"ok": True, **result})
 
 
+# ── Stock Items: inventory_items master + layers join ────────────
+
+@commerce_bp.route(
+    "/api/companies/<int:company_id>/commerce/inventory/items",
+    methods=["GET", "OPTIONS"],
+)
+@require_commerce_access(permission="inventory.view")
+def commerce_inventory_items(company_id):
+    """Stock Items view — inventory_items (what the shop sells) joined
+    with its live on-hand position from inventory_layers."""
+    if request.method == "OPTIONS":
+        return "", 204
+    _, inv = _services()
+    data = inv.list_stock_items(
+        company_id,
+        q=request.args.get("q", "") or None,
+        status=request.args.get("status", "") or None,
+        location=request.args.get("location", "") or None,
+        limit=min(int(request.args.get("limit", 200)), 500),
+        offset=int(request.args.get("offset", 0)),
+    )
+    return jsonify({"ok": True, **data})
+
+
+@commerce_bp.route(
+    "/api/companies/<int:company_id>/commerce/inventory/items",
+    methods=["POST"],
+)
+@require_commerce_permission("products.create")
+def commerce_inventory_item_create(company_id):
+    """New Inventory Item modal — INSERT into the EXISTING inventory_items
+    master (what the shop sells). Defines the item ONLY: no stock levels
+    or layers are created here; stock arrives via /inventory/receipts."""
+    payload = request.get_json(silent=True) or {}
+    try:
+        result = _services()[1].create_inventory_item(
+            company_id,
+            sku=payload.get("sku"),
+            name=payload.get("name"),
+            barcode=payload.get("barcode"),
+            auto_barcode=bool(payload.get("auto_barcode")),
+            category=payload.get("category") or "General",
+            unit=payload.get("unit") or "each",
+            vat_code=payload.get("vat_code") or "STANDARD",
+            sales_price=payload.get("sales_price") or 0,
+            purchase_cost=payload.get("purchase_cost") or 0,
+            reorder_level=payload.get("reorder_level") or 0,
+            track_stock=payload.get("track_stock", True),
+            is_taxable=payload.get("is_taxable", True),
+            is_active=payload.get("is_active", True),
+            actor_user_id=(getattr(g, "current_user", {}) or {}).get("id"),
+        )
+    except ValueError as exc:
+        code = 409 if "already exists" in str(exc) else 400
+        return jsonify({"ok": False, "error": str(exc)}), code
+
+    _audit(company_id, "inventory.item.create", "inventory_item",
+           result.get("item_id"), {"sku": result.get("sku")})
+    return jsonify({"ok": True, **result})
+
+
+# ── Movement ledger: inventory_tx ⋈ tx_lines ─────────────────────
+
+@commerce_bp.route(
+    "/api/companies/<int:company_id>/commerce/inventory/movements",
+    methods=["GET", "OPTIONS"],
+)
+@require_commerce_access(permission="inventory.view")
+def commerce_inventory_movements(company_id):
+    """Audit trail — every inventory_tx with its tx_lines, from every
+    source (commerce, pos, marketplace)."""
+    if request.method == "OPTIONS":
+        return "", 204
+    _, inv = _services()
+    data = inv.list_movements(
+        company_id,
+        q=request.args.get("q", "") or None,
+        type=request.args.get("type", "") or None,
+        limit=min(int(request.args.get("limit", 200)), 500),
+        offset=int(request.args.get("offset", 0)),
+    )
+    return jsonify({"ok": True, **data})
+
+
+# ── Receive inventory: inventory_tx receipt + layers ─────────────
+
+@commerce_bp.route(
+    "/api/companies/<int:company_id>/commerce/inventory/receipts",
+    methods=["POST"],
+)
+@require_commerce_permission("inventory.adjust")
+def commerce_inventory_receipt_create(company_id):
+    """Receive stock on the Inventory Movement page.
+
+    Posts inventory_tx (tx_type='receipt') + tx_lines and appends
+    qty_in layers to inventory_layers — the table that holds the actual
+    stock on hand."""
+    payload = request.get_json(silent=True) or {}
+    sku = str(payload.get("sku") or "").strip()
+    qty = float(payload.get("qty") or 0)
+    if not sku:
+        return jsonify({"ok": False, "error": "sku is required"}), 400
+    if qty <= 0:
+        return jsonify({"ok": False, "error": "qty must be a positive number"}), 400
+
+    _, inv = _services()
+    item = inv.resolve_item_by_sku(company_id, sku)
+    if not item:
+        return jsonify({"ok": False, "error": f"SKU '{sku}' not found in inventory_items — define it under Stock Items first"}), 404
+
+    try:
+        result = inv.create_receipt(
+            company_id,
+            item_id=int(item["id"]),
+            qty=qty,
+            location=payload.get("location") or "Main warehouse",
+            unit_cost=payload.get("unit_cost"),
+            reference=payload.get("reference"),
+            notes=payload.get("note"),
+            actor_user_id=(getattr(g, "current_user", {}) or {}).get("id"),
+        )
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+
+    _audit(company_id, "inventory.receive", "inventory_item", item["id"], result)
+    return jsonify({"ok": True, **result})
+
+
 # ═══════════════════════════════════════════════════════════════
 # Channels
 # ═══════════════════════════════════════════════════════════════
@@ -423,21 +551,11 @@ def commerce_channel_sync(company_id, channel_id):
 
 
 # ═══════════════════════════════════════════════════════════════
-# Fulfilment
+# Fulfilment — the Phase 2 derived queue was replaced by the Phase 5
+# operations engine (commerce_operations_routes.py): real runs with
+# per-line picking/packing, dispatch and stock postings. Only the
+# legacy advance endpoint stays for API compatibility.
 # ═══════════════════════════════════════════════════════════════
-
-@commerce_bp.route(
-    "/api/companies/<int:company_id>/commerce/fulfilment/queue",
-    methods=["GET", "OPTIONS"],
-)
-@require_commerce_access(permission="fulfilment.view")
-def commerce_fulfilment_queue(company_id):
-    if request.method == "OPTIONS":
-        return "", 204
-    ensure_commerce_schema(db_service, company_id)
-    svc, _ = _services()
-    return jsonify({"ok": True, **svc.fulfilment_queue(company_id)})
-
 
 @commerce_bp.route(
     "/api/companies/<int:company_id>/commerce/fulfilment/<path:order_number>/advance",
@@ -542,6 +660,26 @@ def commerce_users(company_id):
         "operations": sum(1 for r in rows if str(r.get("role", "")).startswith(("commerce", "marketplace", "catalogue", "inventory", "fulfilment")) and r.get("role") != "commerce_admin"),
         "finance": sum(1 for r in rows if str(r.get("role", "")).startswith("finance")) + sum(1 for r in rows if r.get("role") == "read_only_auditor"),
     }
+
+    # Display fields for the Users & Access table (Access.jsx).
+    ROLE_SCOPE = {
+        "commerce_admin": "Full access",
+        "commerce_manager": "Orders, catalogue, channels",
+        "marketplace_manager": "Connections, listings, sync",
+        "catalogue_manager": "Products, variants, pricing",
+        "inventory_manager": "Stock, reservations, adjustments",
+        "fulfilment_operator": "Picking, packing, dispatch",
+        "finance_analyst": "Settlements, analytics",
+        "finance_approver": "Settlement approvals, GL posting",
+        "read_only_auditor": "View-only audit access",
+    }
+    for r in rows:
+        role = str(r.get("role") or "")
+        r["role_label"] = role.replace("_", " ").title()
+        r["scope"] = ROLE_SCOPE.get(role, "Workspace access")
+        r["status"] = "Active" if r.get("is_active") else "Pending"
+        r["last_active"] = r.get("updated_at")
+
     return jsonify({"ok": True, "counts": counts, "members": rows})
 
 
@@ -561,16 +699,38 @@ def commerce_settings(company_id):
             "settings.manage" in getattr(g, "commerce_permissions", [])
         ):
             return jsonify({"ok": False, "error": "Missing Commerce permission: settings.manage"}), 403
+        user = getattr(g, "current_user", {}) or {}
         payload = request.get_json(silent=True) or {}
-        db_service.execute_sql(
-            f"""
-            INSERT INTO {schema}.commerce_settings (workspace_name, default_currency, timezone)
-            VALUES (%s, %s, %s)
-            """,
-            (str(payload.get("workspace_name") or ""),
-             str(payload.get("currency") or "ZAR"),
-             str(payload.get("timezone") or "Africa/Maseru")),
+        existing = db_service.fetch_one(
+            f"SELECT id FROM {schema}.commerce_settings WHERE company_id = %s ORDER BY id DESC LIMIT 1",
+            (int(company_id),),
         )
+        if existing:
+            db_service.execute_sql(
+                f"""
+                UPDATE {schema}.commerce_settings
+                SET workspace_name = %s, default_currency = %s, timezone = %s,
+                    updated_by = %s, updated_at = NOW()
+                WHERE id = %s
+                """,
+                (str(payload.get("workspace_name") or ""),
+                 str(payload.get("currency") or "ZAR"),
+                 str(payload.get("timezone") or "Africa/Maseru"),
+                 int(user.get("id") or 0) or None,
+                 int(existing.get("id"))),
+            )
+        else:
+            db_service.execute_sql(
+                f"""
+                INSERT INTO {schema}.commerce_settings
+                    (workspace_name, default_currency, timezone, updated_by)
+                VALUES (%s, %s, %s, %s)
+                """,
+                (str(payload.get("workspace_name") or ""),
+                 str(payload.get("currency") or "ZAR"),
+                 str(payload.get("timezone") or "Africa/Maseru"),
+                 int(user.get("id") or 0) or None),
+            )
         _audit(company_id, "settings.update", "commerce_settings", "")
         return jsonify({"ok": True})
 

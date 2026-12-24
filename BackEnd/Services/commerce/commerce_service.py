@@ -24,6 +24,29 @@ MARKETPLACE_PROVIDERS = {
 }
 
 
+def provider_display(provider: str | None) -> str:
+    """Provider display label — 'takealot' → 'Takealot' (registry name)."""
+    meta = MARKETPLACE_PROVIDERS.get(str(provider or "").lower())
+    if meta:
+        return meta["name"]
+    return str(provider or "Direct").replace("_", " ").title()
+
+
+def _iso(value):
+    """date/datetime or already-string (SQLite adapter) → ISO string."""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return str(value)
+
+
+def _pct_delta(current: float, prior: float) -> float:
+    if prior <= 0:
+        return 0.0
+    return round((current - prior) / prior * 100, 1)
+
+
 class CommerceService:
     def __init__(self, db_service):
         self.db = db_service
@@ -100,6 +123,22 @@ class CommerceService:
         net_30 = float(totals.get("net") or 0)
         contrib_total = sum(float(c.get("gross") or 0) for c in contribution) or 1
 
+        # Prior 30-day window for the trend percentages on the Command Centre.
+        prior = self.db.fetch_one(
+            f"""
+            SELECT COUNT(*) AS orders, COALESCE(SUM(total),0) AS gross,
+                   COALESCE(SUM(net),0) AS net
+            FROM {schema}.commerce_orders
+            WHERE company_id = %s
+              AND COALESCE(external_created_at, created_at) >= NOW() - INTERVAL '60 days'
+              AND COALESCE(external_created_at, created_at) < NOW() - INTERVAL '30 days'
+              AND status <> 'cancelled'
+            """,
+            (int(company_id),),
+        ) or {}
+
+        alerts = self._dashboard_alerts(company_id)
+
         return {
             "currency": currency,
             "kpis": {
@@ -109,24 +148,106 @@ class CommerceService:
                 "aov": float(totals.get("aov") or 0),
                 "connected_channels": sum(1 for c in channels if c.get("status") == "connected"),
                 "total_channels": len(channels) or len(MARKETPLACE_PROVIDERS),
+                "orders_trend": _pct_delta(int(totals.get("orders") or 0), int(prior.get("orders") or 0)),
+                "sales_trend": _pct_delta(gross_30, float(prior.get("gross") or 0)),
+                "profit_trend": _pct_delta(net_30, float(prior.get("net") or 0)),
             },
             "sales_trend": [
-                {"date": r["day"].isoformat(), "gross": float(r.get("gross") or 0),
+                {"date": _iso(r["day"]), "gross": float(r.get("gross") or 0),
                  "net": float(r.get("net") or 0)}
                 for r in orders_30
             ],
             "channel_contribution": [
-                {"channel": c.get("channel"), "gross": float(c.get("gross") or 0),
+                {"channel": provider_display(c.get("channel")), "gross": float(c.get("gross") or 0),
                  "share": round(float(c.get("gross") or 0) / contrib_total * 100)}
                 for c in contribution
             ],
             "channel_health": [
-                {"provider": c.get("provider"), "status": str(c.get("status") or "pending").replace("_", " ").title(),
+                {"provider": provider_display(c.get("provider")), "status": str(c.get("status") or "pending").replace("_", " ").title(),
                  "synced_at": c.get("last_synced_at")}
                 for c in channels[:5]
             ],
             "recent_orders": recent,
+            "alerts": alerts,
         }
+
+    def _dashboard_alerts(self, company_id: int) -> list[dict]:
+        """Command Centre alerts computed from LIVE workspace data."""
+        schema = f"company_{int(company_id)}"
+        alerts: list[dict] = []
+
+        pending_channels = self.db.fetch_all(
+            f"""
+            SELECT provider, status FROM {schema}.commerce_channels
+            WHERE company_id = %s AND status IN ('pending', 'action_required')
+            """,
+            (int(company_id),),
+        ) or []
+        for c in pending_channels:
+            alerts.append({
+                "severity": "warn",
+                "title": f"{provider_display(c.get('provider'))} connection needs attention",
+                "body": "Complete the connection wizard (credentials / authorization) to start importing orders.",
+            })
+
+        low = self.db.fetch_one(
+            f"""
+            WITH onhand AS (
+                SELECT item_id, SUM(qty_in - qty_out) AS on_hand
+                FROM {schema}.inventory_layers WHERE company_id = %s GROUP BY item_id
+            ),
+            reserved AS (
+                SELECT inventory_item_id AS item_id, SUM(qty) AS reserved
+                FROM {schema}.commerce_stock_reservations
+                WHERE company_id = %s AND status = 'active'
+                GROUP BY inventory_item_id
+            )
+            SELECT COUNT(*) AS n
+            FROM {schema}.inventory_items i
+            LEFT JOIN onhand o ON o.item_id = i.id
+            LEFT JOIN reserved r ON r.item_id = i.id
+            WHERE i.company_id = %s AND i.is_active = TRUE AND i.track_stock = TRUE
+              AND COALESCE(o.on_hand, 0) - COALESCE(r.reserved, 0) <= i.reorder_level
+            """,
+            (int(company_id), int(company_id), int(company_id)),
+        ) or {}
+        if int(low.get("n") or 0) > 0:
+            alerts.append({
+                "severity": "danger",
+                "title": f"{int(low['n'])} products at or below reorder point",
+                "body": "Review the Inventory watchlist and replenish before the next marketplace push.",
+            })
+
+        unmatched = self.db.fetch_one(
+            f"""
+            SELECT COUNT(*) AS n FROM {schema}.commerce_settlement_lines
+            WHERE company_id = %s AND matched = FALSE
+            """,
+            (int(company_id),),
+        ) or {}
+        if int(unmatched.get("n") or 0) > 0:
+            alerts.append({
+                "severity": "warn",
+                "title": f"{int(unmatched['n'])} unmatched settlement transactions",
+                "body": "Settlement lines are waiting for finance reconciliation before GL posting.",
+            })
+
+        retried = self.db.fetch_one(
+            f"""
+            SELECT COUNT(*) AS n FROM {schema}.commerce_sync_logs
+            WHERE company_id = %s AND status = 'success' AND retry_count > 0
+              AND started_at >= NOW() - INTERVAL '7 days'
+            """,
+            (int(company_id),),
+        ) or {}
+        if int(retried.get("n") or 0) > 0:
+            alerts.append({
+                "severity": "info",
+                "title": f"{int(retried['n'])} sync jobs recovered after retry",
+                "body": "The connector engine retried failed synchronisations with exponential backoff.",
+            })
+
+        return alerts[:6]
 
     # ──────────────────────────────────────────────────────────
     # Orders
@@ -146,10 +267,10 @@ class CommerceService:
             like = f"%{q.strip()}%"
             params += [like, like, like]
         if status:
-            where.append("status = %s")
+            where.append("LOWER(status) = LOWER(%s)")
             params.append(status)
         if channel:
-            where.append("provider = %s")
+            where.append("LOWER(provider) = LOWER(%s)")
             params.append(channel)
 
         where_sql = " AND ".join(where)
@@ -175,6 +296,11 @@ class CommerceService:
 
         for r in rows:
             r["id"] = r.get("id_label") or f"ORD-{r.get('id'):07d}"
+            # Frontend field aliases + display-friendly status.
+            r["external_ref"] = r.get("external_order_ref")
+            r["channel"] = provider_display(r.get("channel"))
+            r["status"] = str(r.get("status") or "").replace("_", " ").title()
+            r["fulfilment_status"] = str(r.get("fulfilment_status") or "").replace("_", " ").title() or None
 
         return {"total": int(total.get("n") or 0), "orders": rows}
 
@@ -192,15 +318,21 @@ class CommerceService:
 
         order_id = order["id"]
         items = self.db.fetch_all(
-            f"SELECT name, sku, qty, unit_price, line_total FROM {schema}.commerce_order_items WHERE company_id=%s AND order_id=%s ORDER BY id",
+            f"SELECT id, name, sku, qty, unit_price, line_total FROM {schema}.commerce_order_items WHERE company_id=%s AND order_id=%s ORDER BY id",
             (int(company_id), order_id),
         ) or []
         events = self.db.fetch_all(
             f"SELECT event AS title, meta, created_at AS at FROM {schema}.commerce_order_events WHERE company_id=%s AND order_id=%s ORDER BY created_at",
             (int(company_id), order_id),
         ) or []
+        if order:
+            order = dict(order)
+            order["status"] = str(order.get("status") or "").replace("_", " ").title()
+            order["fulfilment_status"] = str(order.get("fulfilment_status") or "").replace("_", " ").title() or None
+            order["channel"] = provider_display(order.get("provider"))
         return {"order": order, "items": items, "events": events,
-                "payment": {"method": order.get("provider"), "status": order.get("status")}}
+                "payment": {"method": provider_display(order.get("provider") if order else None),
+                            "status": order.get("status")}}
 
     # ──────────────────────────────────────────────────────────
     # Catalogue
@@ -258,6 +390,13 @@ class CommerceService:
             """,
             (int(company_id),),
         ) or []
+        for r in rows:
+            r["channel"] = provider_display(r.get("channel"))
+            # Display mapping: the DDL stores draft|published|needs_attention|archived.
+            ls = str(r.get("listing_status") or "")
+            r["listing_status"] = {"published": "Active", "draft": "Draft",
+                                   "needs_attention": "Needs attention",
+                                   "archived": "Archived"}.get(ls, ls.title())
         return {"listings": rows}
 
     # ──────────────────────────────────────────────────────────
@@ -279,6 +418,7 @@ class CommerceService:
         for r in rows:
             meta = MARKETPLACE_PROVIDERS.get(str(r.get("provider") or "").lower(), {})
             r["capabilities"] = meta.get("capabilities", "Custom connector")
+            r["provider"] = provider_display(r.get("provider"))
             r["status_label"] = str(r.get("status") or "pending").replace("_", " ").title()
         return {"channels": rows}
 
@@ -321,7 +461,7 @@ class CommerceService:
         schema = f"company_{int(company_id)}"
         rows = self.db.fetch_all(
             f"""
-            SELECT order_number AS order, provider AS channel, items_count AS items,
+            SELECT order_number AS order_label, provider AS channel, items_count AS items,
                    destination, fulfilment_status AS stage,
                    CASE WHEN total >= 2000 THEN 'High' ELSE 'Normal' END AS priority
             FROM {schema}.commerce_orders
@@ -336,6 +476,7 @@ class CommerceService:
 
         stage_of = lambda s: (s or "Picking").title()
         for r in rows:
+            r["order"] = r.pop("order_label")  # 'order' is a reserved word in SQL
             r["stage"] = stage_of(r.get("stage"))
 
         kpis = {
@@ -362,6 +503,10 @@ class CommerceService:
             """,
             (int(company_id),),
         ) or []
+        for b in batches:
+            b["id"] = f"STL-{int(b.get('id') or 0):03d}"
+            b["channel"] = provider_display(b.get("channel"))
+            b["status"] = str(b.get("status") or "pending").replace("_", " ").title()
 
         totals = self.db.fetch_one(
             f"""
@@ -430,24 +575,78 @@ class CommerceService:
         kpis = self.db.fetch_one(
             f"""
             SELECT COALESCE(SUM(total),0) AS gmv,
-                   CASE WHEN COUNT(*) > 0 THEN COALESCE(SUM(total),0)/COUNT(*) ELSE 0 END AS aov
+                   COALESCE(SUM(net),0) AS net_all,
+                   COALESCE(SUM(fees),0) AS fees_all,
+                   CASE WHEN COUNT(*) > 0 THEN COALESCE(SUM(total),0)/COUNT(*) ELSE 0 END AS aov,
+                   SUM(CASE WHEN status IN ('cancelled') THEN 1 ELSE 0 END) AS cancelled
             FROM {schema}.commerce_orders
-            WHERE company_id = %s AND status <> 'cancelled'
+            WHERE company_id = %s
             """,
             (int(company_id),),
         ) or {}
 
+        gross_kpis = float(kpis.get("gmv") or 0)
+        net_kpis = float(kpis.get("net_all") or 0)
+        cancelled = int(kpis.get("cancelled") or 0)
+        total_orders = self.db.fetch_one(
+            f"SELECT COUNT(*) AS n FROM {schema}.commerce_orders WHERE company_id = %s",
+            (int(company_id),),
+        ) or {}
+
+        # Contribution margin = (net proceeds − product cost) / gross.
+        # Product cost comes from the EXISTING inventory valuation
+        # (inventory_items.purchase_cost × ordered qty).
+        cost_row = self.db.fetch_one(
+            f"""
+            SELECT COALESCE(SUM(oi.qty * COALESCE(i.purchase_cost, 0)), 0) AS cogs
+            FROM {schema}.commerce_order_items oi
+            JOIN {schema}.commerce_orders o ON o.id = oi.order_id
+            LEFT JOIN {schema}.inventory_items i ON i.id = oi.inventory_item_id
+            WHERE oi.company_id = %s AND o.status <> 'cancelled'
+            """,
+            (int(company_id),),
+        ) or {}
+        cogs = float(cost_row.get("cogs") or 0)
+        margin = round((net_kpis - cogs) / gross_kpis * 100, 1) if gross_kpis else 0
+        margin = max(0.0, margin)
+        return_rate = round(cancelled / max(1, int(total_orders.get("n") or 0)) * 100, 1)
+
+        # Contribution margin per channel = (net − product cost) / gross.
+        profitability_rows = self.db.fetch_all(
+            f"""
+            SELECT COALESCE(o.provider, 'Direct') AS channel,
+                   COALESCE(SUM(o.total),0) AS gross,
+                   COALESCE(SUM(o.net),0) AS net,
+                   COALESCE(SUM(oi.qty * COALESCE(i.purchase_cost, 0)), 0) AS cogs
+            FROM {schema}.commerce_orders o
+            LEFT JOIN {schema}.commerce_order_items oi
+                   ON oi.order_id = o.id AND oi.company_id = %s
+            LEFT JOIN {schema}.inventory_items i ON i.id = oi.inventory_item_id
+            WHERE o.company_id = %s AND o.status <> 'cancelled'
+            GROUP BY 1 ORDER BY 2 DESC
+            """,
+            (int(company_id), int(company_id)),
+        ) or []
+        profitability = [
+            {"channel": provider_display(r.get("channel")),
+             "margin": max(0.0, round((float(r.get("net") or 0) - float(r.get("cogs") or 0))
+                                      / float(r.get("gross") or 1) * 100, 1))
+                       if float(r.get("gross") or 0) else 0}
+            for r in profitability_rows
+        ]
+
         return {
             "kpis": {
-                "gmv": float(kpis.get("gmv") or 0),
+                "gmv": gross_kpis,
                 "aov": float(kpis.get("aov") or 0),
-                "margin": 0,
-                "return_rate": 0,
+                "margin": margin,
+                "return_rate": return_rate,
             },
             "trend": [
-                {"date": r["day"].isoformat(), "gross": float(r.get("gross") or 0),
+                {"date": _iso(r["day"]), "gross": float(r.get("gross") or 0),
                  "net": float(r.get("net") or 0)}
                 for r in trend
             ],
+            "profitability": profitability,
             "top_products": top,
         }

@@ -29,6 +29,7 @@ same stock truth.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import date
 
@@ -80,7 +81,7 @@ class CommerceInventoryService:
                 i.reorder_level,
                 COALESCE(o.on_hand, 0)   AS on_hand,
                 COALESCE(r.reserved, 0)  AS reserved,
-                GREATEST(COALESCE(o.on_hand,0) - COALESCE(r.reserved,0), 0) AS available
+                MAX(COALESCE(o.on_hand,0) - COALESCE(r.reserved,0), 0) AS available
             FROM {schema}.inventory_items i
             LEFT JOIN onhand o  ON o.item_id = i.id
             LEFT JOIN reserved r ON r.item_id = i.id
@@ -184,6 +185,13 @@ class CommerceInventoryService:
             """,
             (int(company_id), status, int(limit)),
         ) or []
+        for r in rows:
+            # Display labels for the Inventory → Active reservations table.
+            r["id"] = f"RES-{int(r.get('id') or 0):04d}"
+            r["status"] = str(r.get("status") or "active").replace("_", " ").title()
+            src = str(r.get("source") or "").replace("_", " ")
+            r["source"] = {"marketplace order": "Marketplace orders",
+                           "pos": "POS", "commerce": "Commerce"}.get(src, src.title())
         return {"reservations": rows}
 
     def on_hand_for_item(self, company_id: int, item_id: int) -> float:
@@ -378,6 +386,345 @@ class CommerceInventoryService:
         return {"tx_id": tx_id, "from": from_location, "to": to_location, "qty": float(qty)}
 
     # ──────────────────────────────────────────────────────────
+    # Stock Items — the inventory_items master (what the shop sells)
+    # ──────────────────────────────────────────────────────────
+
+    def create_inventory_item(self, company_id: int, *, sku: str, name: str,
+                              barcode: str | None = None,
+                              category: str | None = None,
+                              unit: str | None = None,
+                              vat_code: str | None = None,
+                              sales_price: float = 0,
+                              purchase_cost: float = 0,
+                              reorder_level: float = 0,
+                              track_stock: bool = True,
+                              is_taxable: bool = True,
+                              is_active: bool = True,
+                              auto_barcode: bool = False,
+                              actor_user_id: int | None = None) -> dict:
+        """INSERT into the EXISTING inventory_items master.
+
+        inventory_items defines WHAT THE SHOP SELLS — sku, name, barcode,
+        unit, vat_code, sell price, reorder level, flags. It never holds
+        stock levels or layers; stock arrives later as inventory_tx
+        receipts that append inventory_layers (see create_receipt).
+        """
+        schema = f"company_{int(company_id)}"
+
+        sku = str(sku or "").strip()
+        name = str(name or "").strip()
+        if not sku or not name:
+            raise ValueError("sku and name are required")
+
+        barcode = str(barcode or "").strip()
+        generated = False
+        if not barcode and auto_barcode:
+            barcode = self._generate_system_barcode()
+            generated = True
+
+        meta = {"barcode_generated": True} if generated else {}
+
+        try:
+            row = self.db.fetch_one(
+                f"""
+                INSERT INTO {schema}.inventory_items
+                    (sku, name, barcode, category, unit, vat_code,
+                     sales_price, purchase_cost, reorder_level,
+                     track_stock, is_taxable, is_active, meta,
+                     created_by_user_id)
+                VALUES (%s, %s, NULLIF(%s, ''), NULLIF(%s, ''), NULLIF(%s, ''),
+                        NULLIF(%s, ''), %s, %s, %s, %s, %s, %s,
+                        %s::jsonb, %s)
+                RETURNING id
+                """,
+                (
+                    sku, name, barcode, str(category or "").strip() or None,
+                    str(unit or "").strip() or None,
+                    str(vat_code or "").strip() or None,
+                    float(sales_price or 0), float(purchase_cost or 0),
+                    float(reorder_level or 0),
+                    bool(track_stock), bool(is_taxable), bool(is_active),
+                    json.dumps(meta),
+                    int(actor_user_id or 0) or None,
+                ),
+            )
+        except Exception as exc:
+            logger.warning("inventory item create failed: %s", exc)
+            raise ValueError("SKU already exists in inventory_items or insert failed")
+
+        item_id = int((row or {}).get("id") or 0)
+        return {
+            "item_id": item_id,
+            "sku": sku,
+            "barcode": barcode or None,
+            "barcode_generated": generated,
+            "message": f"{sku} saved to inventory_items",
+        }
+
+    def list_stock_items(self, company_id: int, *, q: str | None = None,
+                         status: str | None = None,
+                         location: str | None = None,
+                         limit: int = 200, offset: int = 0) -> dict:
+        """Stock Items view: inventory_items ⋈ inventory_layers.
+
+        One row per defined item; the on-hand position is ALWAYS derived
+        from inventory_layers (Σ qty_in − qty_out) minus active Commerce
+        reservations. Location comes from the item meta (the shared
+        schema keeps a single location per item until multi-warehouse
+        layers exist)."""
+        schema = f"company_{int(company_id)}"
+
+        filter_sql = ""
+        params: list = []
+        if q:
+            filter_sql = "AND (i.name ILIKE %s OR i.sku ILIKE %s OR i.barcode ILIKE %s)"
+            like = f"%{q.strip()}%"
+            params += [like, like, like]
+
+        rows = self.db.fetch_all(
+            f"""
+            WITH onhand AS (
+                SELECT item_id, SUM(qty_in - qty_out) AS on_hand
+                FROM {schema}.inventory_layers
+                WHERE company_id = %s
+                GROUP BY item_id
+            ),
+            reserved AS (
+                SELECT inventory_item_id AS item_id, SUM(qty) AS reserved
+                FROM {schema}.commerce_stock_reservations
+                WHERE company_id = %s AND status = 'active'
+                GROUP BY inventory_item_id
+            )
+            SELECT
+                i.id, i.sku, i.name, i.barcode, i.category, i.unit,
+                i.vat_code, i.sales_price, i.purchase_cost, i.reorder_level,
+                i.track_stock, i.is_taxable, i.is_active,
+                COALESCE(i.meta->>'location', 'Main warehouse') AS location,
+                COALESCE(o.on_hand, 0)  AS on_hand,
+                COALESCE(r.reserved, 0) AS reserved
+            FROM {schema}.inventory_items i
+            LEFT JOIN onhand o  ON o.item_id = i.id
+            LEFT JOIN reserved r ON r.item_id = i.id
+            WHERE i.company_id = %s
+            {filter_sql}
+            ORDER BY i.name
+            LIMIT %s OFFSET %s
+            """,
+            tuple([int(company_id), int(company_id), int(company_id)]
+                  + params + [int(limit), int(offset)]),
+        ) or []
+
+        items = []
+        for r in rows:
+            track = bool(r.get("track_stock"))
+            on_hand = float(r.get("on_hand") or 0)
+            reserved = float(r.get("reserved") or 0)
+            reorder = float(r.get("reorder_level") or 0)
+            if not track:
+                st = "Untracked"
+            elif on_hand <= 0:
+                st = "Out of stock"
+            elif reorder and on_hand <= reorder:
+                st = "Low stock"
+            else:
+                st = "Healthy"
+            items.append({
+                "id": r.get("id"),
+                "sku": r.get("sku"),
+                "name": r.get("name"),
+                "barcode": r.get("barcode"),
+                "category": r.get("category"),
+                "unit": r.get("unit"),
+                "vat_code": r.get("vat_code") or "STANDARD",
+                "sales_price": float(r.get("sales_price") or 0),
+                "purchase_cost": float(r.get("purchase_cost") or 0),
+                "reorder_point": reorder,
+                "track_stock": track,
+                "is_taxable": bool(r.get("is_taxable")),
+                "is_active": bool(r.get("is_active")),
+                "location": r.get("location") or "Main warehouse",
+                "on_hand": on_hand,
+                "reserved": reserved,
+                "available": max(0.0, on_hand - reserved) if track else None,
+                "status": st,
+            })
+
+        if status:
+            items = [i for i in items if i["status"].lower() == str(status).lower()]
+        if location:
+            items = [i for i in items if i["location"] == location]
+
+        return {"total": len(items), "items": items}
+
+    def list_movements(self, company_id: int, *, q: str | None = None,
+                       type: str | None = None,
+                       limit: int = 200, offset: int = 0) -> dict:
+        """Movement ledger: inventory_tx ⋈ tx_lines ⋈ inventory_items.
+
+        Every stock change in the company ledger — receipts, sales,
+        adjustments, transfers — from every source (commerce, pos,
+        marketplace). Newest first, one row per transaction line."""
+        schema = f"company_{int(company_id)}"
+
+        filter_sql = ""
+        params: list = []
+        if q:
+            filter_sql = ("AND (t.ref ILIKE %s OR i.sku ILIKE %s OR i.name ILIKE %s "
+                          "OR t.notes ILIKE %s)")
+            like = f"%{q.strip()}%"
+            params += [like, like, like, like]
+        if type:
+            filter_sql += " AND t.tx_type = %s"
+            params.append(str(type).strip().lower())
+
+        rows = self.db.fetch_all(
+            f"""
+            SELECT
+                t.id AS tx_id, t.tx_type, t.ref, t.notes, t.source,
+                t.tx_date, t.created_at, t.created_by,
+                COALESCE(NULLIF(u.first_name || ' ' || u.last_name, ' '),
+                         u.email, 'user ' || COALESCE(t.created_by::text, '?')) AS user_name,
+                l.qty, l.unit_cost, l.memo,
+                i.sku, i.name AS product,
+                COALESCE(i.meta->>'location', 'Main warehouse') AS location
+            FROM {schema}.inventory_tx t
+            JOIN {schema}.inventory_tx_lines l ON l.tx_id = t.id
+            JOIN {schema}.inventory_items i ON i.id = l.item_id
+            LEFT JOIN public.users u ON u.id = t.created_by
+            WHERE 1 = 1 {filter_sql}
+            ORDER BY COALESCE(t.created_at, t.tx_date::timestamptz) DESC,
+                     t.id DESC, l.line_no
+            LIMIT %s OFFSET %s
+            """,
+            tuple(params + [int(limit), int(offset)]),
+        ) or []
+
+        movements = []
+        for r in rows:
+            qty = float(r.get("qty") or 0)
+            tx_type = str(r.get("tx_type") or "")
+            movements.append({
+                "id": f"TX-{r.get('tx_id')}",
+                "tx_id": r.get("tx_id"),
+                "type": tx_type.capitalize(),
+                "sku": r.get("sku"),
+                "product": r.get("product"),
+                "qty": qty,
+                "location": r.get("location"),
+                "reference": r.get("ref") or r.get("notes") or "",
+                "user": r.get("user_name") or "System",
+                "source": r.get("source"),
+                "created_at": r.get("created_at") or r.get("tx_date"),
+            })
+
+        if q:
+            t = str(q).lower()
+            movements = [m for m in movements if t in
+                         f"{m['id']} {m['product']} {m['sku']} {m['reference']} {m['user']}".lower()]
+
+        return {"total": len(movements), "movements": movements}
+
+    def create_receipt(self, company_id: int, *, item_id: int, qty: float,
+                       location: str | None = None,
+                       unit_cost: float | None = None,
+                       reference: str | None = None,
+                       notes: str | None = None,
+                       actor_user_id: int | None = None) -> dict:
+        """RECEIVE STOCK — the Inventory Movement write.
+
+        inventory_tx (tx_type='receipt', source='commerce') + tx_lines
+        + inventory_layers qty_in. inventory_layers is the table that
+        holds the actual stock on hand, so the units are immediately
+        visible to POS, Accounting and every Commerce screen."""
+        schema = f"company_{int(company_id)}"
+        tx_date = date.today()
+
+        qty = float(qty)
+        if qty <= 0:
+            raise ValueError("qty must be a positive number")
+
+        item = self.db.fetch_one(
+            f"SELECT id, sku, track_stock, meta FROM {schema}.inventory_items "
+            f"WHERE company_id = %s AND id = %s LIMIT 1",
+            (int(company_id), int(item_id)),
+        )
+        if not item:
+            raise ValueError("Item not found in inventory_items")
+        if not item.get("track_stock"):
+            raise ValueError(f"{item.get('sku')} is saved with track_stock off — stock cannot be received against it")
+
+        cost = (float(unit_cost) if unit_cost not in (None, "")
+                else self._avg_cost(company_id, item_id))
+        ref = str(reference or "").strip() or f"GRN-{tx_date.strftime('%Y%m%d')}-{item_id}"
+
+        tx = self.db.fetch_one(
+            f"""
+            INSERT INTO {schema}.inventory_tx
+                (tx_date, tx_type, status, ref, notes, source, created_by)
+            VALUES (%s, 'receipt', 'posted', %s, %s, 'commerce', %s)
+            RETURNING id
+            """,
+            (tx_date, ref, str(notes or "").strip() or None,
+             int(actor_user_id or 0) or None),
+        )
+        tx_id = int((tx or {}).get("id") or 0)
+
+        self.db.execute_sql(
+            f"""
+            INSERT INTO {schema}.inventory_tx_lines
+                (tx_id, line_no, item_id, qty, unit_cost, memo)
+            VALUES (%s, 1, %s, %s, %s, %s)
+            """,
+            (tx_id, int(item_id), qty, cost,
+             str(location or "").strip() or None),
+        )
+
+        self.db.execute_sql(
+            f"""
+            INSERT INTO {schema}.inventory_layers
+                (item_id, tx_date, qty_in, qty_out, unit_cost, ref,
+                 source, source_id, tx_id)
+            VALUES (%s, %s, %s, 0, %s, %s, 'commerce', %s, %s)
+            """,
+            (int(item_id), tx_date, qty, cost, ref, tx_id, tx_id),
+        )
+
+        # Keep the location split view working: record the location on
+        # the item meta when the item does not have one yet. (JSON read /
+        # write handled here rather than with jsonb operators so the same
+        # code runs on PostgreSQL and the sandbox adapter.)
+        if location:
+            row = self.db.fetch_one(
+                f"SELECT meta FROM {schema}.inventory_items WHERE company_id = %s AND id = %s",
+                (int(company_id), int(item_id)),
+            ) or {}
+            import json as _json
+            try:
+                meta = _json.loads(row.get("meta") or "{}")
+                if not isinstance(meta, dict):
+                    meta = {}
+            except Exception:
+                meta = {}
+            if not str(meta.get("location") or "").strip():
+                meta["location"] = str(location)
+                self.db.execute_sql(
+                    f"UPDATE {schema}.inventory_items SET meta = %s "
+                    f"WHERE company_id = %s AND id = %s",
+                    (_json.dumps(meta), int(company_id), int(item_id)),
+                )
+
+        return {
+            "tx_id": tx_id,
+            "ref": ref,
+            "item_id": int(item_id),
+            "sku": item.get("sku"),
+            "qty": qty,
+            "location": location or "Main warehouse",
+            "on_hand_after": self.on_hand_for_item(company_id, item_id),
+            "message": f"Receipt TX-{tx_id} posted — {qty:g} × {item.get('sku')} added to inventory_layers",
+        }
+
+    # ──────────────────────────────────────────────────────────
     # Helpers
     # ──────────────────────────────────────────────────────────
 
@@ -411,3 +758,21 @@ class CommerceInventoryService:
             """,
             (int(company_id), str(sku or "")),
         )
+
+    # ──────────────────────────────────────────────────────────
+    # System barcodes (EAN-13, in-store 2xx range)
+    # ──────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _ean13_check_digit(digits12: str) -> str:
+        total = sum(int(d) * (1 if i % 2 == 0 else 3) for i, d in enumerate(digits12))
+        return str((10 - (total % 10)) % 10)
+
+    def _generate_system_barcode(self) -> str:
+        """In-store EAN-13 (GS1 range starting with 2) with a valid check
+        digit — used when a new item is saved with 'auto-generate barcode
+        when empty'."""
+        import random
+
+        body = "2" + "".join(str(random.randint(0, 9)) for _ in range(11))
+        return body + self._ean13_check_digit(body)

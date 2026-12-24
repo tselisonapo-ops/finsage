@@ -1206,9 +1206,94 @@
          <option value="escalated">Escalated</option><option value="converted">Converted</option>
        </select>
        <button id="aiFindRefresh" class="badge badge-slate">Refresh</button>`) +
+      /* 2026-12-24 Stage 2: planning-readiness panel above the findings table */
+      `<div id="aiPlanningPanel" class="card p-6" style="margin-bottom:1rem;">Loading planning readiness...</div>` +
       `<div id="aiFindingsBody" class="card p-6">Loading...</div>`;
     const eid = await aiMountEngagementBar(host, cid, () => renderAiFindingsScreen(me));
     const body = document.getElementById("aiFindingsBody");
+
+    /* ── Stage 2 planning bridge (2026-12-24): coverage chip + pack actions ──
+       Backend: routes_findings.py —
+         GET  /ai-audit/planning/coverage    (readiness snapshot)
+         POST /ai-audit/planning/generate-pack (bulk draft planning artifacts)
+         POST /ai-audit/planning/advance-stage (gate: plan+materiality approved,
+                every accepted finding in the risk register) */
+    function aiPlanningUrls() {
+      const base = `${aiFindingApiBase()}/api/companies/${encodeURIComponent(String(cid))}/ai-audit/planning`;
+      return { coverage: `${base}/coverage?engagement_id=${encodeURIComponent(String(eid))}`,
+               pack: `${base}/generate-pack`,
+               advance: `${base}/advance-stage` };
+    }
+    async function loadPlanning() {
+      const panel = document.getElementById("aiPlanningPanel");
+      if (!panel) return;
+      if (!eid) { panel.innerHTML = ""; return; }
+      const urls = aiPlanningUrls();
+      try {
+        const data = await aiFetch(urls.coverage, { method: "GET" });
+        const c = data?.coverage || {};
+        const p = data?.planning || {};
+        const unc = Array.isArray(c.uncovered) ? c.uncovered.length : 0;
+        const mat = p.materiality || {};
+        panel.innerHTML = `
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="font-semibold text-slate-700">Planning readiness (Stage 2)</span>
+            <span class="badge ${c.ready ? "badge-brand" : "badge-slate"}">${c.ready ? "findings cleared" : "in progress"}</span>
+            <span class="text-xs text-slate-500">stage: ${aiEsc(String(p.workflow_stage || "—"))}</span>
+            <span class="text-xs text-slate-500">plan: ${aiEsc(String(p.plan?.status || "none"))}${p.plan_approved ? " (approved)" : ""}</span>
+            <span class="text-xs text-slate-500">materiality: ${aiEsc(String(mat.status || "none"))}${p.materiality_approved ? " (approved)" : ""}${mat.materiality_amount != null ? ` (${aiMoney(mat.materiality_amount)})` : ""}</span>
+          </div>
+          <div class="text-sm text-slate-600" style="margin-top:0.5rem">
+            ${c.in_scope ?? 0} accepted findings → risks <b>${c.risk_covered ?? 0}</b> ·
+            procedures <b>${c.procedures_covered ?? 0}</b> ·
+            workpapers <b>${c.workpaper_covered ?? 0}</b>
+            ${unc ? ` · <span class="text-amber-700">${unc} without a risk entry</span>` : ""}
+          </div>
+          <div id="aiPlanningMsg" class="text-sm text-slate-600" style="margin-top:0.5rem"></div>
+          <div class="flex flex-wrap gap-2" style="margin-top:0.75rem">
+            <button id="aiGenPack" class="badge badge-brand">Generate planning pack</button>
+            <button id="aiAdvanceStage" class="badge badge-slate">Advance to fieldwork</button>
+            <button id="aiPlanRefresh" class="badge badge-slate">Refresh</button>
+          </div>`;
+        const msg = document.getElementById("aiPlanningMsg");
+        document.getElementById("aiPlanRefresh")?.addEventListener("click", () => loadPlanning());
+        document.getElementById("aiGenPack")?.addEventListener("click", async () => {
+          if (!window.confirm("Generate the planning pack? This bulk-creates risk register entries and planned procedures from ACCEPTED findings, plus draft materiality (ISA 320) and a draft audit plan (ISA 300). Everything stays draft until you approve it.")) return;
+          if (msg) msg.textContent = "Generating planning pack…";
+          try {
+            const res = await aiFetch(urls.pack, { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
+            const bits = [];
+            if (res?.risks_created != null) bits.push(`${res.risks_created} risk(s) created${res.risks_deduped ? `, ${res.risks_deduped} deduplicated` : ""}`);
+            if (res?.procedures_created != null) bits.push(`${res.procedures_created} planned procedure(s)`);
+            if (res?.materiality_action) bits.push(`materiality: ${String(res.materiality_action).replace(/_/g, " ")}`);
+            if (res?.plan_action) bits.push(`plan: ${String(res.plan_action).replace(/_/g, " ")}`);
+            if (res?.stage_action) bits.push(`stage: ${String(res.stage_action).replace(/_/g, " ")}`);
+            if (msg) msg.textContent = bits.length ? `Planning pack done — ${bits.join(" · ")}. Approve the plan and materiality, then advance to fieldwork.` : "Planning pack done.";
+            await loadPlanning();
+            await load();
+          } catch (err) {
+            if (msg) msg.textContent = err.message;
+          }
+        });
+        document.getElementById("aiAdvanceStage")?.addEventListener("click", async () => {
+          if (msg) msg.textContent = "Checking the planning gate…";
+          try {
+            const res = await aiFetch(urls.advance, { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
+            if (res?.ready) {
+              if (msg) msg.textContent = "Gate cleared — engagement advanced to fieldwork.";
+            } else {
+              const missing = Array.isArray(res?.missing) ? res.missing : ["Unknown gate state."];
+              if (msg) msg.innerHTML = `<span class="text-amber-700">Not ready yet:</span><ul style="margin:0.25rem 0 0 1.25rem">${missing.map((m) => `<li>${aiEsc(String(m))}</li>`).join("")}</ul>`;
+            }
+            await loadPlanning();
+          } catch (err) {
+            if (msg) msg.textContent = err.message;
+          }
+        });
+      } catch (err) {
+        panel.innerHTML = `<div class="text-sm text-slate-500">Planning readiness unavailable — ${aiEsc(err?.message || String(err))}</div>`;
+      }
+    }
 
     async function load() {
       if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
@@ -1246,6 +1331,7 @@
     ["aiFindRating", "aiFindStatus"].forEach((id) =>
       document.getElementById(id)?.addEventListener("change", load));
     document.getElementById("aiFindRefresh")?.addEventListener("click", load);
+    await loadPlanning();
     await load();
   }
 

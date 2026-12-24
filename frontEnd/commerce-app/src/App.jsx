@@ -18,7 +18,10 @@ import { StockItems } from "./pages/inventory/Items.jsx";
 import { Movements } from "./pages/inventory/Movements.jsx";
 import { Stocktake } from "./pages/inventory/Stocktake.jsx";
 import { Channels } from "./pages/Channels.jsx";
+import { SyncMonitor } from "./pages/SyncMonitor.jsx";
+import { WebhookEvents } from "./pages/WebhookEvents.jsx";
 import { Fulfilment } from "./pages/Fulfilment.jsx";
+import { Returns } from "./pages/Returns.jsx";
 import { Settlements } from "./pages/Settlements.jsx";
 import { Analytics } from "./pages/Analytics.jsx";
 import { Automation } from "./pages/Automation.jsx";
@@ -93,6 +96,20 @@ export default function App() {
     return <Booting />;
   }
 
+  if (status === "error") {
+    return (
+      <GateCard
+        icon={<ShieldAlert size={26} />}
+        title="Commerce service unreachable"
+        body={
+          deniedReason ||
+          "The Commerce backend could not be reached. Verify the API server is running and reload."
+        }
+        actions={<GateActions retry onSignIn={false} />}
+      />
+    );
+  }
+
   if (status === "unauthenticated") {
     return (
       <GateCard
@@ -142,8 +159,11 @@ export default function App() {
         title="Company workspace unavailable"
         body={
           <>
-            {deniedReason ||
-              "This company was not found or is inactive in FinSage."}{" "}
+            {(deniedReason ||
+              "This company was not found or is inactive in FinSage.").replace(
+              /\s*[.!?]*\s*$/,
+              ".",
+            )}{" "}
             {companyId ? (
               <>
                 Your FinSage session resolves to company{" "}
@@ -190,7 +210,10 @@ export default function App() {
         <Route path="/inventory/movements" element={<Movements />} />
         <Route path="/inventory/stocktake" element={<Stocktake />} />
         <Route path="/channels" element={<Channels />} />
+        <Route path="/channels/sync-monitor" element={<SyncMonitor />} />
+        <Route path="/channels/webhooks" element={<WebhookEvents />} />
         <Route path="/fulfilment" element={<Fulfilment />} />
+        <Route path="/fulfilment/returns" element={<Returns />} />
         <Route path="/settlements" element={<Settlements />} />
         <Route path="/analytics" element={<Analytics />} />
         <Route path="/automation" element={<Automation />} />

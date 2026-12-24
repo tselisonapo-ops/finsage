@@ -16,13 +16,12 @@
  *    TransferStockModal  → inventory_tx (type='transfer'), net zero.
  *
  *  On hosts without the Commerce backend the writes land in the demo
- *  store (inventoryStore.js), which mutates the same table shapes —
+ *  Commerce blueprint (live inventory_items / inventory_layers) —
  *  the UI behaviour is identical either way.
  */
 
 import { useEffect, useState } from "react";
 import { commerceApi } from "../../services/commerceApi.js";
-import * as inventoryStore from "../../services/inventoryStore.js";
 import { Modal, toast } from "../../components/ui.jsx";
 
 // ── Shared bits ──────────────────────────────────────────────────
@@ -89,7 +88,7 @@ function useReceivableItems() {
           .map((r) => ({ sku: r.sku, name: r.name, purchase_cost: r.purchase_cost }));
         setRows(list);
       })
-      .catch(() => alive && setRows(inventoryStore.receivableItems()));
+      .catch(() => alive && setRows([]));
     return () => { alive = false; };
   }, []);
   return rows;

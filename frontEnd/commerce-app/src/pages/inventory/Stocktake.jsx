@@ -122,20 +122,38 @@ export function Stocktake() {
         is never interrupted mid-count.
       </div>
 
-      <NewCountModal open={newOpen} onClose={() => setNewOpen(false)} />
-      <ReviewModal session={review} onClose={() => setReview(null)} />
+      <NewCountModal
+        open={newOpen}
+        onClose={() => setNewOpen(false)}
+        onCreated={() => stocktakes.reload()}
+      />
+      <ReviewModal
+        session={review}
+        onClose={() => setReview(null)}
+        onApproved={() => stocktakes.reload()}
+      />
     </>
   );
 }
 
-function NewCountModal({ open, onClose }) {
+function NewCountModal({ open, onClose, onCreated }) {
   const [location, setLocation] = useState(LOCATION_OPTS[0]);
   const [scope, setScope] = useState(SCOPE_OPTS[0]);
+  const [busy, setBusy] = useState(false);
 
-  function start(e) {
+  async function start(e) {
     e.preventDefault();
-    toast(`Count queued: ${scope.toLowerCase()} at ${location} (demo — no backend yet)`, "info");
-    onClose();
+    setBusy(true);
+    try {
+      const res = await commerceApi.startStocktake({ location, scope });
+      toast(`Count session created (${res.id}) — start counting`, "ok");
+      onCreated?.();
+      onClose();
+    } catch (err) {
+      toast(err.message || "Could not create the count session", "error");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -147,7 +165,9 @@ function NewCountModal({ open, onClose }) {
       footer={
         <>
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={start}>Create session</button>
+          <button className="btn primary" disabled={busy} onClick={start}>
+            {busy ? "Creating…" : "Create session"}
+          </button>
         </>
       }
     >
@@ -170,8 +190,24 @@ function NewCountModal({ open, onClose }) {
   );
 }
 
-function ReviewModal({ session, onClose }) {
+function ReviewModal({ session, onClose, onApproved }) {
+  const [busy, setBusy] = useState(false);
   if (!session) return null;
+
+  async function approve() {
+    setBusy(true);
+    try {
+      const res = await commerceApi.approveStocktake(session.id);
+      toast(`${session.id} variance approved — correction posted to the ledger (${res.variance >= 0 ? "+" : ""}${res.variance} u)`, "ok");
+      onApproved?.();
+      onClose();
+    } catch (err) {
+      toast(err.message || "Could not approve the variance", "error");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   return (
     <Modal
       open={Boolean(session)}
@@ -181,14 +217,8 @@ function ReviewModal({ session, onClose }) {
       footer={
         <>
           <button className="btn" onClick={onClose}>Close</button>
-          <button
-            className="btn primary"
-            onClick={() => {
-              toast(`${session.id} variance approved — correction queued to the ledger (demo)`, "ok");
-              onClose();
-            }}
-          >
-            <CheckCircle2 size={14} /> Approve variance
+          <button className="btn primary" disabled={busy} onClick={approve}>
+            <CheckCircle2 size={14} /> {busy ? "Posting…" : "Approve variance"}
           </button>
         </>
       }

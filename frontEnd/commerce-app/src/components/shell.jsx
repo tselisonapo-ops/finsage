@@ -17,13 +17,12 @@ const NAV_SECTIONS = [
     label: "Commerce",
     items: [
       { to: "/", label: "Command Centre", icon: LayoutDashboard, end: true },
-      { to: "/orders", label: "Orders", icon: ShoppingBag, badge: 42 },
+      { to: "/orders", label: "Orders", icon: ShoppingBag },
       { to: "/catalogue", label: "Products & Catalogue", icon: Package },
       {
         to: "/inventory",
         label: "Inventory",
         icon: Boxes,
-        badge: 18,
         // Expandable sub-pages — only the essential inventory screens.
         children: [
           { to: "/inventory", label: "Overview", end: true },
@@ -32,8 +31,27 @@ const NAV_SECTIONS = [
           { to: "/inventory/stocktake", label: "Stocktake" },
         ],
       },
-      { to: "/channels", label: "Sales Channels", icon: Store },
-      { to: "/fulfilment", label: "Fulfilment", icon: Truck },
+      {
+        to: "/channels",
+        label: "Sales Channels",
+        icon: Store,
+        // Phase 3 — connector engine screens.
+        children: [
+          { to: "/channels", label: "Connections", end: true },
+          { to: "/channels/sync-monitor", label: "Sync monitor" },
+          { to: "/channels/webhooks", label: "Webhook events" },
+        ],
+      },
+      {
+        to: "/fulfilment",
+        label: "Fulfilment",
+        icon: Truck,
+        // Phase 5 — operations engine screens.
+        children: [
+          { to: "/fulfilment", label: "Operations board", end: true },
+          { to: "/fulfilment/returns", label: "Returns & refunds" },
+        ],
+      },
     ],
   },
   {
@@ -240,7 +258,7 @@ function CommandPalette({ open, onClose }) {
 export function Shell({ children }) {
   const [collapsed, setCollapsed] = useState(false);
   const [cmdk, setCmdk] = useState(false);
-  const { company, user, role, demoMode, isRetail, resolvedFrom } = useCommerce();
+  const { company, user, role, isRetail, resolvedFrom } = useCommerce();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -265,6 +283,7 @@ export function Shell({ children }) {
       }
     }
     if (location.pathname.startsWith("/inventory")) return "Inventory";
+    if (location.pathname.startsWith("/channels")) return "Sales Channels";
     return "Command Centre";
   }, [location.pathname]);
 
@@ -362,15 +381,10 @@ export function Shell({ children }) {
                 Resolved: {company?.name || "your company"}
               </span>
             ) : null}
-            <span className={`pill ${demoMode ? "demo" : ""}`}>
+            <span className="pill">
               <span className="pulse-dot" />
-              {demoMode ? "Demo environment" : isRetail ? "Retail workspace" : "Workspace"}
+              {isRetail ? "Retail workspace" : "Workspace"}
             </span>
-            {demoMode && (
-              <a className="pill" href="/launcher.html" style={{ textDecoration: "none" }} title="Open the simulated FinSage dashboard launcher">
-                Launcher demo
-              </a>
-            )}
             <button className="icon-btn" onClick={() => setCmdk(true)} title="Search (Ctrl+K)">
               <Search size={15} />
             </button>

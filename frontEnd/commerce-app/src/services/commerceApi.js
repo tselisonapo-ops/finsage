@@ -1,62 +1,21 @@
 /**
  * commerceApi.js — FinSage Commerce API client.
  *
- * Every call targets the Commerce blueprint:
+ * Every call targets the live Commerce blueprint:
  *   /api/companies/<companyId>/commerce/...
  *
- * If the backend is not deployed yet (network error / 404), calls fall
- * back to the illustrative demo dataset and the app switches into demo
- * mode (banner in the topbar). Once the blueprint is registered in
- * api_server.py, real data flows through unchanged.
+ * This build runs against the REAL backend — there is no demo dataset
+ * and no fallback layer. Failures surface through the UI error states.
+ * (The illustrative dataset previously used while the blueprint was
+ * undeployed has been removed in this build.)
  */
 
 import { getCompanyId } from "../config.js";
-import { getJson, postJson, patchJson } from "../api.js";
-import * as demo from "./demoData.js";
-import * as inventoryStore from "./inventoryStore.js";
-
-let DEMO_MODE = false;
-
-export function isDemoMode() {
-  return DEMO_MODE;
-}
-
-export function setDemoMode(v) {
-  DEMO_MODE = Boolean(v);
-}
+import { getJson, postJson, patchJson, apiFetch } from "../api.js";
 
 function base(companyId = getCompanyId()) {
   if (!companyId) throw new Error("No active company selected.");
   return `/api/companies/${companyId}/commerce`;
-}
-
-/** Try live endpoint; fall back to demo payload on failure. */
-async function call(liveFn, demoValue) {
-  try {
-    const res = await liveFn();
-    if (DEMO_MODE) setDemoMode(false);
-    return res;
-  } catch (err) {
-    const recoverable =
-      err.status === 404 ||
-      err.status === 501 ||
-      err.status === 502 ||
-      err.status === 0 ||
-      err.status === undefined ||
-      // The demo static host answers /api/* with a JSON
-      // {"ok":false,"code":"backend_absent"} envelope so the browser
-      // console stays clean — treat it exactly like a missing backend.
-      err.code === "backend_absent" ||
-      err.code === "non_json_response";
-    if (recoverable) {
-      if (!DEMO_MODE) {
-        console.info("[commerceApi] no backend on this host — demo mode active");
-        setDemoMode(true);
-      }
-      return typeof demoValue === "function" ? demoValue() : demoValue;
-    }
-    throw err;
-  }
 }
 
 export const commerceApi = {
@@ -67,10 +26,7 @@ export const commerceApi = {
 
   // ── Dashboard ──────────────────────────────────────────────
   dashboard() {
-    return call(
-      () => getJson(`${base()}/dashboard`),
-      () => demo.demoDashboard
-    );
+    return getJson(`${base()}/dashboard`);
   },
 
   // ── Orders ─────────────────────────────────────────────────
@@ -81,56 +37,23 @@ export const commerceApi = {
     if (channel) qs.set("channel", channel);
     qs.set("limit", String(limit));
     qs.set("offset", String(offset));
-    return call(
-      () => getJson(`${base()}/orders?${qs.toString()}`),
-      () => {
-        let rows = demo.demoOrders.orders;
-        if (q) {
-          const t = q.toLowerCase();
-          rows = rows.filter((o) =>
-            [o.id, o.customer, o.external_ref].join(" ").toLowerCase().includes(t)
-          );
-        }
-        if (status) rows = rows.filter((o) => o.status.toLowerCase() === status.toLowerCase());
-        if (channel) rows = rows.filter((o) => o.channel.toLowerCase() === channel.toLowerCase());
-        return { total: rows.length, orders: rows };
-      }
-    );
+    return getJson(`${base()}/orders?${qs.toString()}`);
   },
 
   orderDetail(orderId) {
-    return call(
-      () => getJson(`${base()}/orders/${encodeURIComponent(orderId)}`),
-      () => ({
-        order: demo.demoOrders.orders.find((o) => o.id === orderId) ||
-          demo.demoOrders.orders[0],
-        ...demo.demoOrders.order_detail,
-      })
-    );
+    return getJson(`${base()}/orders/${encodeURIComponent(orderId)}`);
   },
 
   cancelOrder(orderId) {
     return postJson(`${base()}/orders/${encodeURIComponent(orderId)}/cancel`, {});
   },
 
-  // ── Catalogue ──────────────────────────────────────────────
+  // ── Catalogue (reads the existing FinSage inventory master) ──
   products({ q = "", limit = 100 } = {}) {
     const qs = new URLSearchParams();
     if (q) qs.set("q", q);
     qs.set("limit", String(limit));
-    return call(
-      () => getJson(`${base()}/products?${qs.toString()}`),
-      () => {
-        let rows = demo.demoProducts.products;
-        if (q) {
-          const t = q.toLowerCase();
-          rows = rows.filter((p) =>
-            [p.name, p.sku, p.category].join(" ").toLowerCase().includes(t)
-          );
-        }
-        return { total: rows.length, products: rows };
-      }
-    );
+    return getJson(`${base()}/products?${qs.toString()}`);
   },
 
   createProduct(payload) {
@@ -138,95 +61,63 @@ export const commerceApi = {
   },
 
   productListings() {
-    return call(
-      () => getJson(`${base()}/products/listings`),
-      () => ({ listings: demo.demoProducts.listings })
-    );
+    return getJson(`${base()}/products/listings`);
   },
 
-  // ── Inventory (reuses existing FinSage inventory tables) ──
-  //  inventory_items  → what the shop sells (catalog definitions)
-  //  inventory_tx + tx_lines → stock transactions (receipts, sales…)
-  //  inventory_layers → the actual stock on hand (Σ qty_in − qty_out)
+  // ── Inventory (reuses the existing FinSage inventory tables) ──
   inventoryOverview() {
-    return call(
-      () => getJson(`${base()}/inventory/overview`),
-      () => inventoryStore.overview()
-    );
+    return getJson(`${base()}/inventory/overview`);
   },
 
   inventoryItems({ q = "", status = "", location = "" } = {}) {
-    return call(
-      () => {
-        const qs = new URLSearchParams();
-        if (q) qs.set("q", q);
-        if (status) qs.set("status", status);
-        if (location) qs.set("location", location);
-        return getJson(`${base()}/inventory/items?${qs.toString()}`);
-      },
-      () => inventoryStore.listItems({ q, status, location })
-    );
+    const qs = new URLSearchParams();
+    if (q) qs.set("q", q);
+    if (status) qs.set("status", status);
+    if (location) qs.set("location", location);
+    return getJson(`${base()}/inventory/items?${qs.toString()}`);
   },
 
-  /** POST /inventory/items — defines a new item in inventory_items. */
   createInventoryItem(payload) {
-    return call(
-      () => postJson(`${base()}/inventory/items`, payload),
-      () => inventoryStore.createItem(payload)
-    );
+    return postJson(`${base()}/inventory/items`, payload);
   },
 
-  /** POST /inventory/receipts — receive stock: inventory_tx + tx_lines
-   *  + inventory_layers qty_in (the "Inventory Movement" write). */
   receiveInventory(payload) {
-    return call(
-      () => postJson(`${base()}/inventory/receipts`, payload),
-      () => inventoryStore.receiveStock(payload)
-    );
+    return postJson(`${base()}/inventory/receipts`, payload);
   },
 
   inventoryMovements({ q = "", type = "" } = {}) {
-    return call(
-      () => {
-        const qs = new URLSearchParams();
-        if (q) qs.set("q", q);
-        if (type) qs.set("type", type);
-        return getJson(`${base()}/inventory/movements?${qs.toString()}`);
-      },
-      () => inventoryStore.listTx({ q, type })
-    );
+    const qs = new URLSearchParams();
+    if (q) qs.set("q", q);
+    if (type) qs.set("type", type);
+    return getJson(`${base()}/inventory/movements?${qs.toString()}`);
   },
 
   stocktakes() {
-    return call(
-      () => getJson(`${base()}/inventory/stocktakes`),
-      () => ({ stocktakes: demo.demoInventory.stocktakes })
+    return getJson(`${base()}/inventory/stocktakes`);
+  },
+
+  startStocktake(payload) {
+    return postJson(`${base()}/inventory/stocktakes`, payload);
+  },
+
+  approveStocktake(sessionId) {
+    return postJson(
+      `${base()}/inventory/stocktakes/${encodeURIComponent(sessionId)}/approve`,
+      {}
     );
   },
 
   adjustStock(payload) {
-    return call(
-      () => postJson(`${base()}/inventory/adjustments`, payload),
-      () =>
-        payload.tx_type === "transfer"
-          ? inventoryStore.transferStock(payload)
-          : inventoryStore.adjustStock(payload)
-    );
+    return postJson(`${base()}/inventory/adjustments`, payload);
   },
 
   reservations() {
-    return call(
-      () => getJson(`${base()}/inventory/reservations`),
-      () => ({ reservations: demo.demoInventory.reservations })
-    );
+    return getJson(`${base()}/inventory/reservations`);
   },
 
-  // ── Channels ───────────────────────────────────────────────
+  // ── Channels (legacy list — kept for the channel chips) ────
   channels() {
-    return call(
-      () => getJson(`${base()}/channels`),
-      () => ({ channels: demo.demoChannels })
-    );
+    return getJson(`${base()}/channels`);
   },
 
   connectChannel(payload) {
@@ -237,43 +128,163 @@ export const commerceApi = {
     return postJson(`${base()}/channels/${channelId}/sync`, {});
   },
 
-  // ── Fulfilment ─────────────────────────────────────────────
-  fulfilmentQueue() {
-    return call(
-      () => getJson(`${base()}/fulfilment/queue`),
-      () => demo.demoFulfilment
-    );
+  // ── Phase 3 — Connector engine ─────────────────────────────
+  connectorRegistry() {
+    return getJson(`${base()}/connectors/registry`);
   },
 
-  advanceFulfilment(orderId, payload = {}) {
-    return postJson(
-      `${base()}/fulfilment/${encodeURIComponent(orderId)}/advance`,
-      payload
-    );
+  connections() {
+    return getJson(`${base()}/connections`);
+  },
+
+  createConnection(payload) {
+    return postJson(`${base()}/connections`, payload);
+  },
+
+  updateConnection(connectionId, payload) {
+    return patchJson(`${base()}/connections/${connectionId}`, payload);
+  },
+
+  testConnection(connectionId) {
+    return postJson(`${base()}/connections/${connectionId}/test`, {});
+  },
+
+  syncConnection(connectionId, operations) {
+    return postJson(`${base()}/connections/${connectionId}/sync`, {
+      operations,
+    });
+  },
+
+  reconcileConnection(connectionId) {
+    return postJson(`${base()}/connections/${connectionId}/reconcile`, {});
+  },
+
+  syncRuns({ channel = "", status = "", limit = 50 } = {}) {
+    const qs = new URLSearchParams();
+    if (channel) qs.set("channel", channel);
+    if (status) qs.set("status", status);
+    qs.set("limit", String(limit));
+    return getJson(`${base()}/sync/runs?${qs.toString()}`);
+  },
+
+  retrySyncRun(runId) {
+    return postJson(`${base()}/sync/runs/${runId}/retry`, {});
+  },
+
+  webhookEvents() {
+    return getJson(`${base()}/webhooks/events`);
+  },
+
+  reprocessWebhookEvent(eventId) {
+    return postJson(`${base()}/webhooks/events/${eventId}/reprocess`, {});
+  },
+
+  // ── Fulfilment (Phase 5 — operations engine) ───────────────
+  fulfilmentQueue({ status = "", q = "" } = {}) {
+    const qs = new URLSearchParams();
+    if (status) qs.set("status", status);
+    if (q) qs.set("q", q);
+    return getJson(`${base()}/fulfilment/queue?${qs.toString()}`);
+  },
+
+  fulfilmentCandidates(q = "") {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    return getJson(`${base()}/fulfilment/candidates${qs}`);
+  },
+
+  fulfilmentDetail(runId) {
+    return getJson(`${base()}/fulfilment/${encodeURIComponent(runId)}`);
+  },
+
+  createFulfilment(payload) {
+    return postJson(`${base()}/fulfilment`, payload);
+  },
+
+  pickFulfilment(runId, lines) {
+    return postJson(`${base()}/fulfilment/${encodeURIComponent(runId)}/pick`, { lines });
+  },
+
+  packFulfilment(runId, lines) {
+    return postJson(`${base()}/fulfilment/${encodeURIComponent(runId)}/pack`, { lines });
+  },
+
+  dispatchFulfilment(runId, payload) {
+    return postJson(`${base()}/fulfilment/${encodeURIComponent(runId)}/dispatch`, payload);
+  },
+
+  completeFulfilment(runId) {
+    return postJson(`${base()}/fulfilment/${encodeURIComponent(runId)}/complete`, {});
+  },
+
+  cancelFulfilment(runId, reason = "") {
+    return postJson(`${base()}/fulfilment/${encodeURIComponent(runId)}/cancel`, { reason });
+  },
+
+  // ── Returns & refunds (Phase 5) ────────────────────────────
+  returns({ status = "", q = "" } = {}) {
+    const qs = new URLSearchParams();
+    if (status) qs.set("status", status);
+    if (q) qs.set("q", q);
+    return getJson(`${base()}/returns?${qs.toString()}`);
+  },
+
+  returnDetail(rmaId) {
+    return getJson(`${base()}/returns/${encodeURIComponent(rmaId)}`);
+  },
+
+  createReturn(payload) {
+    return postJson(`${base()}/returns`, payload);
+  },
+
+  decideReturn(rmaId, approve, note = "") {
+    return postJson(`${base()}/returns/${encodeURIComponent(rmaId)}/decide`,
+      { approve, note });
+  },
+
+  receiveReturn(rmaId, lines) {
+    return postJson(`${base()}/returns/${encodeURIComponent(rmaId)}/receive`, { lines });
+  },
+
+  refundReturn(rmaId, payload) {
+    return postJson(`${base()}/returns/${encodeURIComponent(rmaId)}/refund`, payload);
+  },
+
+  // ── Pricing rules (Phase 5) ────────────────────────────────
+  priceRules() {
+    return getJson(`${base()}/pricing/rules`);
+  },
+
+  createPriceRule(payload) {
+    return postJson(`${base()}/pricing/rules`, payload);
+  },
+
+  updatePriceRule(ruleId, payload) {
+    return patchJson(`${base()}/pricing/rules/${encodeURIComponent(ruleId)}`, payload);
+  },
+
+  deletePriceRule(ruleId) {
+    return apiFetch(`${base()}/pricing/rules/${encodeURIComponent(ruleId)}`,
+      { method: "DELETE" });
+  },
+
+  pricingPreview(q = "") {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    return getJson(`${base()}/pricing/preview${qs}`);
   },
 
   // ── Settlements ────────────────────────────────────────────
   settlements() {
-    return call(
-      () => getJson(`${base()}/settlements`),
-      () => demo.demoSettlements
-    );
+    return getJson(`${base()}/settlements`);
   },
 
   // ── Analytics ──────────────────────────────────────────────
   analytics() {
-    return call(
-      () => getJson(`${base()}/analytics/overview`),
-      () => demo.demoAnalytics
-    );
+    return getJson(`${base()}/analytics/overview`);
   },
 
   // ── Automation ─────────────────────────────────────────────
   automationRules() {
-    return call(
-      () => getJson(`${base()}/automation/rules`),
-      () => ({ rules: demo.demoAutomation.rules })
-    );
+    return getJson(`${base()}/automation/rules`);
   },
 
   toggleRule(ruleId, active) {
@@ -282,10 +293,7 @@ export const commerceApi = {
 
   // ── Users & Access ─────────────────────────────────────────
   workspaceUsers() {
-    return call(
-      () => getJson(`${base()}/users`),
-      () => demo.demoAccess_users
-    );
+    return getJson(`${base()}/users`);
   },
 
   inviteUser(payload) {
@@ -294,13 +302,15 @@ export const commerceApi = {
 
   // ── Settings ───────────────────────────────────────────────
   settings() {
-    return call(
-      () => getJson(`${base()}/settings`),
-      () => demo.demoSettings
-    );
+    return getJson(`${base()}/settings`);
   },
 
   saveSettings(payload) {
     return patchJson(`${base()}/settings`, payload);
   },
 };
+
+// Compatibility alias — some pages import isDemoMode to render banners.
+export function isDemoMode() {
+  return false;
+}

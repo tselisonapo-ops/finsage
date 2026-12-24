@@ -100,6 +100,10 @@ ALLOWED_POS_EXTS = {".csv", ".xlsx", ".xls", ".pdf", ".png", ".jpg", ".jpeg", ".
 # ────────────────────────────────────────────────────────────────
 # BackEnd imports that rely on env vars
 # ────────────────────────────────────────────────────────────────
+from BackEnd.Services import bootstrap_seed  # noqa: E402
+from BackEnd.Services.auth_service import (  # noqa: E402
+    login_user, refresh_session, clear_refresh_cookie,
+)
 from BackEnd.Services.company_context import get_company_context, get_dashboard_access, build_permissions, resolve_default_dashboard
 from BackEnd.Services.dashboard import validate_role_for_scope
 from BackEnd.Services.credit_policy import (
@@ -304,7 +308,15 @@ from BackEnd.Services.entitlement_gate import register_entitlement_gate
 from BackEnd.Services.audit_ridealong import register_audit_ridealong
 from BackEnd.Services.subscription.practice_service import register_practice
 from BackEnd.Services.commerce.commerce_routes import commerce_bp
-
+from BackEnd.Services.commerce.commerce_connector_routes import (  # noqa: E402
+    commerce_connector_bp,
+)
+from BackEnd.Services.commerce.connectors.provider_simulator import (  # noqa: E402
+    provider_sim_bp,
+)
+from BackEnd.Services.commerce.commerce_operations_routes import (  # noqa: E402
+    commerce_operations_bp,
+)
 from BackEnd.Services.billing_service import BillingService
 try:
     from BackEnd.Services.desktop.offline_sync_blueprint import offline_sync_bp
@@ -389,6 +401,10 @@ app = Flask(__name__, template_folder=str(TEMPLATE_DIR))
 app.config.from_object(Config)
 app.config["MAX_CONTENT_LENGTH"] = 200 * 1024 * 1024
 app.config["MIGRATION_MAX_FILE_SIZE"] = 50 * 1024 * 1024
+app.config["SECRET_KEY"] = os.environ.get("FINSAGE_SECRET_KEY", "finsage-sandbox-secret-key")
+app.config["MAX_CONTENT_LENGTH"] = 4 * 1024 * 1024
+app.config["FRONTEND_ORIGINS"] = ["http://localhost:5173", "http://127.0.0.1:5000"]
+
 @app.route("/")
 def home():
     
@@ -1024,6 +1040,10 @@ app.register_blueprint(makro_bp)
 app.register_blueprint(marketplace_bp)
 app.register_blueprint(budget_rule_ops_bp)
 app.register_blueprint(commerce_bp)
+app.register_blueprint(commerce_connector_bp)   # Phase 3 connector engine
+app.register_blueprint(provider_sim_bp)         # embedded marketplace API sandbox
+app.register_blueprint(commerce_operations_bp)  # Phase 5 operations engine
+
 register_practice(app, db_service)              # delegation uplift + client metering
 register_entitlement_gate(app, db_service)      # stash app.extensions["entitlements"]
 register_audit_ridealong(app, db_service)

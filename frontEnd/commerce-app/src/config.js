@@ -84,11 +84,7 @@ export function getCurrency(company = getCompanyContext()) {
 }
 
 export function getApiBase() {
-  if (
-    window.location.hostname === "localhost" ||
-    window.location.hostname === "127.0.0.1"
-  ) {
-    return "http://localhost:5000";
-  }
+  // Same-origin deployment: the API server serves /commerce/ and /api
+  // together (production: same Nginx host).
   return window.location.origin;
 }

@@ -8,6 +8,23 @@ Modules
 - `commerce_access.py`          Authorization layer: `require_commerce_access`,
                                 `require_commerce_permission`, retail-only gate,
                                 Commerce role/permission resolution.
+
+                                Company resolution policy (v2): the middleware
+                                first authenticates the FinSage user
+                                (require_auth), then resolves the company a
+                                request operates on. The URL company id is
+                                honoured when it exists and is active; when it
+                                does not, the middleware falls back to the
+                                user's OWN active membership
+                                (`public.company_users ⋈ public.companies`,
+                                both is_active) — preference: token company →
+                                primary membership → retail-qualified → lowest
+                                id. Handlers receive the RESOLVED company id,
+                                and the /access descriptor reports
+                                `resolved_from` + `user_companies` so the
+                                frontend can heal a stale company context. A
+                                user with no active memberships still gets 403
+                                `commerce_company_inactive`.
 - `commerce_schema.py`          Idempotent company-schema DDL for the Commerce
                                 overlay tables (commerce_*). NEVER duplicates the
                                 existing inventory tables — Commerce reads
@@ -26,3 +43,49 @@ Registration (one line in api_server.py, next to the other blueprints):
 
     from BackEnd.Services.commerce.commerce_routes import commerce_bp
     app.register_blueprint(commerce_bp)
+
+Phase 5 addition — commerce_operations_* (Complete commerce operations)
+-----------------------------------------------------------------------
+- `commerce_operations_schema.py`   Company-schema DDL: fulfilment runs,
+    fulfilment lines, returns (RMA), return lines, refunds, price rules.
+- `commerce_operations_service.py`  CommerceOperationsService — fulfilment
+    pipeline (create → pick → pack → dispatch → complete; dispatch posts
+    stock through inventory_tx source='commerce' and consumes
+    reservations), RMA lifecycle (requested → approved/rejected →
+    receiving → received → refunded; resellable receipts restock),
+    capped refunds, pricing rules + effective-price overlay.
+- `commerce_operations_routes.py`   Blueprint /api/companies/<cid>/commerce/
+    fulfilment/*, returns/*, pricing/* — register next to commerce_bp.
+
+Register in api_server.py:
+
+    from BackEnd.Services.commerce.commerce_operations_routes import commerce_operations_bp
+    app.register_blueprint(commerce_operations_bp)   # Phase 5 operations engine
+
+Phase 5b — sandbox runtime package (commerce/sandbox/)
+------------------------------------------------------
+The canonical FinSage files at BackEnd/Services/ (db_service.py,
+auth_middleware.py) are the PRODUCTION modules — never modified, never
+executed in the sandbox. Everything the sandbox needs to run the
+UNMODIFIED Commerce blueprint lives in `commerce/sandbox/`:
+
+- `sandbox/db_service.py`        SQLite adapter with the production
+    surface (execute_sql / fetch_one / fetch_all); PostgreSQL constructs
+    translated on the fly; schemas → attached SQLite files.
+- `sandbox/auth_middleware.py`   sandbox require_auth + _corsify — the
+    Commerce backend composes these through its own decorator
+    (commerce_access.require_commerce_access); the production
+    auth_middleware.require_auth stays untouched.
+- `sandbox/auth_service.py`      JWT issue/decode + login/refresh logic.
+- `sandbox/auth_routes.py`       Blueprint with the Commerce app's
+    dedicated auth endpoints (POST /api/auth/login, /api/auth/refresh,
+    /api/auth/logout).
+- `sandbox/company_context.py`   normalize_role.
+- `sandbox/bootstrap.py`         sandbox bootstrap + seed (ensure_sandbox_ready).
+- `sandbox/__init__.py`          install() — points the canonical import
+    paths (BackEnd.Services.db_service / auth_middleware / auth_service /
+    company_context) at these implementations before any Commerce import.
+
+api_server.py does NOTHING beyond wiring: install() + blueprint
+registration + static hosting. On a production FinSage server,
+install() is never called and the blueprint runs against PostgreSQL.

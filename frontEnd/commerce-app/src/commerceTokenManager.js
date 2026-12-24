@@ -60,12 +60,9 @@
   var _refreshingPromise = null;
 
   function _getBaseUrl() {
-    if (
-      window.location.hostname === "localhost" ||
-      window.location.hostname === "127.0.0.1"
-    ) {
-      return "http://localhost:5000";
-    }
+    // Same-origin deployment: the API server serves /commerce/ and /api
+    // together. (A separate localhost origin resolves to ::1 first and
+    // the refresh fetch would fail before reaching the server.)
     return window.location.origin;
   }
 
