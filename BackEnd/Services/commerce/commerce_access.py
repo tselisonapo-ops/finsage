@@ -67,7 +67,7 @@ def company_is_retail_commerce(company_row: dict | None) -> bool:
 
 def fetch_company_row(company_id: int) -> dict | None:
     try:
-        return db_service.fetch_one(
+        row = db_service.fetch_one(
             """
             SELECT id, name, industry, sub_industry, currency, country, meta
             FROM public.companies
@@ -77,9 +77,118 @@ def fetch_company_row(company_id: int) -> dict | None:
             """,
             (int(company_id),),
         )
+        if row is None:
+            # Distinguish "row missing" from "row inactive" in the logs so
+            # a commerce_company_inactive 403 can be triaged from the
+            # server side without touching the database by hand.
+            try:
+                any_row = db_service.fetch_one(
+                    "SELECT id, name, is_active FROM public.companies WHERE id = %s LIMIT 1",
+                    (int(company_id),),
+                )
+                if any_row is None:
+                    logger.warning(
+                        "COMMERCE company lookup: id=%s does NOT exist in public.companies "
+                        "(stale session token, wrong environment or deleted company)",
+                        company_id,
+                    )
+                else:
+                    logger.warning(
+                        "COMMERCE company lookup: id=%s (%s) exists but is_active=%s — "
+                        "reactivate it in public.companies to unlock Commerce",
+                        company_id, any_row.get("name"), any_row.get("is_active"),
+                    )
+            except Exception:
+                logger.exception("fetch_company_row follow-up probe failed for company %s", company_id)
+        return row
     except Exception:
         logger.exception("fetch_company_row failed for company %s", company_id)
         return None
+
+
+def fetch_user_companies(user_id: int) -> list[dict]:
+    """Active companies the FinSage user DIRECTLY belongs to.
+
+    company_users ⋈ companies, both sides required active. This is the
+    authoritative answer to "which company is this user actually in" —
+    far more trustworthy than whatever company id a (possibly stale)
+    session or URL carries.
+    """
+    try:
+        rows = db_service.fetch_all(
+            """
+            SELECT c.id, c.name, c.industry, c.sub_industry, c.currency,
+                   c.country, c.meta,
+                   cu.role          AS membership_role,
+                   cu.is_primary    AS is_primary
+            FROM public.company_users cu
+            JOIN public.companies c ON c.id = cu.company_id
+            WHERE cu.user_id = %s
+              AND cu.is_active = TRUE
+              AND c.is_active = TRUE
+            ORDER BY c.id
+            """,
+            (int(user_id),),
+        )
+        return rows or []
+    except Exception:
+        logger.exception("fetch_user_companies failed for user %s", user_id)
+        return []
+
+
+def resolve_user_company(user_id: int, requested_id: int) -> tuple[dict | None, int]:
+    """Resolve the company a request should operate on.
+
+    Policy (in order):
+      1. The requested company when it exists AND is active;
+      2. otherwise the user's own active membership — preference:
+         a. membership matching the token's company_id
+         b. the primary membership (company_users.is_primary)
+         c. a retail-qualified company
+         d. the lowest company id
+
+    Returns (company_row, resolved_company_id). (None, requested_id)
+    means the user has NO usable company — a genuine dead end.
+    """
+    company = fetch_company_row(requested_id)
+    if company is not None:
+        return company, int(requested_id)
+
+    # The requested company is unusable. Authenticate the FinSage user
+    # properly and resolve HIS company from active memberships.
+    memberships = fetch_user_companies(user_id)
+    if not memberships:
+        return None, int(requested_id)
+
+    token_cid = 0
+    try:
+        payload = getattr(request, "jwt_payload", None) or {}
+        token_cid = int(payload.get("company_id") or 0)
+    except Exception:
+        token_cid = 0
+
+    def _pick(rows: list[dict]) -> dict:
+        if token_cid:
+            for r in rows:
+                if int(r.get("id") or 0) == token_cid:
+                    return r
+        for r in rows:
+            if bool(r.get("is_primary")):
+                return r
+        for r in rows:
+            if company_is_retail_commerce(r):
+                return r
+        return rows[0]
+
+    chosen = _pick(memberships)
+    resolved_id = int(chosen.get("id") or 0)
+    logger.warning(
+        "COMMERCE company resolution: requested id=%s is unavailable; user=%s "
+        "resolved to membership id=%s (%s) [%s]",
+        requested_id, user_id, resolved_id, chosen.get("name"),
+        "token company" if resolved_id == token_cid else "primary/retail membership",
+    )
+    return chosen, resolved_id
 
 
 # ────────────────────────────────────────────────────────────────
@@ -217,15 +326,27 @@ def require_commerce_access(_f=None, *, permission: str | None = None):
             user = getattr(g, "current_user", None) or {}
             user_id = int(user.get("id") or user.get("user_id") or 0)
 
-            # 1) Retail-only gate
-            company = fetch_company_row(company_id)
+            # 1) Authenticate the FinSage user and resolve HIS company.
+            #    The URL company id is honoured when valid, but when it
+            #    points at a missing/inactive company the middleware falls
+            #    back to the user's own active membership instead of
+            #    dead-ending the whole workspace.
+            company, resolved_id = resolve_user_company(user_id, int(company_id))
             if not company:
-                return _json_err("Company not found or inactive", 403, "commerce_company_inactive")
+                logger.info(
+                    "COMMERCE DENIED (company_inactive) company=%s user=%s",
+                    company_id, user_id,
+                )
+                return _json_err(
+                    "Company not found or inactive",
+                    403,
+                    "commerce_company_inactive",
+                )
 
             if not company_is_retail_commerce(company):
                 logger.info(
                     "COMMERCE DENIED (non-retail) company=%s industry=%s user=%s",
-                    company_id, company.get("industry"), user_id,
+                    resolved_id, company.get("industry"), user_id,
                 )
                 return _json_err(
                     "FinSage Commerce is only available for retail companies.",
@@ -233,8 +354,8 @@ def require_commerce_access(_f=None, *, permission: str | None = None):
                     "commerce_retail_only",
                 )
 
-            # 2) Commerce role
-            role = resolve_commerce_role(company_id, user_id, user.get("user_role") or user.get("role"))
+            # 2) Commerce role — against the RESOLVED company
+            role = resolve_commerce_role(resolved_id, user_id, user.get("user_role") or user.get("role"))
             if not role:
                 return _json_err(
                     "You do not have a FinSage Commerce role for this company.",
@@ -253,8 +374,11 @@ def require_commerce_access(_f=None, *, permission: str | None = None):
             g.commerce_role = role
             g.commerce_permissions = commerce_permissions_for_role(role)
             g.commerce_company = company
+            g.commerce_requested_company_id = int(company_id)
 
-            return fn(company_id, *args, **kwargs)
+            # Handlers operate on the RESOLVED company — never on a
+            # stale/unavailable id from the URL.
+            return fn(resolved_id, *args, **kwargs)
 
         return wrapper
 
@@ -272,16 +396,42 @@ def build_commerce_access_descriptor(company_id: int) -> dict:
     """Payload returned by GET /commerce/access — used by the frontend gate."""
     user = getattr(g, "current_user", {}) or {}
     role = getattr(g, "commerce_role", "")
+    company = (getattr(g, "commerce_company", {}) or {})
+    requested_id = int(getattr(g, "commerce_requested_company_id", company_id) or company_id)
+
+    # Active memberships of this user — lets the frontend company switcher
+    # and diagnostics show where the user can actually go.
+    user_companies = []
+    try:
+        user_companies = [
+            {
+                "id": int(r.get("id") or 0),
+                "name": r.get("name"),
+                "industry": r.get("industry"),
+                "currency": r.get("currency") or "ZAR",
+                "is_retail": company_is_retail_commerce(r),
+                "is_primary": bool(r.get("is_primary")),
+            }
+            for r in (fetch_user_companies(int(user.get("id") or user.get("user_id") or 0)) or [])
+        ]
+    except Exception:
+        logger.exception("build_commerce_access_descriptor: user_companies lookup failed")
+
     return {
         "role": role,
         "permissions": {"all": True} if role == "commerce_admin"
             else {p: True for p in commerce_permissions_for_role(role)},
         "company": {
-            "id": int(company_id),
-            "name": (getattr(g, "commerce_company", {}) or {}).get("name"),
-            "industry": (getattr(g, "commerce_company", {}) or {}).get("industry"),
-            "currency": (getattr(g, "commerce_company", {}) or {}).get("currency") or "ZAR",
+            "id": int(company.get("id") or company_id),
+            "name": company.get("name"),
+            "industry": company.get("industry"),
+            "currency": company.get("currency") or "ZAR",
         },
+        # Present when the URL id was unavailable and the middleware
+        # resolved the user's own membership instead — the frontend uses
+        # it to heal its stale company context.
+        "resolved_from": requested_id if requested_id != int(company.get("id") or company_id) else None,
+        "user_companies": user_companies,
         "user": {
             "id": user.get("id"),
             "email": user.get("email"),
