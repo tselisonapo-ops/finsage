@@ -216,8 +216,28 @@ export function CommerceAccessProvider({ children }) {
     // Backend authorization: membership + Commerce entitlement + role
     try {
       const res = await getJson(`/api/companies/${cid}/commerce/access`);
-      setAccess(res.access || res);
+      const desc = res.access || res;
+      setAccess(desc);
       setStatus("ready");
+
+      // Company-context healing. The backend middleware authenticates the
+      // FinSage user and may resolve HIS own active membership when the
+      // requested company id was missing/inactive (resolved_from set).
+      // Adopt the resolved company so every subsequent call — written to
+      // /api/companies/<id>/commerce/... — hits a company that exists.
+      const resolved = desc.company;
+      if (resolved && resolved.id && Number(resolved.id) !== Number(cid)) {
+        try {
+          sessionStorage.setItem("active_company", JSON.stringify(resolved));
+          sessionStorage.setItem("commerce_company", JSON.stringify(resolved));
+          sessionStorage.setItem("active_company_id", String(resolved.id));
+          sessionStorage.setItem("company_id", String(resolved.id));
+        } catch {}
+        setCompany(resolved);
+        console.warn(
+          `[commerce] company context healed: #${cid} unavailable → resolved to #${resolved.id} (${resolved.name || "company"})`
+        );
+      }
     } catch (err) {
       if (err.code === "backend_absent") {
         // Host flagged backend-less between boot and verify — same
@@ -329,6 +349,11 @@ export function CommerceAccessProvider({ children }) {
     permissions: access?.permissions || {},
     role: access?.role || "",
     demoMode: Boolean(access?.demo),
+    // Active companies the authenticated user belongs to (from the
+    // backend's access descriptor) + the id the URL asked for when the
+    // middleware had to resolve a different one.
+    userCompanies: access?.user_companies || [],
+    resolvedFrom: access?.resolved_from || null,
   };
 
   return <CommerceCtx.Provider value={value}>{children}</CommerceCtx.Provider>;

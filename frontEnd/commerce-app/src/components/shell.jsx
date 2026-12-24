@@ -240,7 +240,7 @@ function CommandPalette({ open, onClose }) {
 export function Shell({ children }) {
   const [collapsed, setCollapsed] = useState(false);
   const [cmdk, setCmdk] = useState(false);
-  const { company, user, role, demoMode, isRetail } = useCommerce();
+  const { company, user, role, demoMode, isRetail, resolvedFrom } = useCommerce();
   const navigate = useNavigate();
   const location = useLocation();
 
@@ -354,6 +354,14 @@ export function Shell({ children }) {
           </div>
 
           <div className="topbar-actions">
+            {resolvedFrom ? (
+              <span
+                className="pill"
+                title={`Your session pointed at company #${resolvedFrom}, which is not available — FinSage resolved your account to this company instead.`}
+              >
+                Resolved: {company?.name || "your company"}
+              </span>
+            ) : null}
             <span className={`pill ${demoMode ? "demo" : ""}`}>
               <span className="pulse-dot" />
               {demoMode ? "Demo environment" : isRetail ? "Retail workspace" : "Workspace"}
