@@ -1365,12 +1365,22 @@
                 const data = await aiFetch(aiFindingConvertEndpoint(cid, f.id, act), {
                   method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
                 });
+                /* 2026-12-24 fix: the backend now answers repeats with HTTP 200
+                   + already_* flags instead of 409, so retries and double-clicks
+                   land here as a success with an informational message. */
+                const already = !!(data?.already_converted || data?.already_generated || data?.already_created);
                 let extra = "";
-                if (data?.audit_risk_id) extra = ` Audit risk register entry #${aiEsc(String(data.audit_risk_id))} created.`;
-                else if (Array.isArray(data?.procedure_ids) && data.procedure_ids.length) extra = ` Procedures generated: #${data.procedure_ids.join(", #")}.`;
-                else if (data?.workpaper_id) extra = ` Draft workpaper #${aiEsc(String(data.workpaper_id))} created.`;
+                if (data?.audit_risk_id) extra = already
+                  ? ` Risk register entry #${aiEsc(String(data.audit_risk_id))} already exists.`
+                  : ` Audit risk register entry #${aiEsc(String(data.audit_risk_id))} created.`;
+                else if (Array.isArray(data?.procedure_ids) && data.procedure_ids.length) extra = already
+                  ? ` Procedures already generated: #${data.procedure_ids.join(", #")}.`
+                  : ` Procedures generated: #${data.procedure_ids.join(", #")}.`;
+                else if (data?.workpaper_id) extra = already
+                  ? ` Draft workpaper #${aiEsc(String(data.workpaper_id))} already exists.`
+                  : ` Draft workpaper #${aiEsc(String(data.workpaper_id))} created.`;
                 applyReviewStatus("converted");
-                aiActionMsg(msg, `Conversion complete.${extra}`, true);
+                aiActionMsg(msg, already ? `Nothing new to do \u2014 this finding was already converted.${extra}` : `Conversion complete.${extra}`, true);
                 if (typeof onChanged === "function") setTimeout(onChanged, 400);
                 return;
               }

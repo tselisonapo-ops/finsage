@@ -44,6 +44,88 @@ def _guard(cid: int, engagement_id: int, manage: bool = False):
     return payload, member, eng, None
 
 
+# ═════════════════════════════════════════════════════════════════════════
+# engagement_working_papers section enum (2026-12-24 fix)
+# ─────────────────────────────────────────────────────────────────────────
+# engagement_working_papers.paper_section carries a per-company CHECK
+# constraint (company_<id>_eng_wp_section_chk) whose allowed values mirror
+# the Working Papers module UI:
+#
+#   planning, cash, receivables, payables, revenue, expenses, payroll,
+#   tax, ppe, equity, fs, completion, other
+#
+# Filing AI draft workpapers under "audit_intelligence" violates that
+# constraint (psycopg2.errors.CheckViolation → HTTP 500 on
+# POST /ai-audit/findings/<id>/workpaper). AI workpapers must therefore be
+# mapped onto one of the values above, defaulting to "other".
+_WP_TEST_PREFIX_SECTION = {
+    "REV": "revenue", "REC": "receivables", "AR": "receivables",
+    "AP": "payables", "PAY": "payroll", "EXP": "expenses",
+    "TX": "tax", "TAX": "tax", "VAT": "tax",
+    "BK": "cash", "BANK": "cash", "CASH": "cash",
+    "PPE": "ppe", "FA": "ppe", "DEP": "ppe",
+    "EQ": "equity", "GC": "fs", "MY": "fs", "FS": "fs",
+    "REL": "fs", "JE": "other",
+}
+
+_WP_AREA_KEYWORDS = (
+    ("revenue", "revenue"), ("sales", "revenue"),
+    ("receivable", "receivables"), ("debtor", "receivables"),
+    ("payable", "payables"), ("creditor", "payables"),
+    ("payroll", "payroll"), ("salary", "payroll"), ("wage", "payroll"),
+    ("tax", "tax"), ("vat", "tax"),
+    ("bank", "cash"), ("cash", "cash"),
+    ("property", "ppe"), ("plant", "ppe"), ("equipment", "ppe"),
+    ("depreciation", "ppe"), ("fixed asset", "ppe"),
+    ("equity", "equity"), ("share capital", "equity"), ("retained", "equity"),
+    ("inventory", "fs"), ("stock", "fs"),
+)
+
+
+def _wp_section_for_finding(finding: dict) -> str:
+    """Map an AI finding onto a paper_section value the per-company CHECK
+    constraint actually allows (falls back to the generic "other").
+
+    Scoring: each affected account votes once, the risk category votes once,
+    and the test-id prefix (the engine's own classification) votes +2.
+    Ties resolve to the earliest signal — accounts first, so e.g. a REL
+    relationship test whose accounts all sit in revenue is filed under
+    "revenue", not the generic statement-level "fs".
+    """
+    scores: dict = {}
+    order: list = []
+
+    def _vote(section: str, weight: int) -> None:
+        if section not in scores:
+            scores[section] = 0
+            order.append(section)
+        scores[section] += weight
+
+    for account in (finding.get("accounts_affected") or []):
+        low = str(account).lower()
+        for kw, section in _WP_AREA_KEYWORDS:
+            if kw in low:
+                _vote(section, 1)
+                break
+    low_cat = str(finding.get("risk_category") or "").lower()
+    for kw, section in _WP_AREA_KEYWORDS:
+        if kw in low_cat:
+            _vote(section, 1)
+            break
+    test_id = str(finding.get("test_id") or "").strip().upper()
+    if test_id:
+        prefix = test_id.split("-")[0]
+        if prefix in _WP_TEST_PREFIX_SECTION:
+            _vote(_WP_TEST_PREFIX_SECTION[prefix], 2)
+    if not scores:
+        return "other"
+    best = max(scores.values())
+    for section in order:
+        if scores[section] == best:
+            return section
+    return "other"
+
+
 @bp.route("/api/companies/<int:cid>/ai-audit/findings", methods=["GET", "OPTIONS"])
 def ai_findings(cid: int):
     if request.method == "OPTIONS":
@@ -221,7 +303,10 @@ def ai_finding_convert_risk(cid: int, finding_id: int):
         if not finding:
             return _json_err("Finding not found.", 404)
         if finding.get("audit_risk_id"):
-            return _json_err("Finding already converted to a risk register entry.", 409)
+            # 2026-12-24 fix: idempotent success (HTTP 200) instead of 409 so
+            # a double-click or retry after a partial failure is harmless.
+            return _json_ok({"audit_risk_id": finding.get("audit_risk_id"),
+                             "already_converted": True}, 200)
         from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
         actor = _actor(payload)
         rating = (finding.get("risk_rating") or "medium").replace("informational", "low")
@@ -271,7 +356,9 @@ def ai_finding_convert_procedures(cid: int, finding_id: int):
         if not finding:
             return _json_err("Finding not found.", 404)
         if finding.get("procedure_ids"):
-            return _json_err("Procedures already generated for this finding.", 409)
+            # 2026-12-24 fix: idempotent success (HTTP 200) instead of 409.
+            return _json_ok({"procedure_ids": list(finding.get("procedure_ids") or []),
+                             "already_generated": True}, 200)
         from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
         actor = _actor(payload)
         assertion = (finding.get("assertions") or ["accuracy"])[0]
@@ -318,7 +405,9 @@ def ai_finding_workpaper(cid: int, finding_id: int):
         if not finding:
             return _json_err("Finding not found.", 404)
         if finding.get("workpaper_id"):
-            return _json_err("A workpaper already exists for this finding.", 409)
+            # 2026-12-24 fix: idempotent success (HTTP 200) instead of 409.
+            return _json_ok({"workpaper_id": finding.get("workpaper_id"),
+                             "already_created": True}, 200)
         from BackEnd.Services.db_service import db_service
         actor = _actor(payload)
         paper_name = (f"[DRAFT] AI Finding {finding.get('finding_ref')}: "
@@ -356,7 +445,7 @@ def ai_finding_workpaper(cid: int, finding_id: int):
                 engagement_id=engagement_id,
                 created_by_user_id=actor,
                 paper_name=paper_name,
-                paper_section="audit_intelligence",
+                paper_section=_wp_section_for_finding(finding),  # 2026-12-24 fix: was "audit_intelligence" (check-constraint violation)
                 paper_type="working_paper",
                 status="not_started",
                 preparer_user_id=actor,
