@@ -736,6 +736,54 @@ def _draft_plan_fields(accepted: list, clusters: dict, mat_note: str) -> dict:
             "timeline": timeline}
 
 
+def _plan_column_types(cur, schema: str) -> dict:
+    """information_schema lookup: column_name → data_type for audit_plans.
+
+    Empty dict when the lookup itself fails — never block the pack on it.
+    """
+    try:
+        cur.execute(
+            "SELECT column_name, data_type FROM information_schema.columns "
+            "WHERE table_schema=%s AND table_name='audit_plans'", (schema,))
+        return {str(r["column_name"]): str(r["data_type"] or "").lower()
+                for r in (cur.fetchall() or [])}
+    except Exception:
+        return {}
+
+
+def _coerce_plan_json_fields(cur, schema: str, fields: dict) -> dict:
+    """Serialize audit_plans values the production JSONB columns accept.
+
+    2026-12-25 fix (generate-pack HTTP 500): audit_plans.timeline is JSONB in
+    the per-company schemas, so the plain narrative string from
+    _draft_plan_fields() died with
+        invalid input syntax for type json … Token "Fieldwork" is invalid
+    PostgreSQL parses EVERY value written to a json/jsonb column as JSON.
+    Strings destined for such a column are now stored as JSON string
+    scalars — psycopg2 hands the exact same plain text back to readers, so
+    screens that render plan.timeline as narrative keep working unchanged;
+    dict/list values pass through natively (psycopg2 adapts them), None and
+    non-json columns are untouched.
+
+    If the information_schema lookup fails, "timeline" still defaults to
+    JSONB (the production DDL fact that caused the incident): a quoted JSON
+    scalar in a TEXT column is cosmetic, a 500 is not.
+    """
+    if not isinstance(fields, dict) or not fields:
+        return fields
+    types = _plan_column_types(cur, schema)
+    if not types:
+        types = {"timeline": "jsonb"}
+    out = {}
+    for k, v in fields.items():
+        dtype = types.get(str(k))
+        if (isinstance(v, str) and dtype and "json" in dtype):
+            out[k] = json.dumps(v)
+        else:
+            out[k] = v
+    return out
+
+
 @bp.route("/api/companies/<int:cid>/ai-audit/planning/coverage",
           methods=["GET", "OPTIONS"])
 def ai_planning_coverage(cid: int):
@@ -914,6 +962,11 @@ def ai_planning_generate_pack(cid: int):
                     f"audit_materiality id={materiality_id}" if materiality_id else None)
                 if body.get("reporting_framework"):
                     plan_fields["reporting_framework"] = body.get("reporting_framework")
+                # 2026-12-25 fix: audit_plans.timeline is JSONB in production —
+                # serialize narrative values for json columns or the INSERT
+                # dies with 'invalid input syntax for type json'.
+                plan_fields = _coerce_plan_json_fields(cur, db_schema(cid),
+                                                       plan_fields)
                 if plans:
                     plan_id = plans[0]["id"]
                     aar_data.update_audit_plan(cid, plan_id, plan_fields,
@@ -1014,4 +1067,411 @@ def ai_planning_advance_stage(cid: int):
                          "coverage": cov}, 200)
     except Exception as e:
         current_app.logger.exception("ai_planning_advance_stage failed")
+        return _json_err(str(e), 500)
+
+
+# ═════════════════════════════════════════════════════════════════════════
+# Fieldwork execution bridge (Stage 3) — 2026-12-25
+# ─────────────────────────────────────────────────────────────────────────
+# ISA 330 / 500 / 530: once the planning gate clears, workflow_stage is
+# "fieldwork". This section turns the AI-generated planned procedures into
+# an executable board and enforces the evidence_review gate:
+#
+#   GET  /ai-audit/fieldwork/overview                     progress snapshot
+#         (procedures, evidence links, deviations, AI sample sets, gate)
+#   POST /ai-audit/fieldwork/procedures/<id>/status       planned →
+#         in_progress → completed (result_summary REQUIRED) / waived
+#         (reason REQUIRED) — mirrors the AAR Procedures module statuses
+#   POST /ai-audit/fieldwork/procedures/<id>/workpaper    draft workpaper
+#         into engagement_working_papers + linked_working_paper_id
+#         (idempotent: 200 already_created on retry)
+#   POST /ai-audit/fieldwork/procedures/<id>/attach-sample copy an AI
+#         sampling run's design onto the procedure (ISA 330 / 530)
+#   POST /ai-audit/fieldwork/advance-stage                gate fieldwork →
+#         evidence_review — every procedure executed, completed ones carry
+#         a result summary AND evidence or a linked workpaper
+#
+# AI PROPOSES, THE AUDITOR EXECUTES: statuses live in the SAME
+# audit_procedures rows the AAR module owns (planned / in_progress /
+# completed / waived — identical to procedure_routes._PROCEDURE_STATUSES),
+# so both screens always agree. Evidence attaching itself stays in the AAR
+# evidence module (POST /audit-evidence, ISA 500); this board only counts
+# links. Nothing here invents results — the gate refuses to advance while
+# documentation is incomplete.
+FIELDWORK_STAGE_LADDER = ("proposed", "accepted", "planning", "fieldwork",
+                          "evidence_review", "completion", "partner_approval",
+                          "issued")
+FIELDWORK_PROC_STATUSES = ("planned", "in_progress", "completed", "waived")
+
+
+def _stage_rank(stage) -> int:
+    s = str(stage or "").strip().lower()
+    return FIELDWORK_STAGE_LADDER.index(s) if s in FIELDWORK_STAGE_LADDER else -1
+
+
+def _wp_section_for_procedure(proc: dict) -> str:
+    """Map a procedure onto a paper_section value the per-company CHECK
+    constraint allows — same keyword scoring as AI findings, fed from the
+    procedure description (assertion/type words rarely name an area)."""
+    pseudo = {
+        "accounts_affected": [],
+        "risk_category": " ".join(str(proc.get(k) or "") for k in
+                                  ("assertion", "procedure_type", "description")),
+        "test_id": "",
+    }
+    return _wp_section_for_finding(pseudo)
+
+
+def _fieldwork_state_for(cid: int, engagement_id: int) -> dict:
+    """Shared Stage 3 snapshot: procedures + evidence + deviations + AI
+    samples + the evidence_review gate. Read-only; used by the board and
+    the gate."""
+    from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+    procedures = aar_data.list_audit_procedures(cid, engagement_id) or []
+    evidence = aar_data.list_audit_evidence(cid, engagement_id) or []
+    deviations = aar_data.list_audit_findings(cid, engagement_id) or []
+    eng = aar_data.get_engagement_for_audit(cid, engagement_id) or {}
+    stage = str(eng.get("workflow_stage") or "").strip().lower()
+
+    ev_by_proc: dict = {}
+    for e in evidence:
+        ev_by_proc.setdefault(e.get("procedure_id"), []).append(e)
+    dev_by_proc: dict = {}
+    for d in deviations:
+        dev_by_proc.setdefault(d.get("procedure_id"), []).append(d)
+
+    # AI provenance: which procedure came from which accepted finding
+    src_by_proc: dict = {}
+    for f in (ai_data.list_findings(cid, engagement_id) or []):
+        for pid in (f.get("procedure_ids") or []):
+            src_by_proc[pid] = {"finding_id": f.get("id"),
+                                "finding_ref": f.get("finding_ref"),
+                                "test_id": f.get("test_id"),
+                                "title": (f.get("title") or "")[:100]}
+
+    counts = {s: 0 for s in FIELDWORK_PROC_STATUSES}
+    counts["other"] = 0
+    items = []
+    for p in procedures:
+        st = str(p.get("status") or "").strip().lower()
+        counts[st if st in counts else "other"] += 1
+        items.append({
+            "id": p.get("id"),
+            "description": p.get("description"),
+            "assertion": p.get("assertion"),
+            "procedure_type": p.get("procedure_type"),
+            "status": p.get("status"),
+            "sample_size": p.get("sample_size"),
+            "sample_method": p.get("sample_method"),
+            "risk_id": p.get("risk_id"),
+            "linked_working_paper_id": p.get("linked_working_paper_id"),
+            "result_summary_present": bool(str(p.get("result_summary") or "").strip()),
+            "completed_at": p.get("completed_at"),
+            "evidence_count": len(ev_by_proc.get(p.get("id")) or []),
+            "deviation_count": len(dev_by_proc.get(p.get("id")) or []),
+            "source_finding": src_by_proc.get(p.get("id")),
+        })
+
+    # ── gate: fieldwork → evidence_review (ISA 330 / 500 documentation) ──
+    def _ids(rows) -> str:
+        head = ", ".join(f"#{r.get('id')}" for r in rows[:12])
+        return head + (f" (+{len(rows) - 12} more)" if len(rows) > 12 else "")
+
+    missing = []
+    if not procedures:
+        missing.append("No procedures exist yet — generate the planning pack "
+                       "or convert procedures from accepted findings first.")
+    open_rows = [p for p in procedures
+                 if str(p.get("status") or "").strip().lower()
+                 in ("planned", "in_progress")]
+    if open_rows:
+        missing.append(f"{len(open_rows)} procedure(s) still planned or in "
+                       f"progress: {_ids(open_rows)}.")
+    no_result = [p for p in procedures
+                 if str(p.get("status") or "").strip().lower() == "completed"
+                 and not str(p.get("result_summary") or "").strip()]
+    if no_result:
+        missing.append(f"{len(no_result)} completed procedure(s) have no result "
+                       f"summary: {_ids(no_result)}.")
+    no_evidence = [p for p in procedures
+                   if str(p.get("status") or "").strip().lower() == "completed"
+                   and not (ev_by_proc.get(p.get("id")) or [])
+                   and not p.get("linked_working_paper_id")]
+    if no_evidence:
+        missing.append(f"{len(no_evidence)} completed procedure(s) have neither "
+                       f"evidence nor a linked workpaper (ISA 500): "
+                       f"{_ids(no_evidence)}.")
+    gate = {"ready": bool(procedures) and not missing, "missing": missing,
+            "target_stage": "evidence_review"}
+
+    # AI sample sets (trimmed — items/selection_meta can be huge)
+    samples = []
+    for s in (ai_data.list_samples(cid, engagement_id) or []):
+        samples.append({k: s.get(k) for k in
+                        ("id", "snapshot_id", "population_type", "selection_method",
+                         "population_size", "sample_size", "sampling_interval",
+                         "status")})
+
+    deviation_items = [{
+        "id": d.get("id"), "procedure_id": d.get("procedure_id"),
+        "finding_type": d.get("finding_type"), "severity": d.get("severity"),
+        "status": d.get("status"),
+        "description": (d.get("description") or "")[:200],
+    } for d in deviations[:50]]
+
+    return {
+        "workflow_stage": stage,
+        "at_fieldwork_or_later": _stage_rank(stage) >= _stage_rank("fieldwork"),
+        "procedures": {"total": len(procedures), "counts": counts,
+                       "items": items},
+        "deviations": {"total": len(deviations), "items": deviation_items},
+        "samples": {"total": len(samples), "items": samples},
+        "gate": gate,
+    }
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/fieldwork/overview",
+          methods=["GET", "OPTIONS"])
+def ai_fieldwork_overview(cid: int):
+    """Stage 3 fieldwork board snapshot (read)."""
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        engagement_id = _query_int("engagement_id")
+        payload, member, eng, denied = _guard(cid, engagement_id)
+        if denied:
+            return denied
+        return _json_ok({"fieldwork": _fieldwork_state_for(cid, engagement_id)})
+    except Exception as e:
+        current_app.logger.exception("ai_fieldwork_overview failed")
+        return _json_err(str(e), 500)
+
+
+def _fieldwork_procedure_guard(cid: int, pid: int, body: dict):
+    """Shared tenancy/permission guard for per-procedure actions.
+    Returns (payload, procedure, engagement_id, error_response)."""
+    from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+    try:
+        engagement_id = int(body.get("engagement_id") or _query_int("engagement_id") or 0)
+    except (TypeError, ValueError):
+        engagement_id = 0
+    payload, member, eng, denied = _guard(cid, engagement_id, manage=True)
+    if denied:
+        return None, None, None, denied
+    proc = aar_data.get_audit_procedure(cid, pid)
+    if not proc or int(proc.get("engagement_id") or 0) != engagement_id:
+        return None, None, None, _json_err(
+            "Procedure not found for this engagement.", 404)
+    return payload, proc, engagement_id, None
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/fieldwork/procedures/<int:pid>/status",
+          methods=["POST", "OPTIONS"])
+def ai_fieldwork_procedure_status(cid: int, pid: int):
+    """Execution status: planned → in_progress → completed | waived.
+
+    completed requires a result_summary and waived requires a reason —
+    ISA 330 documentation discipline enforced at the door, not after.
+    """
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        body = _body_json()
+        payload, proc, engagement_id, denied = _fieldwork_procedure_guard(cid, pid, body)
+        if denied:
+            return denied
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        actor = _actor(payload)
+        status = str(body.get("status") or "").strip().lower()
+        if status not in FIELDWORK_PROC_STATUSES:
+            return _json_err(f"Invalid status. Allowed: "
+                             f"{list(FIELDWORK_PROC_STATUSES)}.", 400)
+        result_summary = body.get("result_summary")
+        notes = body.get("notes")
+        if status == "completed" and not str(result_summary or "").strip():
+            return _json_err("A result summary is required when marking a "
+                             "procedure completed.", 400)
+        if status == "waived" and not str(notes or result_summary or "").strip():
+            return _json_err("A waiver reason (notes) is required when "
+                             "waiving a procedure.", 400)
+        updates = {}
+        if result_summary is not None:
+            updates["result_summary"] = str(result_summary)[:20000]
+        with db_transaction() as (conn, cur):
+            if updates:
+                aar_data.update_audit_procedure(cid, pid, updates, actor, cur=cur)
+            aar_data.set_audit_procedure_status(cid, pid, status, actor, cur=cur)
+            after = aar_data.get_audit_procedure(cid, pid, cur=cur)
+            _audit_aar(cid, actor, "ai_fieldwork_procedure_status", "audit_procedure",
+                       pid, entity_ref=f"engagement={engagement_id}",
+                       before={"status": proc.get("status")},
+                       after={"status": status,
+                              "result_summary_set": bool(updates)},
+                       message=f"Fieldwork: procedure #{pid} → {status}", cur=cur)
+        return _json_ok({"procedure": after})
+    except Exception as e:
+        current_app.logger.exception("ai_fieldwork_procedure_status failed")
+        return _json_err(str(e), 500)
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/fieldwork/procedures/<int:pid>/workpaper",
+          methods=["POST", "OPTIONS"])
+def ai_fieldwork_procedure_workpaper(cid: int, pid: int):
+    """Draft workpaper for a procedure in the EXISTING
+    engagement_working_papers module, linked via
+    audit_procedures.linked_working_paper_id. Idempotent: retrying returns
+    200 already_created instead of duplicating the paper."""
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        body = _body_json()
+        payload, proc, engagement_id, denied = _fieldwork_procedure_guard(cid, pid, body)
+        if denied:
+            return denied
+        from BackEnd.Services.db_service import db_service
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        actor = _actor(payload)
+        if proc.get("linked_working_paper_id"):
+            return _json_ok({"workpaper_id": proc.get("linked_working_paper_id"),
+                             "already_created": True}, 200)
+        paper_name = (f"[DRAFT] Procedure #{pid}: "
+                      f"{(proc.get('description') or 'Audit procedure')[:70]}")
+        notes = "\n".join([
+            "=== Fieldwork — draft workpaper (pending auditor review) ===",
+            f"Procedure: #{pid}   Type: {proc.get('procedure_type')}   "
+            f"Assertion: {proc.get('assertion')}",
+            f"Status: {proc.get('status')}   "
+            f"Linked risk: {proc.get('risk_id') or '-'}",
+            f"Sample: {proc.get('sample_size') or '-'} "
+            f"({proc.get('sample_method') or 'no sample attached'})",
+            "",
+            "Objective:",
+            str(proc.get("description") or ""),
+            "",
+            "Result summary: "
+            f"{proc.get('result_summary') or '[to be recorded on completion]'}",
+            "",
+            str(body.get("notes") or "Preparer notes: [pending]"),
+            "",
+            "Reviewer comments: [pending]",
+        ])
+        with db_transaction() as (conn, cur):
+            wp_id = db_service.create_engagement_working_paper(
+                cur, cid,
+                engagement_id=engagement_id,
+                created_by_user_id=actor,
+                paper_name=paper_name,
+                paper_section=_wp_section_for_procedure(proc),
+                paper_type="working_paper",
+                status="not_started",
+                preparer_user_id=actor,
+                notes=notes[:20000],
+            )
+            aar_data.update_audit_procedure(cid, pid,
+                                            {"linked_working_paper_id": wp_id},
+                                            actor, cur=cur)
+            _audit_aar(cid, actor, "ai_fieldwork_procedure_workpaper",
+                       "audit_procedure", pid,
+                       entity_ref=f"engagement={engagement_id},wp={wp_id}",
+                       after={"workpaper_id": wp_id},
+                       message=f"Draft workpaper generated for procedure #{pid}",
+                       cur=cur)
+        return _json_ok({"workpaper_id": wp_id}, 201)
+    except Exception as e:
+        current_app.logger.exception("ai_fieldwork_procedure_workpaper failed")
+        return _json_err(str(e), 500)
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/fieldwork/procedures/<int:pid>/attach-sample",
+          methods=["POST", "OPTIONS"])
+def ai_fieldwork_procedure_attach_sample(cid: int, pid: int):
+    """Copy an AI sampling run's design onto the procedure
+    (audit_procedures.sample_size / sample_method — ISA 330 / 530).
+    Re-attaching overwrites, so re-running a bigger sample just works."""
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        body = _body_json()
+        payload, proc, engagement_id, denied = _fieldwork_procedure_guard(cid, pid, body)
+        if denied:
+            return denied
+        try:
+            sample_id = int(body.get("sample_id"))
+        except (TypeError, ValueError):
+            return _json_err("A numeric sample_id is required.", 400)
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        actor = _actor(payload)
+        sample = ai_data.get_sample(cid, sample_id)
+        if not sample or int(sample.get("engagement_id") or 0) != engagement_id:
+            return _json_err("Sample set not found for this engagement.", 404)
+        size = sample.get("sample_size")
+        method = sample.get("selection_method")
+        if size in (None, "") and method in (None, ""):
+            return _json_err("That sample set has no sample size or selection "
+                             "method to attach.", 400)
+        with db_transaction() as (conn, cur):
+            aar_data.update_audit_procedure(cid, pid, {
+                "sample_size": size, "sample_method": method,
+            }, actor, cur=cur)
+            after = aar_data.get_audit_procedure(cid, pid, cur=cur)
+            _audit_aar(cid, actor, "ai_fieldwork_attach_sample", "audit_procedure",
+                       pid, entity_ref=f"engagement={engagement_id},sample={sample_id}",
+                       before={"sample_size": proc.get("sample_size"),
+                               "sample_method": proc.get("sample_method")},
+                       after={"sample_size": size, "sample_method": method},
+                       message=f"AI sample set #{sample_id} attached to procedure #{pid}",
+                       cur=cur)
+        return _json_ok({"procedure": after})
+    except Exception as e:
+        current_app.logger.exception("ai_fieldwork_procedure_attach_sample failed")
+        return _json_err(str(e), 500)
+
+
+@bp.route("/api/companies/<int:cid>/ai-audit/fieldwork/advance-stage",
+          methods=["POST", "OPTIONS"])
+def ai_fieldwork_advance_stage(cid: int):
+    """Stage gate: fieldwork → evidence_review (ISA 330 / 500 sign-off).
+
+    Validates the gate and returns the outstanding pieces as data so the UI
+    can show exactly what is left; nothing is half-advanced. Re-running a
+    cleared gate is idempotent (200 already_advanced).
+    """
+    if request.method == "OPTIONS":
+        return _options()
+    try:
+        body = _body_json()
+        engagement_id = int(body.get("engagement_id") or _query_int("engagement_id"))
+        payload, member, eng, denied = _guard(cid, engagement_id, manage=True)
+        if denied:
+            return denied
+        from BackEnd.Services.practitioner.audit_assurance.aar_data_service import aar_data
+        actor = _actor(payload)
+        state = _fieldwork_state_for(cid, engagement_id)
+        stage = str(state.get("workflow_stage") or "").strip().lower()
+        if stage == "evidence_review":
+            return _json_ok({"ready": True, "already_advanced": True,
+                             "workflow_stage": "evidence_review"}, 200)
+        if stage != "fieldwork":
+            return _json_err(f"Engagement is at workflow_stage "
+                             f"'{stage or 'none'}' — the fieldwork gate only "
+                             "advances from 'fieldwork' (clear the planning "
+                             "gate first).", 409)
+        gate = state.get("gate") or {}
+        if not gate.get("ready"):
+            return _json_ok({"ready": False,
+                             "missing": gate.get("missing") or [],
+                             "workflow_stage": stage}, 200)
+        aar_data.set_engagement_workflow_stage(cid, engagement_id,
+                                               "evidence_review", actor)
+        _audit_aar(cid, actor, "ai_fieldwork_stage_advanced", ENTITY, None,
+                   entity_ref=f"engagement={engagement_id}",
+                   before={"workflow_stage": stage},
+                   after={"workflow_stage": "evidence_review"},
+                   message="Fieldwork gate cleared — engagement advanced to "
+                           "evidence review")
+        return _json_ok({"ready": True, "workflow_stage": "evidence_review",
+                         "procedures": state.get("procedures", {}).get("counts")},
+                        200)
+    except Exception as e:
+        current_app.logger.exception("ai_fieldwork_advance_stage failed")
         return _json_err(str(e), 500)

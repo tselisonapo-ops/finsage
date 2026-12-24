@@ -1220,9 +1220,14 @@
                 every accepted finding in the risk register) */
     function aiPlanningUrls() {
       const base = `${aiFindingApiBase()}/api/companies/${encodeURIComponent(String(cid))}/ai-audit/planning`;
+      /* Stage 3 fieldwork board (2026-12-25) */
+      const fw = `${aiFindingApiBase()}/api/companies/${encodeURIComponent(String(cid))}/ai-audit/fieldwork`;
       return { coverage: `${base}/coverage?engagement_id=${encodeURIComponent(String(eid))}`,
                pack: `${base}/generate-pack`,
-               advance: `${base}/advance-stage` };
+               advance: `${base}/advance-stage`,
+               fieldwork: `${fw}/overview?engagement_id=${encodeURIComponent(String(eid))}`,
+               fwAdvance: `${fw}/advance-stage`,
+               board: "#screen=aar-ai-procedures" };
     }
     async function loadPlanning() {
       const panel = document.getElementById("aiPlanningPanel");
@@ -1254,7 +1259,8 @@
             <button id="aiGenPack" class="badge badge-brand">Generate planning pack</button>
             <button id="aiAdvanceStage" class="badge badge-slate">Advance to fieldwork</button>
             <button id="aiPlanRefresh" class="badge badge-slate">Refresh</button>
-          </div>`;
+          </div>
+          <div id="aiFieldworkStrip"></div>`;
         const msg = document.getElementById("aiPlanningMsg");
         document.getElementById("aiPlanRefresh")?.addEventListener("click", () => loadPlanning());
         document.getElementById("aiGenPack")?.addEventListener("click", async () => {
@@ -1290,6 +1296,56 @@
             if (msg) msg.textContent = err.message;
           }
         });
+        /* ── Stage 3 fieldwork strip (2026-12-25): appears once the
+           engagement reaches workflow_stage "fieldwork" or later ── */
+        const STAGE_LADDER = ["proposed", "accepted", "planning", "fieldwork",
+                              "evidence_review", "completion", "partner_approval", "issued"];
+        const stageNow = String(p.workflow_stage || "").toLowerCase();
+        if (STAGE_LADDER.indexOf(stageNow) >= STAGE_LADDER.indexOf("fieldwork")) {
+          try {
+            const fwj = await aiFetch(urls.fieldwork, { method: "GET" });
+            const f = fwj?.fieldwork || {};
+            const pc = f.procedures?.counts || {};
+            const fwTotal = f.procedures?.total || 0;
+            const fwDone = (pc.completed || 0) + (pc.waived || 0);
+            const devTotal = f.deviations?.total || 0;
+            const strip = document.getElementById("aiFieldworkStrip");
+            if (strip) {
+              strip.innerHTML = `
+                <div class="rounded-xl border border-slate-200 bg-slate-50 p-3" style="margin-top:0.75rem">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <span class="font-semibold text-slate-700">Fieldwork (Stage 3)</span>
+                    <span class="badge ${fwTotal > 0 && !(pc.planned || 0) && !(pc.in_progress || 0) ? "badge-brand" : "badge-slate"}">${fwDone}/${fwTotal} procedures executed${(pc.waived || 0) ? ` · ${pc.waived} waived` : ""}</span>
+                    ${devTotal ? `<span class="text-xs text-amber-700">${devTotal} deviation(s) logged</span>` : ""}
+                  </div>
+                  <div class="flex flex-wrap gap-2" style="margin-top:0.5rem">
+                    <button id="aiOpenBoard" class="badge badge-brand">Open fieldwork board</button>
+                    <button id="aiFwAdvance" class="badge badge-slate">Advance to evidence review</button>
+                  </div>
+                  <div id="aiFwMsg" class="text-xs text-slate-600" style="margin-top:0.4rem"></div>
+                </div>`;
+              document.getElementById("aiOpenBoard")?.addEventListener("click", () => {
+                window.location.hash = "screen=aar-ai-procedures";
+              });
+              document.getElementById("aiFwAdvance")?.addEventListener("click", async () => {
+                const m2 = document.getElementById("aiFwMsg");
+                if (m2) m2.textContent = "Checking the fieldwork gate…";
+                try {
+                  const res = await aiFetch(urls.fwAdvance, { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
+                  if (res?.ready) {
+                    if (m2) m2.textContent = res?.already_advanced ? "Already at evidence review." : "Gate cleared — engagement advanced to evidence review.";
+                  } else {
+                    const missing = Array.isArray(res?.missing) ? res.missing : ["Unknown gate state."];
+                    if (m2) m2.innerHTML = `<span class="text-amber-700">Not ready yet:</span><ul style="margin:0.25rem 0 0 1.25rem">${missing.map((x) => `<li>${aiEsc(String(x))}</li>`).join("")}</ul>`;
+                  }
+                  await loadPlanning();
+                } catch (err) {
+                  if (m2) m2.textContent = err.message;
+                }
+              });
+            }
+          } catch (_) { /* the strip is optional — planning panel still works */ }
+        }
       } catch (err) {
         panel.innerHTML = `<div class="text-sm text-slate-500">Planning readiness unavailable — ${aiEsc(err?.message || String(err))}</div>`;
       }
@@ -1516,72 +1572,229 @@
   /* ─────────────────────────────────────────────────────────────────────────
    * Screen 11: Suggested Audit Procedures
    * ─────────────────────────────────────────────────────────────────────── */
+  /* ─────────────────────────────────────────────────────────────────────────
+   * Screen 11: Fieldwork execution board (Stage 3, 2026-12-25)
+   *   GET  /ai-audit/fieldwork/overview                       progress snapshot
+   *   POST /ai-audit/fieldwork/procedures/<id>/status         start/complete/waive
+   *   POST /ai-audit/fieldwork/procedures/<id>/workpaper      draft workpaper
+   *   POST /ai-audit/fieldwork/procedures/<id>/attach-sample  AI sampling design
+   *   POST /ai-audit/fieldwork/advance-stage                  gate → evidence_review
+   * Statuses mirror the AAR Procedures module (planned / in_progress /
+   * completed / waived) so both screens always agree.
+   * ───────────────────────────────────────────────────────────────────────── */
   async function renderAiProceduresScreen(me) {
     const host = document.getElementById("screen-aar-ai-procedures");
     if (!host) return;
     const cid = aiCid(me);
-    host.innerHTML = aiHero("Suggested Audit Procedures",
-      "AI-generated procedure suggestions from findings — review, modify and assign in the Procedures module.") +
-      `<div id="aiProcBody" class="card p-6">Loading...</div>`;
+    host.innerHTML = aiHero("Fieldwork execution board",
+      "Stage 3 — execute the planned procedures (ISA 330): attach AI sample sets, record results, link draft workpapers, then clear the evidence_review gate. Statuses mirror the AAR Procedures module (planned → in_progress → completed / waived).") +
+      `<div id="aiFwBoard" class="card p-6">Loading fieldwork board...</div>` +
+      `<div id="aiProcGen" class="card p-6" style="margin-top:1rem">Loading AI procedure suggestions...</div>`;
     const eid = await aiMountEngagementBar(host, cid, () => renderAiProceduresScreen(me));
-    const body = document.getElementById("aiProcBody");
-    async function load() {
-      if (!eid) { body.innerHTML = aiRequireEngagement(); return; }
-      body.innerHTML = "Loading...";
+    const board = document.getElementById("aiFwBoard");
+    const genBody = document.getElementById("aiProcGen");
+    const apiBase = aiFindingApiBase();
+    const fwUrls = () => {
+      const base = `${apiBase}/api/companies/${encodeURIComponent(String(cid))}/ai-audit/fieldwork`;
+      return { overview: `${base}/overview?engagement_id=${encodeURIComponent(String(eid))}`,
+               advance: `${base}/advance-stage` };
+    };
+    const procUrl = (pid, suffix) =>
+      `${apiBase}/api/companies/${encodeURIComponent(String(cid))}/ai-audit/fieldwork/procedures/${encodeURIComponent(String(pid))}${suffix ? `/${suffix}` : ""}`;
+    const trunc = (t, n) => { const s = String(t || ""); return s.length > n ? s.slice(0, n) + "…" : s; };
+    function fwStatusBadge(st) {
+      const s = String(st || "").toLowerCase();
+      const cls = { completed: "badge-brand", in_progress: "badge-warn" }[s] || "badge-slate";
+      return `<span class="${cls}">${aiEsc(s || "unknown")}</span>`;
+    }
+    let samples = [];
+
+    async function renderGenSection() {
+      /* AI suggestions — accepted findings that do not have procedures yet */
+      if (!eid) { genBody.innerHTML = ""; return; }
       try {
         const json = await aiFetch(root.AI_ENDPOINTS.aiFindings(cid, { engagement_id: eid, limit: 300 }), { method: "GET" });
         const rows = aiExtractRows(json);
         const withProcs = rows.filter((f) => (f.procedure_ids || []).length);
         const pending = rows.filter((f) => !(f.procedure_ids || []).length &&
           ["accepted", "needs_evidence"].includes(String(f.review_status || "")));
-        const unreviewed = rows.filter((f) =>
-          String(f.review_status || "unreviewed") === "unreviewed").length;
-        const findingCell = (f) => `${aiEsc(f.title || "")}
-          <div class="text-xs text-slate-400 mt-1">${aiEsc(f.test_id || "?")} · ref …${aiEsc(String(f.finding_ref || "").slice(-12))} · run #${aiEsc(f.run_id ?? "?")}</div>`;
-        body.innerHTML = `
-          <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-            ${aiKpi("Findings with procedures", withProcs.length)}
-            ${aiKpi("Ready to generate", pending.length, "accepted findings without procedures")}
-            ${aiKpi("Awaiting your review", unreviewed, "accept them in the Findings screen to enable procedures")}
-          </div>
-          ${unreviewed ? `<div class="text-xs text-slate-500 mt-3 flex items-center gap-2 flex-wrap">
-            Findings stay out of procedure generation until a reviewer accepts them
-            (or marks them "needs evidence") — that happens on the Findings screen.
-            <button class="badge badge-slate" data-goto-findings>Open Findings screen</button>
-          </div>` : ""}
-          <div class="panel-title mt-4">Generated procedures</div>
+        genBody.innerHTML = `
+          <div class="panel-title">AI procedure suggestions (findings → planned procedures)</div>
           ${aiTable(["Finding", "Rating", "Procedure IDs", "Linked risk"],
             withProcs.map((f) => [
-              findingCell(f), aiBadge(f.risk_rating),
+              `${aiEsc(f.title || "")}<div class="text-xs text-slate-400 mt-1">${aiEsc(f.test_id || "?")} · ref …${aiEsc(String(f.finding_ref || "").slice(-12))}</div>`,
+              aiBadge(f.risk_rating),
               `#${(f.procedure_ids || []).join(", #")}`,
               f.audit_risk_id ? `#${aiEsc(f.audit_risk_id)}` : "--"
-            ]), { emptyMessage: "No procedures generated yet." })}
-          <div class="panel-title mt-6">Ready to generate</div>
+            ]), { emptyMessage: "No AI-generated procedures yet." })}
+          <div class="panel-title mt-4">Ready to generate</div>
           ${aiTable(["Finding", "Rating", "Status", "Action"],
             pending.map((f) => [
-              findingCell(f), aiBadge(f.risk_rating), aiStatusBadge(f.review_status),
+              `${aiEsc(f.title || "")}<div class="text-xs text-slate-400 mt-1">${aiEsc(f.test_id || "?")} · ref …${aiEsc(String(f.finding_ref || "").slice(-12))}</div>`,
+              aiBadge(f.risk_rating), aiStatusBadge(f.review_status),
               `<button class="badge badge-brand" data-gen="${aiEsc(f.id)}">Generate procedures</button>`
-            ]), { emptyMessage: "No accepted findings awaiting procedure generation — accept findings in the Findings screen first." })}
-        `;
-        body.querySelectorAll("[data-goto-findings]").forEach((btn) => {
-          btn.addEventListener("click", () => { window.location.hash = "screen=aar-ai-findings"; });
-        });
-        body.querySelectorAll("[data-gen]").forEach((btn) => {
+            ]), { emptyMessage: "No accepted findings awaiting procedure generation — accept findings on the Findings screen first (they stay out of procedure generation until reviewed)." })}`;
+        genBody.querySelectorAll("[data-gen]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             btn.disabled = true;
             try {
               await aiFetch(root.AI_ENDPOINTS.aiConvertProcedures(cid, btn.getAttribute("data-gen")), {
                 method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
               });
-              await load();
+              await renderBoard();
             } catch (err) { alert(err.message); btn.disabled = false; }
           });
         });
       } catch (err) {
-        body.innerHTML = aiErrorPanel(err?.message);
+        genBody.innerHTML = aiErrorPanel(err?.message);
       }
     }
-    await load();
+
+    async function renderBoard() {
+      if (!eid) { board.innerHTML = aiRequireEngagement(); genBody.innerHTML = ""; return; }
+      board.innerHTML = "Loading...";
+      try {
+        const fwj = await aiFetch(fwUrls().overview, { method: "GET" });
+        const f = fwj?.fieldwork || {};
+        const items = Array.isArray(f.procedures?.items) ? f.procedures.items : [];
+        const counts = f.procedures?.counts || {};
+        const total = f.procedures?.total || 0;
+        const done = (counts.completed || 0) + (counts.waived || 0);
+        const dev = Array.isArray(f.deviations?.items) ? f.deviations.items : [];
+        samples = Array.isArray(f.samples?.items) ? f.samples.items : [];
+        const gate = f.gate || {};
+        const stageNow = String(f.workflow_stage || "").toLowerCase();
+
+        const kpis = `
+          <div class="grid grid-cols-2 md:grid-cols-4 gap-4">
+            ${aiKpi("Planned procedures", total)}
+            ${aiKpi("Executed", done, `${counts.completed || 0} completed · ${counts.waived || 0} waived`)}
+            ${aiKpi("In progress", counts.in_progress || 0)}
+            ${aiKpi("Deviations logged", dev.length, "formal audit findings from testing")}
+          </div>`;
+
+        const sampleOpts = () => samples.map((s) =>
+          `<option value="${aiEsc(s.id)}">#${aiEsc(s.id)} · ${aiEsc(s.selection_method || "?")} (n=${aiEsc(s.sample_size ?? "?")})</option>`).join("");
+
+        const rowsHtml = items.map((it) => {
+          const src = it.source_finding;
+          const st = String(it.status || "").toLowerCase();
+          const sampleCell = `${it.sample_size ? `${aiEsc(it.sample_size)}${it.sample_method ? ` · ${aiEsc(it.sample_method)}` : ""}` : "--"}
+            ${samples.length ? `<div class="mt-1 flex gap-1"><select data-sample-for="${aiEsc(it.id)}" class="text-xs border border-slate-200 rounded px-1 py-0.5">${sampleOpts()}</select>
+            <button class="badge badge-slate" data-attach="${aiEsc(it.id)}">Attach</button></div>` : ""}`;
+          const actions = [];
+          if (st === "planned") actions.push(`<button class="badge badge-brand" data-act="start" data-pid="${aiEsc(it.id)}">Start</button>`);
+          if (!["completed", "waived"].includes(st)) actions.push(`<button class="badge badge-brand" data-act="complete" data-pid="${aiEsc(it.id)}">Complete</button>`);
+          if (!["completed", "waived"].includes(st)) actions.push(`<button class="badge badge-slate" data-act="waive" data-pid="${aiEsc(it.id)}">Waive</button>`);
+          actions.push(it.linked_working_paper_id
+            ? `<span class="badge badge-slate">WP #${aiEsc(it.linked_working_paper_id)}</span>`
+            : `<button class="badge badge-slate" data-act="workpaper" data-pid="${aiEsc(it.id)}">Workpaper</button>`);
+          return [
+            `${aiEsc(trunc(it.description, 90))}
+              ${src ? `<div class="text-xs text-slate-400 mt-1">from ${aiEsc(src.test_id || "finding")} ref ${aiEsc(src.finding_ref || "?")}</div>` : ""}`,
+            `${aiEsc(String(it.assertion || "").replace(/_/g, " "))}<div class="text-xs text-slate-400">${aiEsc(String(it.procedure_type || "").replace(/_/g, " "))}</div>`,
+            fwStatusBadge(it.status),
+            sampleCell,
+            it.result_summary_present ? `<span class="text-emerald-700">recorded</span>` : `<span class="text-slate-400">--</span>`,
+            `${it.evidence_count || 0} ev${(it.deviation_count || 0) ? ` · <span class="text-amber-700">${it.deviation_count} dev</span>` : ""}`,
+            actions.join(" ")
+          ];
+        });
+
+        const gateHtml = `
+          <div class="rounded-xl border ${gate.ready ? "border-emerald-200 bg-emerald-50" : "border-slate-200 bg-slate-50"} p-3" style="margin-top:0.75rem">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-semibold text-slate-700">Evidence review gate (fieldwork → evidence_review)</span>
+              <span class="badge ${gate.ready ? "badge-brand" : "badge-slate"}">${gate.ready ? "ready" : "in progress"}</span>
+              <span class="text-xs text-slate-500">stage: ${aiEsc(stageNow || "—")}</span>
+            </div>
+            ${Array.isArray(gate.missing) && gate.missing.length ? `<ul style="margin:0.4rem 0 0 1.25rem" class="text-sm text-amber-700">${gate.missing.map((m) => `<li>${aiEsc(String(m))}</li>`).join("")}</ul>` : `<div class="text-sm text-emerald-700" style="margin-top:0.3rem">All procedures executed and documented.</div>`}
+            <div class="flex flex-wrap gap-2" style="margin-top:0.5rem">
+              <button id="aiFwAdvanceBtn" class="badge badge-brand">Advance to evidence review</button>
+              <button id="aiFwRefresh" class="badge badge-slate">Refresh</button>
+            </div>
+            <div id="aiFwBoardMsg" class="text-xs text-slate-600" style="margin-top:0.4rem"></div>
+          </div>`;
+
+        board.innerHTML = `
+          ${kpis}
+          ${samples.length ? `<div class="text-xs text-slate-500 mt-2">AI sample sets: ${samples.map((s) => `#${aiEsc(s.id)} ${aiEsc(s.selection_method || "?")} (n=${aiEsc(s.sample_size ?? "?")})`).join(", ")} — attach them to procedures below, or manage them on the <a href="#screen=aar-ai-sampling" class="text-teal-700 hover:underline">Sampling screen</a>.</div>` : `<div class="text-xs text-slate-500 mt-2">No AI sample sets yet — build one on the <a href="#screen=aar-ai-sampling" class="text-teal-700 hover:underline">Sampling screen</a>, then attach it to a procedure.</div>`}
+          <div class="panel-title mt-4">Planned procedures</div>
+          ${aiTable(["Procedure", "Assertion / type", "Status", "Sample", "Result", "Evidence", "Actions"],
+            rowsHtml, { emptyMessage: "No procedures yet — generate the planning pack (Findings screen) or convert procedures from accepted findings below." })}
+          ${gateHtml}
+          <div class="panel-title mt-4">Deviations &amp; findings from testing</div>
+          ${aiTable(["Procedure", "Type", "Severity", "Description", "Status"],
+            dev.map((d) => [
+              d.procedure_id ? `#${aiEsc(d.procedure_id)}` : "--",
+              aiEsc(String(d.finding_type || "").replace(/_/g, " ")),
+              aiBadge(d.severity),
+              aiEsc(trunc(d.description, 140)),
+              aiEsc(String(d.status || "").replace(/_/g, " "))
+            ]), { emptyMessage: "No deviations logged so far — raise formal audit findings in the AAR Findings module as testing surfaces errors." })}`;
+
+        document.getElementById("aiFwRefresh")?.addEventListener("click", () => renderBoard());
+        document.getElementById("aiFwAdvanceBtn")?.addEventListener("click", async () => {
+          const m = document.getElementById("aiFwBoardMsg");
+          if (m) m.textContent = "Checking the fieldwork gate…";
+          try {
+            const res = await aiFetch(fwUrls().advance, { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
+            if (res?.ready) {
+              if (m) m.textContent = res?.already_advanced ? "Already at evidence review." : "Gate cleared — engagement advanced to evidence review.";
+              await renderBoard();
+            } else {
+              const missing = Array.isArray(res?.missing) ? res.missing : ["Unknown gate state."];
+              if (m) m.innerHTML = `<span class="text-amber-700">Not ready yet:</span><ul style="margin:0.25rem 0 0 1.25rem">${missing.map((x) => `<li>${aiEsc(String(x))}</li>`).join("")}</ul>`;
+            }
+          } catch (err) { if (m) m.textContent = err.message; }
+        });
+
+        board.querySelectorAll("[data-act]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const pid = btn.getAttribute("data-pid");
+            const act = btn.getAttribute("data-act");
+            const m = document.getElementById("aiFwBoardMsg");
+            try {
+              if (act === "start") {
+                await aiFetch(procUrl(pid, "status"), { method: "POST", body: JSON.stringify({ engagement_id: Number(eid), status: "in_progress" }) });
+              } else if (act === "complete") {
+                const summary = window.prompt(`Result summary for procedure #${pid} (required — what was done, what was found):`);
+                if (summary === null) return;
+                if (!summary.trim()) { alert("A result summary is required to complete a procedure."); return; }
+                await aiFetch(procUrl(pid, "status"), { method: "POST", body: JSON.stringify({ engagement_id: Number(eid), status: "completed", result_summary: summary }) });
+              } else if (act === "waive") {
+                const reason = window.prompt(`Waiver reason for procedure #${pid} (required):`);
+                if (reason === null) return;
+                if (!reason.trim()) { alert("A waiver reason is required."); return; }
+                await aiFetch(procUrl(pid, "status"), { method: "POST", body: JSON.stringify({ engagement_id: Number(eid), status: "waived", notes: reason }) });
+              } else if (act === "workpaper") {
+                const res = await aiFetch(procUrl(pid, "workpaper"), { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
+                if (m && res?.already_created) m.textContent = `Procedure #${pid} already has workpaper #${res.workpaper_id}.`;
+                else if (m) m.textContent = `Draft workpaper #${res?.workpaper_id} created and linked to procedure #${pid}.`;
+              }
+              await renderBoard();
+            } catch (err) { alert(err.message); }
+          });
+        });
+        board.querySelectorAll("[data-attach]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            const pid = btn.getAttribute("data-attach");
+            const sel = board.querySelector(`[data-sample-for="${CSS.escape(String(pid))}"]`);
+            const sid = sel ? sel.value : "";
+            if (!sid) { alert("Pick a sample set first."); return; }
+            try {
+              await aiFetch(procUrl(pid, "attach-sample"), { method: "POST", body: JSON.stringify({ engagement_id: Number(eid), sample_id: Number(sid) }) });
+              await renderBoard();
+            } catch (err) { alert(err.message); }
+          });
+        });
+      } catch (err) {
+        board.innerHTML = aiErrorPanel(err?.message);
+      }
+    }
+
+    await renderBoard();
+    await renderGenSection();
   }
 
   /* ─────────────────────────────────────────────────────────────────────────
