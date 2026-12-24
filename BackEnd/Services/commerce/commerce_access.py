@@ -40,36 +40,42 @@ logger = logging.getLogger("finsage.commerce")
 RETAIL_POS_MODES = {"retail"}
 
 
+
 def company_is_retail_commerce(company_row: dict | None) -> bool:
-    """True when the company qualifies for FinSage Commerce (retail only)."""
     if not company_row:
         return False
 
-    industry = str(company_row.get("industry") or "").strip().lower()
-    sub_industry = str(company_row.get("sub_industry") or "").strip().lower()
-    meta = company_row.get("meta") if isinstance(company_row.get("meta"), dict) else {}
-    profile = meta.get("industry_profile") if isinstance(meta.get("industry_profile"), dict) else {}
+    industry = str(
+        company_row.get("industry") or ""
+    ).strip().lower()
 
-    pos_mode = str(
-        profile.get("pos_mode")
-        or company_row.get("pos_mode")
-        or ""
+    sub_industry = str(
+        company_row.get("sub_industry") or ""
     ).strip().lower()
 
     return (
         "retail" in industry
+        or "retail" in sub_industry
         or "e-commerce" in industry
         or "e-commerce" in sub_industry
-        or "retail" in sub_industry
-        or pos_mode in RETAIL_POS_MODES
     )
-
 
 def fetch_company_row(company_id: int) -> dict | None:
     try:
         row = db_service.fetch_one(
             """
-            SELECT id, name, industry, sub_industry, currency, country, meta
+            SELECT
+                id,
+                name,
+                owner_user_id,
+                industry,
+                sub_industry,
+                currency,
+                country,
+                inventory_mode,
+                inventory_valuation,
+                industry_slug,
+                sub_industry_slug
             FROM public.companies
             WHERE id = %s
               AND is_active = TRUE
@@ -77,52 +83,33 @@ def fetch_company_row(company_id: int) -> dict | None:
             """,
             (int(company_id),),
         )
-        if row is None:
-            # Distinguish "row missing" from "row inactive" in the logs so
-            # a commerce_company_inactive 403 can be triaged from the
-            # server side without touching the database by hand.
-            try:
-                any_row = db_service.fetch_one(
-                    "SELECT id, name, is_active FROM public.companies WHERE id = %s LIMIT 1",
-                    (int(company_id),),
-                )
-                if any_row is None:
-                    logger.warning(
-                        "COMMERCE company lookup: id=%s does NOT exist in public.companies "
-                        "(stale session token, wrong environment or deleted company)",
-                        company_id,
-                    )
-                else:
-                    logger.warning(
-                        "COMMERCE company lookup: id=%s (%s) exists but is_active=%s — "
-                        "reactivate it in public.companies to unlock Commerce",
-                        company_id, any_row.get("name"), any_row.get("is_active"),
-                    )
-            except Exception:
-                logger.exception("fetch_company_row follow-up probe failed for company %s", company_id)
         return row
     except Exception:
-        logger.exception("fetch_company_row failed for company %s", company_id)
+        logger.exception(
+            "fetch_company_row failed for company %s",
+            company_id
+        )
         return None
 
 
-def fetch_user_companies(user_id: int) -> list[dict]:
-    """Active companies the FinSage user DIRECTLY belongs to.
 
-    company_users ⋈ companies, both sides required active. This is the
-    authoritative answer to "which company is this user actually in" —
-    far more trustworthy than whatever company id a (possibly stale)
-    session or URL carries.
-    """
+def fetch_user_companies(user_id: int) -> list[dict]:
     try:
         rows = db_service.fetch_all(
             """
-            SELECT c.id, c.name, c.industry, c.sub_industry, c.currency,
-                   c.country, c.meta,
-                   cu.role          AS membership_role,
-                   cu.is_primary    AS is_primary
+            SELECT
+                c.id,
+                c.name,
+                c.owner_user_id,
+                c.industry,
+                c.sub_industry,
+                c.currency,
+                c.country,
+                cu.role AS membership_role,
+                cu.is_primary AS is_primary
             FROM public.company_users cu
-            JOIN public.companies c ON c.id = cu.company_id
+            JOIN public.companies c
+                ON c.id = cu.company_id
             WHERE cu.user_id = %s
               AND cu.is_active = TRUE
               AND c.is_active = TRUE
@@ -132,9 +119,11 @@ def fetch_user_companies(user_id: int) -> list[dict]:
         )
         return rows or []
     except Exception:
-        logger.exception("fetch_user_companies failed for user %s", user_id)
+        logger.exception(
+            "fetch_user_companies failed for user %s",
+            user_id
+        )
         return []
-
 
 def resolve_user_company(user_id: int, requested_id: int) -> tuple[dict | None, int]:
     """Resolve the company a request should operate on.
@@ -355,7 +344,17 @@ def require_commerce_access(_f=None, *, permission: str | None = None):
                 )
 
             # 2) Commerce role — against the RESOLVED company
-            role = resolve_commerce_role(resolved_id, user_id, user.get("user_role") or user.get("role"))
+            role = resolve_commerce_role(
+                resolved_id,
+                user_id,
+                (
+                    "owner"
+                    if int(company.get("owner_user_id") or 0) == user_id
+                    else company.get("membership_role")
+                    or user.get("user_role")
+                    or user.get("role")
+                )
+            )
             if not role:
                 return _json_err(
                     "You do not have a FinSage Commerce role for this company.",
