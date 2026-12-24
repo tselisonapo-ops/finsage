@@ -102,7 +102,7 @@ ALLOWED_POS_EXTS = {".csv", ".xlsx", ".xls", ".pdf", ".png", ".jpg", ".jpeg", ".
 # ────────────────────────────────────────────────────────────────
 from BackEnd.Services import bootstrap_seed  # noqa: E402
 from BackEnd.Services.auth_service import (  # noqa: E402
-    login_user, refresh_session, clear_refresh_cookie,
+ clear_refresh_cookie,
 )
 from BackEnd.Services.company_context import get_company_context, get_dashboard_access, build_permissions, resolve_default_dashboard
 from BackEnd.Services.dashboard import validate_role_for_scope
