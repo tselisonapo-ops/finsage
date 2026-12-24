@@ -16,24 +16,55 @@ PROVIDER_REGISTRY = {
     "takealot": {
         "name": "Takealot",
         "region": "South Africa",
-        "description": "Takealot Seller API — South Africa's largest marketplace.",
-        "capabilities": ["orders", "listings", "inventory_push", "settlements"],
-        "auth_type": "api_key",
+        "description": "Takealot Seller API — South Africa's largest marketplace. "
+                       "Implemented against Takealot's documented Seller API v2 "
+                       "(sales, offers, stock) with a Marketplace API v1 probe.",
+        "capabilities": ["orders", "listings", "inventory_read", "price_push",
+                         "competitor_prices_manual"],
+        # Documented credentials (spec §4): the Seller API key minted in
+        # Seller Portal → API Integration → Seller API → Authentication
+        # identifies the seller by itself — no seller-id input required.
+        # The Marketplace API v1 Key ID/Secret pair is optional and only
+        # probed when supplied.
+        "auth_type": "seller_api_key",
         "credential_fields": [
-            {"key": "api_key", "label": "Seller API key", "secret": True,
-             "placeholder": "Paste your Takealot Seller API key"},
+            {"key": "seller_api_key", "label": "Seller API key", "secret": True,
+             "placeholder": "Seller Portal → API Integration → Seller API → Authentication"},
+            {"key": "key_id", "label": "Marketplace API key ID (optional)", "secret": False,
+             "placeholder": "Only if you also use the Marketplace API"},
+            {"key": "key_secret", "label": "Marketplace API key secret (optional)", "secret": True,
+             "placeholder": "Marketplace API Key Secret"},
         ],
-        "webhooks": True,
-        "webhook_events": ["order.created", "order.updated", "offer.updated"],
-        "intervals": {"orders": 5, "inventory_push": 5, "products": 30},
-        "supports_settlements": True,
+        # Setup instructions shown by the connection wizard (spec §4 step 6).
+        "setup_help": [
+            "Log in to the Takealot Seller Portal (seller.takealot.com).",
+            "Open API Integration → Seller API.",
+            "Under Authentication, generate an API key and copy it fully.",
+            "Paste only the API key here — never your portal username or password.",
+        ],
+        "doc_urls": [
+            "https://seller-api.takealot.com/api-docs/",
+            "https://seller.takealot.com/api/seller-api",
+            "https://marketplace-api.takealot.com/v1/docs",
+        ],
+        # Takealot documents NO webhooks → controlled polling only (spec §7).
+        "webhooks": False,
+        "webhook_events": [],
+        "intervals": {"orders": 15, "inventory_read": 60, "products": 60, "reprice": 15},
+        # No documented settlements/payout endpoint: fee amounts arrive via
+        # FinSage's expected-fee engine + reconciliation, not a statement feed.
+        "supports_settlements": False,
+        # Read-only inventory first (spec §8): stock push is a controlled
+        # opt-in feature, disabled by default on every channel.
+        "stock_push_default": False,
         "phase": 4,
     },
     "shopify": {
         "name": "Shopify",
         "region": "Global",
         "description": "Shopify Admin API — storefront, products, orders and refunds.",
-        "capabilities": ["orders", "listings", "inventory_push", "products"],
+        "capabilities": ["orders", "listings", "inventory_push", "products",
+                         "price_push"],
         "auth_type": "access_token",
         "credential_fields": [
             {"key": "store_domain", "label": "Store domain", "secret": False,
@@ -43,7 +74,7 @@ PROVIDER_REGISTRY = {
         ],
         "webhooks": True,
         "webhook_events": ["order.created", "order.updated", "product.updated"],
-        "intervals": {"orders": 5, "inventory_push": 5, "products": 30},
+        "intervals": {"orders": 5, "inventory_push": 5, "products": 30, "reprice": 15},
         "supports_settlements": False,
         "phase": 4,
     },
@@ -51,7 +82,7 @@ PROVIDER_REGISTRY = {
         "name": "WooCommerce",
         "region": "Global (self-hosted)",
         "description": "WooCommerce REST API — self-hosted storefront integration.",
-        "capabilities": ["orders", "listings", "inventory_push"],
+        "capabilities": ["orders", "listings", "inventory_push", "price_push"],
         "auth_type": "consumer_key",
         "credential_fields": [
             {"key": "store_url", "label": "Store URL", "secret": False,
@@ -63,7 +94,7 @@ PROVIDER_REGISTRY = {
         ],
         "webhooks": True,
         "webhook_events": ["order.created", "order.updated"],
-        "intervals": {"orders": 5, "inventory_push": 5, "products": 30},
+        "intervals": {"orders": 5, "inventory_push": 5, "products": 30, "reprice": 15},
         "supports_settlements": False,
         "phase": 4,
     },
@@ -83,7 +114,7 @@ PROVIDER_REGISTRY = {
         ],
         "webhooks": False,
         "webhook_events": [],
-        "intervals": {"orders": 15, "inventory_push": 15, "products": 60},
+        "intervals": {"orders": 15, "inventory_push": 15, "products": 60, "reprice": 60},
         "supports_settlements": True,
         "phase": 7,
     },
@@ -99,7 +130,7 @@ PROVIDER_REGISTRY = {
         ],
         "webhooks": False,
         "webhook_events": [],
-        "intervals": {"orders": 15, "inventory_push": 15, "products": 60},
+        "intervals": {"orders": 15, "inventory_push": 15, "products": 60, "reprice": 60},
         "supports_settlements": False,
         "phase": 7,
     },
@@ -115,7 +146,7 @@ PROVIDER_REGISTRY = {
         ],
         "webhooks": False,
         "webhook_events": [],
-        "intervals": {"orders": 15, "inventory_push": 15, "products": 60},
+        "intervals": {"orders": 15, "inventory_push": 15, "products": 60, "reprice": 60},
         "supports_settlements": False,
         "phase": 7,
     },
@@ -138,6 +169,9 @@ def registry_for_frontend() -> list[dict]:
             "capabilities": meta["capabilities"],
             "auth_type": meta["auth_type"],
             "credential_fields": meta["credential_fields"],
+            "setup_help": meta.get("setup_help") or [],
+            "doc_urls": meta.get("doc_urls") or [],
+            "stock_push_default": meta.get("stock_push_default", True),
             "webhooks": meta["webhooks"],
             "webhook_events": meta["webhook_events"],
             "intervals": meta["intervals"],

@@ -277,6 +277,116 @@ export const commerceApi = {
     return getJson(`${base()}/settlements`);
   },
 
+  // ── Phase 6 — Financial integration ────────────────────────
+  financeOverview() {
+    return getJson(`${base()}/finance/overview`);
+  },
+
+  fees({ days = 30 } = {}) {
+    return getJson(`${base()}/fees?days=${days}`);
+  },
+
+  feeEvents({ q = "", fee_type = "", status = "" } = {}) {
+    const qs = new URLSearchParams();
+    if (q) qs.set("q", q);
+    if (fee_type) qs.set("fee_type", fee_type);
+    if (status) qs.set("status", status);
+    return getJson(`${base()}/fees/events?${qs.toString()}`);
+  },
+
+  recomputeFees() {
+    return postJson(`${base()}/fees/recompute`, {});
+  },
+
+  importSettlement(payload) {
+    return postJson(`${base()}/settlements/import`, payload);
+  },
+
+  settlementDetail(settlementId) {
+    return getJson(`${base()}/settlements/${encodeURIComponent(settlementId)}/detail`);
+  },
+
+  reconcileSettlement(settlementId) {
+    return postJson(`${base()}/settlements/${encodeURIComponent(settlementId)}/reconcile`, {});
+  },
+
+  approveSettlement(settlementId, memo = "") {
+    return postJson(`${base()}/settlements/${encodeURIComponent(settlementId)}/approve`,
+      { memo });
+  },
+
+  reconciliationExceptions(status = "open") {
+    return getJson(`${base()}/reconciliation/exceptions?status=${encodeURIComponent(status)}`);
+  },
+
+  resolveException(exceptionId, payload) {
+    return postJson(
+      `${base()}/reconciliation/exceptions/${encodeURIComponent(exceptionId)}/resolve`,
+      payload,
+    );
+  },
+
+  glMappings() {
+    return getJson(`${base()}/gl/mappings`);
+  },
+
+  updateGlMapping(payload) {
+    return patchJson(`${base()}/gl/mappings`, payload);
+  },
+
+  glJournals() {
+    return getJson(`${base()}/gl/journals`);
+  },
+
+  glJournalDetail(journalId) {
+    return getJson(`${base()}/gl/journals/${encodeURIComponent(journalId)}`);
+  },
+
+  profitability({ days = 30 } = {}) {
+    return getJson(`${base()}/analytics/profitability?days=${days}`);
+  },
+
+  // ── Phase 6 — Competitive repricing ────────────────────────
+  repricingDashboard() {
+    return getJson(`${base()}/pricing/dashboard`);
+  },
+
+  repriceRules() {
+    return getJson(`${base()}/pricing/reprice-rules`);
+  },
+
+  createRepriceRule(payload) {
+    return postJson(`${base()}/pricing/reprice-rules`, payload);
+  },
+
+  updateRepriceRule(ruleId, payload) {
+    return patchJson(`${base()}/pricing/reprice-rules/${encodeURIComponent(ruleId)}`, payload);
+  },
+
+  deleteRepriceRule(ruleId) {
+    return apiFetch(`${base()}/pricing/reprice-rules/${encodeURIComponent(ruleId)}`,
+      { method: "DELETE" });
+  },
+
+  competitorWatch(q = "") {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : "";
+    return getJson(`${base()}/pricing/competitors${qs}`);
+  },
+
+  competitorOffers(sku = "") {
+    const qs = sku ? `?sku=${encodeURIComponent(sku)}` : "";
+    return getJson(`${base()}/pricing/competitor-offers${qs}`);
+  },
+
+  runRepricingScan(channelId = null) {
+    return postJson(`${base()}/pricing/reprice/run`,
+      channelId ? { channel_id: channelId } : {});
+  },
+
+  repriceEvents() {
+    return getJson(`${base()}/pricing/reprice/events`);
+  },
+
   // ── Analytics ──────────────────────────────────────────────
   analytics() {
     return getJson(`${base()}/analytics/overview`);

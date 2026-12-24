@@ -40,7 +40,10 @@ export function Channels() {
   async function syncNow(conn) {
     setSyncing(conn.id);
     try {
-      const res = await commerceApi.syncConnection(conn.id, ["orders", "inventory"]);
+      // Run the connection's own selected modules (spec §4 step 12);
+      // fall back to the engine default for older connections.
+      const ops = conn.sync_modules?.length ? conn.sync_modules : ["orders", "inventory"];
+      const res = await commerceApi.syncConnection(conn.id, ops);
       toast(`${conn.provider} synchronisation queued (job #${res.sync_job_id})`, "ok");
       setTimeout(reload, 1500);
     } catch (err) {
@@ -380,11 +383,28 @@ function ReconcileDrawer({ target, onClose }) {
 }
 
 // ── Connection wizard ────────────────────────────────────────────
+// Sync modules the wizard can offer, mapped to the connector engine's
+// operations. A module is only shown when the provider's registry entry
+// declares the capability — nothing is offered that the connector
+// cannot honestly deliver (Takealot connector spec §4 step 12).
+const SYNC_MODULES = [
+  { key: "orders", label: "Orders & sales import", cap: "orders" },
+  { key: "products", label: "Listings / offers sync", cap: "listings" },
+  { key: "inventory", label: "Inventory sync (read-only by default)", cap: "inventory_read" },
+  { key: "reprice", label: "Competitive repricing", cap: "price_push" },
+  { key: "settlements", label: "Settlement statement imports", cap: "settlements" },
+];
+// Providers whose registry says inventory_push (Shopify/WooCommerce)
+// default to stock push; read-only-first providers (Takealot) don't.
+const LEGACY_PUSH_CAPS = ["inventory_push"];
+
 function ConnectWizard({ open, onClose, onDone }) {
   const [step, setStep] = useState(0);
   const [provider, setProvider] = useState(null);
   const [sellerName, setSellerName] = useState("");
   const [credValues, setCredValues] = useState({});
+  const [modules, setModules] = useState(["orders", "inventory"]);
+  const [stockPush, setStockPush] = useState(false);
   const [busy, setBusy] = useState(false);
   const registry = useAsync(() => commerceApi.connectorRegistry(), [open]);
 
@@ -397,9 +417,18 @@ function ConnectWizard({ open, onClose, onDone }) {
     [registry.data]
   );
 
+  function pickProvider(p) {
+    setProvider(p);
+    const caps = p.capabilities || [];
+    const offered = SYNC_MODULES.filter((m) => caps.includes(m.cap)).map((m) => m.key);
+    setModules(offered.includes("orders") ? offered : [...offered, "orders"]);
+    const pushesStock = LEGACY_PUSH_CAPS.some((c) => caps.includes(c));
+    setStockPush(pushesStock);
+  }
+
   function reset() {
     setStep(0); setProvider(null); setSellerName(""); setCredValues({});
-    setBusy(false);
+    setModules(["orders", "inventory"]); setStockPush(false); setBusy(false);
   }
 
   async function finish() {
@@ -409,6 +438,8 @@ function ConnectWizard({ open, onClose, onDone }) {
         provider: provider.id,
         seller_name: sellerName,
         credentials: credValues,
+        sync_modules: modules,
+        stock_push_enabled: stockPush,
       });
       const v = res.validation || {};
       if (res.status === "connected" && v.ok) {
@@ -429,6 +460,14 @@ function ConnectWizard({ open, onClose, onDone }) {
   const credComplete = credFields.every(
     (f) => String(credValues[f.key] || "").trim().length > 0
   );
+  const offeredModules = SYNC_MODULES.filter(
+    (m) => (provider?.capabilities || []).includes(m.cap)
+  );
+  const invCap = (provider?.capabilities || []).includes("inventory_push");
+
+  function toggleModule(key) {
+    setModules((m) => (m.includes(key) ? m.filter((x) => x !== key) : [...m, key]));
+  }
 
   return (
     <Modal
@@ -462,7 +501,7 @@ function ConnectWizard({ open, onClose, onDone }) {
           {(registry.loading ? [] : [...available, ...upcoming]).map((p) => (
             <div
               key={p.id}
-              onClick={() => p.phase === 4 && setProvider(p)}
+              onClick={() => p.phase === 4 && pickProvider(p)}
               className="channel-row"
               style={{
                 padding: "12px 14px", borderRadius: 12,
@@ -498,6 +537,30 @@ function ConnectWizard({ open, onClose, onDone }) {
       )}
       {step === 2 && provider && (
         <>
+          {(provider.setup_help || []).length > 0 && (
+            <div style={{
+              background: "rgba(35,136,255,0.06)", border: "1px solid rgba(35,136,255,0.35)",
+              borderRadius: 12, padding: "11px 14px", marginBottom: 14, fontSize: 12.5,
+              color: "var(--muted)", lineHeight: 1.65,
+            }}>
+              <b style={{ color: "var(--text)", fontSize: 12.5 }}>Where to get your {provider.name} credentials</b>
+              <ol style={{ margin: "7px 0 4px", paddingLeft: 20 }}>
+                {provider.setup_help.map((h) => <li key={h}>{h}</li>)}
+              </ol>
+              FinSage only ever asks for the API key — never your portal
+              username or password.
+              {(provider.doc_urls || []).length > 0 && (
+                <div style={{ marginTop: 7, display: "flex", flexWrap: "wrap", gap: 8 }}>
+                  {provider.doc_urls.map((u) => (
+                    <a key={u} href={u} target="_blank" rel="noreferrer"
+                       style={{ color: "var(--blue)", fontSize: 11.5, wordBreak: "break-all" }}>
+                      {u.replace(/^https:\/\//, "").replace(/\/$/, "")}
+                    </a>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
           {credFields.map((f) => (
             <div key={f.key}>
               <label className="form-label">{f.label}{f.secret ? " (stored encrypted)" : ""}</label>
@@ -523,11 +586,28 @@ function ConnectWizard({ open, onClose, onDone }) {
             <b style={{ color: "var(--text)" }}>{provider.name}</b> will be
             connected for seller account <b style={{ color: "var(--text)" }}>{sellerName}</b>.
           </p>
+          <p style={{ margin: "10px 0 4px" }}><b style={{ color: "var(--text)" }}>Synchronization modules</b></p>
+          <div style={{ display: "grid", gap: 7, margin: "4px 0 12px" }}>
+            {offeredModules.map((m) => (
+              <label key={m.key} style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 12.5, cursor: "pointer" }}>
+                <input type="checkbox" checked={modules.includes(m.key)}
+                       onChange={() => toggleModule(m.key)} />
+                {m.label}
+              </label>
+            ))}
+          </div>
+          <label style={{ display: "flex", alignItems: "center", gap: 9, fontSize: 12.5, cursor: "pointer", marginBottom: 12 }}>
+            <input type="checkbox" checked={stockPush} onChange={(e) => setStockPush(e.target.checked)} />
+            Push our available-to-sell stock to {provider.name}
+            {!invCap && " (controlled opt-in — off by default)"}
+          </label>
           <ul style={{ paddingLeft: 20, margin: "8px 0" }}>
-            <li>Initial order import: last 30 days, then every {provider.intervals?.orders || 5} minutes</li>
-            <li>Inventory push: available-to-sell every {provider.intervals?.inventory_push || 5} minutes</li>
-            <li>Listings sync: every {provider.intervals?.products || 30} minutes</li>
-            <li>{provider.webhooks ? `Webhooks enabled (${(provider.webhook_events || []).join(", ")})` : "Webhooks: not supported by this provider"}</li>
+            <li>Initial order import: last 30 days, then every {provider.intervals?.orders || 15} minutes</li>
+            <li>{invCap
+              ? `Inventory push: available-to-sell every ${provider.intervals?.inventory_push || 5} minutes (stock push ${stockPush ? "on" : "off"})`
+              : "Inventory: read-only import of the marketplace's stock counts — nothing is pushed until you enable stock push"}</li>
+            <li>Listings sync: every {provider.intervals?.products || 60} minutes</li>
+            <li>{provider.webhooks ? `Webhooks enabled (${(provider.webhook_events || []).join(", ")})` : "Webhooks: not offered by this platform — controlled polling only"}</li>
             <li>Settlement imports: {provider.supports_settlements ? "supported" : "not exposed by this platform"}</li>
           </ul>
           <p style={{ marginBottom: 0 }}>

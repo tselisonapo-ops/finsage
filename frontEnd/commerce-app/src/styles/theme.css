@@ -483,11 +483,14 @@ select.field { appearance: none; cursor: pointer; padding-right: 30px;
 .modal-overlay {
   position: fixed; inset: 0; background: rgba(4, 10, 18, 0.65);
   backdrop-filter: blur(4px);
-  z-index: 100; display: flex; align-items: center; justify-content: center;
-  padding: 22px; animation: fadeIn 0.2s var(--ease);
+  z-index: 100; display: flex; align-items: flex-start; justify-content: center;
+  overflow-y: auto;                      /* tall cards scroll with the page */
+  padding: clamp(12px, 4vh, 36px) 22px; animation: fadeIn 0.2s var(--ease);
 }
 .modal-card {
-  width: min(560px, 94vw); max-height: 90vh; overflow-y: auto;
+  width: min(560px, 94vw); max-height: calc(100vh - clamp(24px, 8vh, 72px));
+  overflow-y: auto;
+  margin: auto;                          /* recenters short cards */
   background: linear-gradient(170deg, #0f2136, #0a1828);
   border: 1px solid var(--line); border-radius: 17px;
   box-shadow: var(--shadow-pop);

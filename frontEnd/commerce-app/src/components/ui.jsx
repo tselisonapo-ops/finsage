@@ -1,6 +1,7 @@
 /** ui.jsx — Commerce UI primitives (dark design system). */
 
 import { useEffect, useRef, useState, useCallback } from "react";
+import { createPortal } from "react-dom";
 import { X, Search, Inbox, CheckCircle2, AlertTriangle, XCircle, Info } from "lucide-react";
 import { statusVariant } from "../utils/format.js";
 
@@ -191,6 +192,12 @@ export function Drawer({ open, onClose, title, sub, children, footer }) {
 }
 
 // ── Modal ───────────────────────────────────────────────────────
+// Rendered through a portal to document.body: position:fixed anchors to
+// the VIEWPORT, never to a transformed/scrolled ancestor — so the card
+// can never be pushed above the top edge (which used to hide the first
+// provider rows in the connection wizard). The overlay itself scrolls
+// and the card is top-anchored with a safe margin, so tall content
+// always starts below the header and scrolls inside the card.
 export function Modal({ open, onClose, title, sub, children, footer, size = "" }) {
   useEffect(() => {
     if (!open) return;
@@ -200,7 +207,7 @@ export function Modal({ open, onClose, title, sub, children, footer, size = "" }
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
+  return createPortal(
     <div className="modal-overlay" onClick={(e) => e.target === e.currentTarget && onClose?.()}>
       <div className={`modal-card ${size}`}>
         <div className="modal-head">
@@ -215,7 +222,8 @@ export function Modal({ open, onClose, title, sub, children, footer, size = "" }
         <div className="modal-body">{children}</div>
         {footer && <div className="modal-foot">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   );
 }
 

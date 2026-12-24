@@ -122,6 +122,13 @@ def _connection_row(company_id: int, channel: dict) -> dict:
         "capabilities": meta.get("capabilities") or [],
         "auto_sync": bool(channel.get("auto_sync")),
         "webhooks": bool(meta.get("webhooks")),
+        # Takealot connector spec (§4/§8): selected sync modules, the
+        # controlled stock-push opt-in and the last successful
+        # verification stamp are surfaced to the connection UI.
+        "sync_modules": ([m for m in str(channel.get("sync_modules") or "").split(",") if m.strip()]
+                         or (["orders", "inventory"] if channel.get("sync_modules") is None else [])),
+        "stock_push_enabled": bool(channel.get("stock_push_enabled")),
+        "last_verified_at": channel.get("last_verified_at"),
         "credential_preview": preview,
         "credential_updated_at": channel.get("credential_updated_at"),
         "last_synced_at": channel.get("last_synced_at"),
@@ -187,6 +194,23 @@ def connections_create(company_id):
     schema = f"company_{int(company_id)}"
     user = getattr(g, "current_user", {}) or {}
 
+    # Customer-selected synchronization modules (spec §4 step 12).
+    modules = [str(m).strip() for m in (payload.get("sync_modules") or
+                                        ["orders", "inventory"]) if str(m).strip()]
+    # Map wizard module names onto engine operations; unknown ones are
+    # dropped rather than trusted.
+    MODULE_TO_OPERATION = {"orders": "orders", "sales": "orders",
+                           "listings": "products", "products": "products",
+                           "inventory": "inventory", "reprice": "reprice",
+                           "settlements": "settlements"}
+    modules = [MODULE_TO_OPERATION.get(m, "") for m in modules]
+    modules = [m for m in modules if m]
+
+    # Controlled stock push (spec §8): opt-in only, and only for
+    # providers whose registry entry allows it at all.
+    stock_push_default = bool(meta.get("stock_push_default", True))
+    stock_push_enabled = bool(payload.get("stock_push_enabled", stock_push_default))
+
     # 1) Store credentials encrypted — vault reference + masked preview only.
     stored = credential_vault.put_credentials(int(company_id), credentials)
 
@@ -196,13 +220,15 @@ def connections_create(company_id):
         INSERT INTO {schema}.commerce_channels
             (provider, seller_name, status, credential_vault_ref,
              credential_preview, webhook_secret, environment,
+             sync_modules, stock_push_enabled,
              credential_updated_at, created_by)
-        VALUES (%s, %s, 'pending', %s, %s, %s, %s, NOW(), %s)
+        VALUES (%s, %s, 'pending', %s, %s, %s, %s, %s, %s, NOW(), %s)
         RETURNING id
         """,
         (provider, seller_name, stored["vault_ref"],
          json.dumps(stored["preview"]), _generate_webhook_secret(),
-         "provider_sandbox", int(user.get("id") or 0) or None),
+         "provider_sandbox", ",".join(modules) or None,
+         stock_push_enabled, int(user.get("id") or 0) or None),
     )
     channel_id = int((row or {}).get("id") or 0)
 
@@ -227,11 +253,13 @@ def connections_create(company_id):
         UPDATE {schema}.commerce_channels
         SET status = %s, last_error = %s, last_sync_status = %s,
             next_sync_at = NOW(),
+            last_verified_at = CASE WHEN %s THEN NOW() ELSE last_verified_at END,
             webhook_secret = COALESCE(webhook_secret, %s)
         WHERE company_id = %s AND id = %s
         """,
         (status, last_error, "success" if check.get("ok") else "failed",
-         _generate_webhook_secret(), int(company_id), channel_id),
+         bool(check.get("ok")), _generate_webhook_secret(),
+         int(company_id), channel_id),
     )
 
     _audit(company_id, "connection.create", "commerce_channel", channel_id,
@@ -271,6 +299,15 @@ def connections_update(company_id, channel_id):
     if "seller_name" in payload:
         updates.append("seller_name = %s")
         params.append(str(payload["seller_name"] or ""))
+    if "sync_modules" in payload:
+        modules = [str(m).strip() for m in (payload.get("sync_modules") or [])
+                   if str(m).strip()]
+        updates.append("sync_modules = %s")
+        params.append(",".join(modules) or None)
+    if "stock_push_enabled" in payload:
+        # Controlled opt-in only (spec §8) — never enabled implicitly.
+        updates.append("stock_push_enabled = %s")
+        params.append(bool(payload["stock_push_enabled"]))
     if not updates:
         return jsonify({"ok": False, "error": "nothing to update"}), 400
     params += [int(company_id), int(channel_id)]
@@ -316,10 +353,12 @@ def connections_test(company_id, channel_id):
     db_service.execute_sql(
         f"""
         UPDATE {schema}.commerce_channels
-        SET last_sync_status = %s
+        SET last_sync_status = %s,
+            last_verified_at = CASE WHEN %s THEN NOW() ELSE last_verified_at END
         WHERE company_id = %s AND id = %s
         """,
-        ("success" if check.get("ok") else "failed", int(company_id), int(channel_id)),
+        ("success" if check.get("ok") else "failed",
+         bool(check.get("ok")), int(company_id), int(channel_id)),
     )
     _audit(company_id, "connection.test", "commerce_channel", channel_id, check)
     return jsonify({"ok": True, "validation": check})

@@ -49,10 +49,14 @@ class BaseConnector:
     provider = "base"
     display_name = "Base"
 
-    def __init__(self, credentials: dict, api_base: str, timeout: int = 20):
+    def __init__(self, credentials: dict, api_base: str, timeout: int = 20,
+                 options: dict | None = None):
         self.credentials = dict(credentials or {})
         self.api_base = str(api_base or "").rstrip("/")
         self.timeout = timeout
+        # Per-channel connector options (e.g. stock_push_enabled) —
+        # adapters that support controlled writes read them here.
+        self.options = dict(options or {})
 
     # ── HTTP helper ──────────────────────────────────────────────
     def _request(self, method: str, path: str, *, params=None, json_body=None,
@@ -110,3 +114,17 @@ class BaseConnector:
     def fetch_settlements(self, since_iso: str | None = None) -> list[dict]:
         """Canonical settlement batches (providers that expose financials)."""
         return []  # not every provider exposes settlements
+
+    def fetch_competitor_offers(self) -> list[dict]:
+        """Competitive price feed: other sellers' offers for OUR listings
+        on this platform (repricing engine input). Each item:
+            {competitor_offer_id, competitor_name, sku, title, price, url}
+        Providers without a public competitor feed return [] — repricing
+        then relies on manually imported competitor prices."""
+        return []
+
+    def update_price(self, items: list[dict]) -> dict:
+        """Push channel prices: [{external_product_id, sku, price}].
+        Returns {'updated': n, 'failed': n, 'errors': [...]}."""
+        raise ConnectorError(
+            f"{self.provider}: price updates are not supported by this connector")

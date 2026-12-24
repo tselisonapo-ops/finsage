@@ -94,6 +94,16 @@ def ensure_connector_schema(db_service, company_id: int) -> bool:
         f"ALTER TABLE {schema}.commerce_channels ADD COLUMN next_retry_at TIMESTAMPTZ NULL",
         f"ALTER TABLE {schema}.commerce_channels ADD COLUMN next_sync_at TIMESTAMPTZ NULL",
         f"ALTER TABLE {schema}.commerce_channels ADD COLUMN credential_updated_at TIMESTAMPTZ NULL",
+        # Takealot connector spec (§4/§8): customer-selected sync modules,
+        # last successful verification stamp, and the controlled stock-push
+        # opt-in (read-only inventory by default).
+        f"ALTER TABLE {schema}.commerce_channels ADD COLUMN sync_modules TEXT NULL",
+        f"ALTER TABLE {schema}.commerce_channels ADD COLUMN last_verified_at TIMESTAMPTZ NULL",
+        f"ALTER TABLE {schema}.commerce_channels ADD COLUMN stock_push_enabled BOOLEAN NOT NULL DEFAULT FALSE",
+        # Marketplace-side stock mirror on channel listings (read-only
+        # inventory sync, spec §8): the provider's own stock picture,
+        # stored next to — never instead of — FinSage's ledger stock.
+        f"ALTER TABLE {schema}.commerce_channel_listings ADD COLUMN external_stock INT NULL",
     ]
 
     try:

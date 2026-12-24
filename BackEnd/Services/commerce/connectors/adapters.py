@@ -4,12 +4,11 @@ Marketplace adapters (Phase 4: Takealot, Shopify, WooCommerce — Phase 7:
 Amazon, SHEIN, Makro).
 
 Each adapter implements the BaseConnector contract against its provider
-API surface:
+API surface. Takealot delegates to the dedicated connectors/takealot/
+package, which implements ONLY documented endpoints (Seller API v2 +
+a Marketplace API v1 probe); see that package for the source-recorded
+endpoint map.
 
-    Takealot     GET  /seller/orders          Bearer <seller api key>
-                 GET  /seller/offers
-                 POST /seller/offer-stock
-                 GET  /seller/settlements
     Shopify      GET  /admin/api/orders.json  X-Shopify-Access-Token
                  GET  /admin/api/products.json
                  PUT  /admin/api/variants/<id>.json
@@ -53,85 +52,157 @@ def _iso(value) -> str | None:
 
 
 # ════════════════════════════════════════════════════════════════
-# Takealot (Seller API)
+# Takealot — delegates to the dedicated connector package
+# (connectors/takealot/) which implements ONLY documented endpoints:
+#
+#   Seller API v2   GET  /{v}/sales, /{v}/sales/orders (start_date +
+#                        end_date required; page_number/page_size ≤ 100)
+#                        Authorization: <Seller Portal API key>
+#                   GET  /{v}/offers   (V2Offers, page_summary envelope)
+#                   PATCH /v2/offers/offer/{identifier}
+#                        (documented writable: selling_price, rrp,
+#                         leadtime_days, leadtime_stock, status)
+#   Marketplace v1  GET /offers (Basic auth Key ID/Secret) — probe only
+#
+# Fee/payout fields are NOT documented by Takealot: imported orders
+# carry fees=None for the expected-fee engine to classify (never
+# invented). Competitor feed: no documented endpoint — returns [] in
+# production; the embedded provider sandbox attaches extra data for the
+# repricing demo. Webhooks: none documented → polling only.
 # ════════════════════════════════════════════════════════════════
 class TakealotConnector(BaseConnector):
     provider = "takealot"
     display_name = "Takealot"
 
-    def _auth(self):
-        key = self.credentials.get("api_key") or ""
-        if not key:
-            raise ConnectorError("takealot: no API key configured")
-        return f"Bearer {key}"
+    def __init__(self, credentials: dict, api_base: str, timeout: int = 20,
+                 options: dict | None = None):
+        super().__init__(credentials, api_base, timeout=timeout)
+        # api_base is IGNORED for takealot: the documented surfaces come
+        # from the Takealot package (real bases, or the embedded sandbox
+        # when FINSAGE_PROVIDER_API_BASE is set).
+        self.options = dict(options or {})
+        from BackEnd.Services.commerce.connectors.takealot.sync import TakealotSync
+        self._api = TakealotSync(credentials, timeout=timeout)
+        self._client = self._api.client
 
+    def _err(self, exc: Exception) -> ConnectorError:
+        return ConnectorError(f"takealot: {exc}")
+
+    # ── verification (both surfaces, per-surface results) ───────
     def validate_credentials(self) -> dict:
-        data = self._request("GET", "/seller/offers", auth_header=self._auth())
-        offers = data.get("offers") or []
-        return {"ok": True, "detail": f"{len(offers)} offers visible",
-                "account": data.get("seller_account") or "seller account"}
+        try:
+            result = self._api_client_verify()
+        except Exception as exc:
+            raise self._err(exc) from exc
+        if not result.get("ok"):
+            raise self._err(result.get("detail") or "credential verification failed")
+        return {"ok": True, "detail": result.get("detail"),
+                "account": result.get("account"),
+                "surfaces": result.get("surfaces")}
 
+    def _api_client_verify(self) -> dict:
+        from BackEnd.Services.commerce.connectors.takealot.auth import verify_connection
+        return verify_connection(self.credentials)
+
+    # ── orders / sales ──────────────────────────────────────────
     def fetch_orders(self, since_iso=None) -> list[dict]:
-        params = {}
-        if since_iso:
-            params["since"] = since_iso
-        data = self._request("GET", "/seller/orders", params=params,
-                             auth_header=self._auth())
+        """Incremental: start_date = last sync checkpoint (or 30 days),
+        end_date = today. Sale rows grouped into canonical orders;
+        idempotency is enforced by the sync runner on external refs."""
+        try:
+            start = (since_iso or "").split("T")[0] if since_iso else None
+            if not start:
+                start = (_dt.date.today() - _dt.timedelta(days=30)).isoformat()
+            end = _dt.date.today().isoformat()
+            return self._api.sales.orders(start_date=start, end_date=end)
+        except Exception as exc:
+            raise self._err(exc) from exc
+
+    # ── listings / offers ───────────────────────────────────────
+    def fetch_listings(self) -> list[dict]:
+        try:
+            return self._api.offers.list_offers()
+        except Exception as exc:
+            raise self._err(exc) from exc
+
+    def fetch_competitor_offers(self) -> list[dict]:
+        """No documented competitor-offer endpoint → [] in production
+        (repricing falls back to manually imported competitor prices).
+        In the hosted prototype the sandbox attaches an extra,
+        clearly-sandbox-only 'competitors' block on offers which we pass
+        through so the Phase 6 repricing engine stays demonstrable."""
+        try:
+            listings = self._api.offers.list_offers()
+        except Exception as exc:
+            raise self._err(exc) from exc
         out = []
-        for o in data.get("orders") or []:
-            out.append({
-                "external_order_ref": o.get("order_id"),
-                "provider": "takealot",
-                "customer_name": o.get("customer_name"),
-                "customer_email": o.get("customer_email"),
-                "destination": o.get("destination"),
-                "currency": o.get("currency") or "ZAR",
-                "total": float(o.get("total") or 0),
-                "fees": float(o.get("fulfilment_fee") or 0) + float(o.get("commission") or 0),
-                "net": float(o.get("payout") or 0),
-                "status": _norm_status(o.get("status")),
-                "fulfilment_status": o.get("fulfilment_status") or "Awaiting fulfilment",
-                "external_created_at": _iso(o.get("created_at")),
-                "items": [
-                    {"sku": it.get("offer_id") or it.get("sku"),
-                     "name": it.get("title"),
-                     "qty": int(it.get("qty") or 0),
-                     "unit_price": float(it.get("unit_price") or 0),
-                     "line_total": float(it.get("line_total") or 0)}
-                    for it in (o.get("items") or [])
-                ],
-            })
+        for l in listings:
+            raw = l.get("raw") or {}
+            for comp in (raw.get("competitors") or []):
+                out.append({
+                    "competitor_offer_id": str(comp.get("offer_id")
+                                               or comp.get("competitor_offer_id")),
+                    "competitor_name": comp.get("seller") or comp.get("competitor_name"),
+                    "sku": l.get("sku"),
+                    "title": comp.get("title") or l.get("title"),
+                    "price": float(comp.get("price") or 0),
+                    "url": comp.get("url"),
+                })
         return out
 
-    def fetch_listings(self) -> list[dict]:
-        data = self._request("GET", "/seller/offers", auth_header=self._auth())
-        return [
-            {"external_product_id": off.get("offer_id"),
-             "sku": off.get("sku"),
-             "status": str(off.get("status") or "active"),
-             "price": float(off.get("price") or 0)}
-            for off in (data.get("offers") or [])
-        ]
+    # ── writes (documented fields only) ─────────────────────────
+    def update_price(self, items) -> dict:
+        """PATCH /v2/offers/offer/{identifier} — selling_price is a
+        positive whole number of rands per the published schema."""
+        updated = failed = 0
+        errors = []
+        for it in items or []:
+            try:
+                ident = self._identifier_for(it)
+                self._api.offers.update_offer(ident, price=float(it.get("price") or 0))
+                updated += 1
+            except Exception as exc:
+                failed += 1
+                errors.append(str(exc))
+        return {"updated": updated, "failed": failed, "errors": errors}
 
     def push_stock(self, items) -> dict:
-        res = self._request("POST", "/seller/offer-stock",
-                            json_body={"offers": list(items or [])},
-                            auth_header=self._auth())
-        return {"updated": int(res.get("updated") or 0),
-                "failed": int(res.get("failed") or 0)}
+        """Controlled feature (spec §8): stock updates go through the
+        documented leadtime_stock writable field and are enabled ONLY
+        when the channel explicitly opts in (stock_push_enabled)."""
+        if not self.options.get("stock_push_enabled"):
+            raise ConnectorError(
+                "takealot: stock push is disabled — inventory sync is "
+                "read-only until stock_push_enabled is switched on for "
+                "this channel (spec: read-only inventory first)")
+        updated = failed = 0
+        for it in items or []:
+            try:
+                ident = self._identifier_for(it)
+                self._api.offers.update_offer(ident, leadtime_days=int(
+                    it.get("leadtime_days") if it.get("leadtime_days") is not None
+                    else self.options.get("leadtime_days", 1)))
+                updated += 1
+            except Exception as exc:
+                failed += 1
+        return {"updated": updated, "failed": failed}
 
+    def _identifier_for(self, it: dict) -> str:
+        ext = str(it.get("external_product_id") or "")
+        if ext:
+            return f"ID{ext}" if ext.isdigit() else ext
+        sku = str(it.get("sku") or "")
+        if sku:
+            return f"SKU{sku}"
+        raise self._err("no identifier for offer update")
+
+    # ── settlements: NOT documented ─────────────────────────────
     def fetch_settlements(self, since_iso=None) -> list[dict]:
-        params = {"since": since_iso} if since_iso else {}
-        data = self._request("GET", "/seller/settlements", params=params,
-                             auth_header=self._auth())
-        return [
-            {"external_ref": s.get("settlement_id"),
-             "period_label": s.get("period"),
-             "gross": float(s.get("gross") or 0),
-             "fees": float(s.get("fees") or 0),
-             "net": float(s.get("net") or 0)}
-            for s in (data.get("settlements") or [])
-        ]
+        """Takealot publishes no settlements/payout endpoint. Returned
+        honestly as an empty set — the sync runner logs 0 fetched and
+        the finance workspace relies on the expected-fee engine until
+        Takealot documents a transactions surface (spec §15.10)."""
+        return []
 
 
 # ════════════════════════════════════════════════════════════════
@@ -230,6 +301,24 @@ class ShopifyConnector(BaseConnector):
             except ConnectorError:
                 failed += 1
         return {"updated": updated, "failed": failed}
+
+    def update_price(self, items) -> dict:
+        updated = failed = 0
+        errors = []
+        for it in items or []:
+            try:
+                self._request(
+                    "PUT", f"/admin/api/variants/{it['external_product_id']}.json",
+                    json_body={"variant": {"id": it["external_product_id"],
+                                           "price": f"{float(it.get('price') or 0):.2f}"}},
+                    headers={"X-Shopify-Access-Token": self._token()},
+                    params={"store": self._store()},
+                )
+                updated += 1
+            except ConnectorError as exc:
+                failed += 1
+                errors.append(str(exc))
+        return {"updated": updated, "failed": failed, "errors": errors}
 
 
 # ════════════════════════════════════════════════════════════════
@@ -332,6 +421,22 @@ class WooCommerceConnector(BaseConnector):
                 failed += 1
         return {"updated": updated, "failed": failed}
 
+    def update_price(self, items) -> dict:
+        updated = failed = 0
+        errors = []
+        for it in items or []:
+            try:
+                self._request(
+                    "PUT", f"/wc/v3/products/{it['external_product_id']}",
+                    json_body={"regular_price": f"{float(it.get('price') or 0):.2f}"},
+                    auth_header=self._auth_header(),
+                )
+                updated += 1
+            except ConnectorError as exc:
+                failed += 1
+                errors.append(str(exc))
+        return {"updated": updated, "failed": failed, "errors": errors}
+
 
 # ════════════════════════════════════════════════════════════════
 # Phase 7 placeholders — the engine recognises them, adapters land
@@ -384,8 +489,9 @@ CONNECTOR_CLASSES = {
 }
 
 
-def build_connector(provider: str, credentials: dict, api_base: str) -> BaseConnector:
+def build_connector(provider: str, credentials: dict, api_base: str,
+                    options: dict | None = None) -> BaseConnector:
     cls = CONNECTOR_CLASSES.get(str(provider or "").lower())
     if not cls:
         raise ConnectorError(f"unknown provider '{provider}'")
-    return cls(credentials, api_base)
+    return cls(credentials, api_base, options=options)

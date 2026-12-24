@@ -7,6 +7,7 @@ import {
   LayoutDashboard, ShoppingBag, Package, Boxes, Store, Truck,
   Wallet, ChartLine, Sparkles, UsersRound, Settings2, Bell,
   Search, PanelLeftClose, PanelLeftOpen, LogOut, RefreshCw, ChevronDown,
+  Tags, Receipt, ShieldCheck, Scale,
 } from "lucide-react";
 import { useCommerce } from "../auth/CommerceAccessProvider.jsx";
 import { ToastStack } from "./ui.jsx";
@@ -52,12 +53,16 @@ const NAV_SECTIONS = [
           { to: "/fulfilment/returns", label: "Returns & refunds" },
         ],
       },
+      { to: "/pricing", label: "Pricing", icon: Tags },
     ],
   },
   {
     label: "Financial intelligence",
     items: [
       { to: "/settlements", label: "Settlements", icon: Wallet },
+      { to: "/finance/fees", label: "Transactions & Fees", icon: Receipt },
+      { to: "/finance/reconciliation", label: "Reconciliation", icon: ShieldCheck },
+      { to: "/finance/profitability", label: "Profitability", icon: Scale },
       { to: "/analytics", label: "Analytics", icon: ChartLine },
     ],
   },
@@ -284,6 +289,7 @@ export function Shell({ children }) {
     }
     if (location.pathname.startsWith("/inventory")) return "Inventory";
     if (location.pathname.startsWith("/channels")) return "Sales Channels";
+    if (location.pathname.startsWith("/finance")) return "Financial intelligence";
     return "Command Centre";
   }, [location.pathname]);
 

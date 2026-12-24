@@ -115,15 +115,16 @@ def _scan_scheduled(runner):
                     (company_id, cid),
                 )
                 if row:
-                    runner.run_sync(company_id, cid, operations=["orders", "inventory"],
+                    runner.run_sync(company_id, cid, operations=["orders", "inventory", "reprice"],
                                     trigger="retry")
                 continue
 
-            # 2) Scheduled poll (auto_sync enabled).
+            # 2) Scheduled poll (auto_sync enabled) — orders, inventory
+            #    and the competitive repricing scan in one pass.
             if not ch.get("auto_sync"):
                 continue
             if not ch.get("next_sync_at") or _norm_ts(ch["next_sync_at"]) <= now:
-                runner.run_sync(company_id, cid, operations=["orders", "inventory"],
+                runner.run_sync(company_id, cid, operations=["orders", "inventory", "reprice"],
                                 trigger="scheduled")
 
 

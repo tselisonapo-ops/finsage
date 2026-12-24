@@ -23,6 +23,10 @@ import { WebhookEvents } from "./pages/WebhookEvents.jsx";
 import { Fulfilment } from "./pages/Fulfilment.jsx";
 import { Returns } from "./pages/Returns.jsx";
 import { Settlements } from "./pages/Settlements.jsx";
+import { Fees } from "./pages/Fees.jsx";
+import { Reconciliation } from "./pages/Reconciliation.jsx";
+import { Profitability } from "./pages/Profitability.jsx";
+import { Pricing } from "./pages/Pricing.jsx";
 import { Analytics } from "./pages/Analytics.jsx";
 import { Automation } from "./pages/Automation.jsx";
 import { Access } from "./pages/Access.jsx";
@@ -214,7 +218,11 @@ export default function App() {
         <Route path="/channels/webhooks" element={<WebhookEvents />} />
         <Route path="/fulfilment" element={<Fulfilment />} />
         <Route path="/fulfilment/returns" element={<Returns />} />
+        <Route path="/pricing" element={<Pricing />} />
         <Route path="/settlements" element={<Settlements />} />
+        <Route path="/finance/fees" element={<Fees />} />
+        <Route path="/finance/reconciliation" element={<Reconciliation />} />
+        <Route path="/finance/profitability" element={<Profitability />} />
         <Route path="/analytics" element={<Analytics />} />
         <Route path="/automation" element={<Automation />} />
         <Route path="/access" element={<Access />} />
