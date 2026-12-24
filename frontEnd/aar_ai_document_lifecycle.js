@@ -403,9 +403,47 @@
     document.head.appendChild(st);
   }
 
+  /* 2026-12-24 fix — same onMount guarantee as aar_ai_screens.js aiOpenModal:
+     the dashboard's own aarOpenModal (aar_screens.js) renders opts.footHtml
+     but does NOT call opts.onMount, so the Update / Archive / Delete modal
+     buttons rendered without handlers. Latch onMount (never runs twice), and
+     if the host didn't call it, resolve the freshly mounted modal ourselves
+     and fire onMount on it. */
   function lcOpenModal(title, bodyHtml, opts = {}) {
     lcEnsureModalScrollStyles();
-    if (typeof root.aarOpenModal === "function") return root.aarOpenModal(title, bodyHtml, opts);
+    if (typeof root.aarOpenModal === "function") {
+      const userOnMount = typeof opts.onMount === "function" ? opts.onMount : null;
+      let mounted = false;
+      if (userOnMount) {
+        opts.onMount = (bodyEl, closeFn) => { mounted = true; userOnMount(bodyEl, closeFn); };
+      }
+      const ret = root.aarOpenModal(title, bodyHtml, opts);
+      if (userOnMount && !mounted) {
+        const fireOnMount = () => {
+          if (mounted) return;
+          let wrap = (ret && typeof ret.querySelector === "function") ? ret : null;
+          if (!wrap || !wrap.querySelector(".pr-modal__body")) {
+            const mods = document.querySelectorAll(".pr-modal");
+            wrap = mods.length ? mods[mods.length - 1] : null;
+          }
+          if (!wrap) {
+            console.warn("[AI Document Lifecycle] modal element not found yet — retrying onMount once.");
+            setTimeout(fireOnMount, 60);
+            return;
+          }
+          mounted = true;
+          const bodyEl = wrap.querySelector(".pr-modal__body") || wrap;
+          const closeFn = () => {
+            const closeBtn = wrap.querySelector("[data-close]");
+            if (closeBtn) closeBtn.click();
+            else wrap.remove();
+          };
+          userOnMount(bodyEl, closeFn);
+        };
+        fireOnMount();
+      }
+      return ret;
+    }
     const wrap = document.createElement("div");
     wrap.className = "pr-modal";
     wrap.innerHTML = `

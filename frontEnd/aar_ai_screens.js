@@ -187,9 +187,52 @@
     document.head.appendChild(st);
   }
 
+  /* 2026-12-24 fix — why every modal footer button was dead:
+     aiOpenModal delegates to the dashboard's own aarOpenModal (aar_screens.js)
+     whenever it exists. That host version renders opts.footHtml (the buttons
+     are visible) but does NOT honour opts.onMount — the callback where every
+     dynamic modal binds its click handlers (AI Findings review actions, sample
+     actions, document lifecycle Update/Archive/Delete). Result: buttons
+     rendered, handlers never attached. Fix: latch onMount so it can never run
+     twice, then if the host didn't call it, resolve the freshly mounted modal
+     ourselves (host return value, else the last .pr-modal appended to <body>)
+     and fire onMount on it. Works whether or not the host honours onMount,
+     with zero double-binding risk. */
   function aiOpenModal(title, bodyHtml, opts = {}) {
     aiEnsureModalScrollStyles();
-    if (typeof root.aarOpenModal === "function") return root.aarOpenModal(title, bodyHtml, opts);
+    if (typeof root.aarOpenModal === "function") {
+      const userOnMount = typeof opts.onMount === "function" ? opts.onMount : null;
+      let mounted = false;
+      if (userOnMount) {
+        opts.onMount = (bodyEl, closeFn) => { mounted = true; userOnMount(bodyEl, closeFn); };
+      }
+      const ret = root.aarOpenModal(title, bodyHtml, opts);
+      if (userOnMount && !mounted) {
+        const fireOnMount = () => {
+          if (mounted) return;
+          let wrap = (ret && typeof ret.querySelector === "function") ? ret : null;
+          if (!wrap || !wrap.querySelector(".pr-modal__body")) {
+            const mods = document.querySelectorAll(".pr-modal");
+            wrap = mods.length ? mods[mods.length - 1] : null;
+          }
+          if (!wrap) {
+            console.warn("[AI screens] modal element not found yet — retrying onMount once.");
+            setTimeout(fireOnMount, 60);
+            return;
+          }
+          mounted = true;
+          const bodyEl = wrap.querySelector(".pr-modal__body") || wrap;
+          const closeFn = () => {
+            const closeBtn = wrap.querySelector("[data-close]");
+            if (closeBtn) closeBtn.click();
+            else wrap.remove();
+          };
+          userOnMount(bodyEl, closeFn);
+        };
+        fireOnMount();
+      }
+      return ret;
+    }
     const wrap = document.createElement("div");
     wrap.className = "pr-modal";
     wrap.innerHTML = `
@@ -1207,6 +1250,39 @@
   }
 
   /* ── Finding investigation modal (plan §11.3 / §11.4) ───────────────────── */
+  /* 2026-12-24 fix — resilient endpoints + live status chip:
+     1. The review/convert endpoint builders live in aar_navigation.js /
+        aar_wiring.js. If one of them is missing, the button used to throw a
+        TypeError instead of posting — now it falls back to the standard
+        /ai-audit/findings/{id}/review · /convert-risk · /convert-procedures ·
+        /workpaper paths (same contract as routes_findings.py).
+     2. The modal carries data-finding-id / data-review-status and the status
+        chip refreshes from the server's response after every action.
+     3. All nine footer buttons lock while a submission is in flight, so a
+        double click can never post the same review twice. */
+  function aiFindingApiBase() {
+    // Mirrors practitionerdashboard.js API_BASE resolution for the fallback
+    // paths (window.APP_CONFIG.API_BASE, else localhost dev port 5000).
+    if (typeof window.APP_CONFIG?.API_BASE === "string") return window.APP_CONFIG.API_BASE;
+    const h = String(window.location?.hostname || "");
+    return (h === "127.0.0.1" || h === "localhost") ? "http://127.0.0.1:5000" : "";
+  }
+  function aiFindingApiUrl(cid, fid, suffix) {
+    const base = `${aiFindingApiBase()}/api/companies/${encodeURIComponent(String(cid))}/ai-audit/findings/${encodeURIComponent(String(fid))}`;
+    return suffix ? `${base}/${suffix}` : base;
+  }
+  function aiFindingReviewEndpoint(cid, fid) {
+    try { if (root.AI_ENDPOINTS?.aiFindingReview) return root.AI_ENDPOINTS.aiFindingReview(cid, fid); } catch (_) {}
+    return aiFindingApiUrl(cid, fid, "review");
+  }
+  function aiFindingConvertEndpoint(cid, fid, act) {
+    const map = { "convert-risk": ["aiConvertRisk", "convert-risk"],
+                  "convert-procedures": ["aiConvertProcedures", "convert-procedures"],
+                  "workpaper": ["aiWorkpaper", "workpaper"] };
+    const [builder, suffix] = map[act] || [null, null];
+    try { if (builder && root.AI_ENDPOINTS?.[builder]) return root.AI_ENDPOINTS[builder](cid, fid); } catch (_) {}
+    return aiFindingApiUrl(cid, fid, suffix);
+  }
   function openFindingModal(cid, eid, f, onChanged) {
     const assertions = (f.assertions || []).map((a) => `<span class="badge badge-slate">${aiEsc(String(a).replace(/_/g, " "))}</span>`).join(" ");
     const isa = (f.isa_refs || []).map((r) =>
@@ -1220,8 +1296,8 @@
     const accounts = (f.accounts_affected || []).map((a) => `<span class="badge badge-slate">${aiEsc(a)}</span>`).join(" ");
 
     const bodyHtml = `
-      <div class="space-y-3 text-sm">
-        <div class="flex items-center gap-2 flex-wrap">${aiBadge(f.risk_rating)} ${aiStatusBadge(f.review_status)}
+      <div class="space-y-3 text-sm" data-finding-id="${aiEsc(String(f.id ?? ""))}" data-review-status="${aiEsc(String(f.review_status || "unreviewed"))}">
+        <div class="flex items-center gap-2 flex-wrap">${aiBadge(f.risk_rating)} <span id="aiFindingStatus" data-review-status="${aiEsc(String(f.review_status || "unreviewed"))}">${aiStatusBadge(f.review_status)}</span>
           <span class="badge badge-slate">${aiEsc(String(f.risk_category || "").replace(/_/g, " "))}</span>
           <span class="text-xs text-slate-400">ref ${aiEsc(f.finding_ref || "")}</span></div>
         <div>${aiEsc(f.description || "")}</div>
@@ -1260,62 +1336,81 @@
     aiOpenModal(`Finding: ${f.title || ""}`, bodyHtml, {
       footHtml, size: "wide",
       onMount(bodyEl) {
-        bodyEl.querySelectorAll("[data-act]").forEach((btn) => {
+        /* 2026-12-24 fix: the action buttons are rendered by opts.footHtml into
+           .pr-modal__foot — a SIBLING of .pr-modal__body, never a child — so
+           querying bodyEl alone can never find them (this is the core reason
+           the footer buttons were dead even where onMount did run). Bind
+           against the whole modal instead, keep body-scoped lookups for the
+           message element and body content. */
+        const scope = bodyEl.closest(".pr-modal") || bodyEl.parentElement || bodyEl;
+        const bodyRoot = scope.querySelector("[data-finding-id]") || bodyEl;
+        const msg = bodyEl.querySelector("#aiFindingMsg");
+        const allBtns = Array.from(scope.querySelectorAll("[data-act]"));
+        const applyReviewStatus = (status) => {
+          if (!status) return;
+          bodyRoot.dataset.reviewStatus = String(status);
+          const chip = bodyRoot.querySelector("#aiFindingStatus");
+          if (chip) chip.innerHTML = aiStatusBadge(status);
+        };
+        const postReview = (payload) => aiFetch(aiFindingReviewEndpoint(cid, f.id), {
+          method: "POST",
+          body: JSON.stringify({ engagement_id: Number(eid), ...payload })
+        });
+        allBtns.forEach((btn) => {
           btn.addEventListener("click", async () => {
             const act = btn.getAttribute("data-act");
-            btn.disabled = true;
-            const msg = bodyEl.querySelector("#aiFindingMsg");
+            allBtns.forEach((b) => { b.disabled = true; });
             try {
               if (act === "convert-risk" || act === "convert-procedures" || act === "workpaper") {
-                const url = act === "convert-risk" ? root.AI_ENDPOINTS.aiConvertRisk(cid, f.id)
-                  : act === "convert-procedures" ? root.AI_ENDPOINTS.aiConvertProcedures(cid, f.id)
-                  : root.AI_ENDPOINTS.aiWorkpaper(cid, f.id);
-                await aiFetch(url, { method: "POST", body: JSON.stringify({ engagement_id: Number(eid) }) });
-                aiActionMsg(msg, "Conversion complete.", true);
-              } else {
-                let notes = null;
-                if (act === "reject") {
-                  notes = window.prompt("Rejection reason (required):");
-                  if (!notes) { btn.disabled = false; return; }
-                } else if (act === "needs_evidence") {
-                  notes = window.prompt("Which evidence is required?");
-                } else if (act === "escalate") {
-                  notes = window.prompt("Escalation note:");
-                } else if (act === "assign") {
-                  const uid = window.prompt("Assign to user ID (numeric, from the engagement team):");
-                  if (!uid || !/^\d+$/.test(uid.trim())) { btn.disabled = false; return; }
-                  await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
-                    method: "POST",
-                    body: JSON.stringify({ engagement_id: Number(eid), action: "assign",
-                                           assigned_to: Number(uid.trim()), notes })
-                  });
-                  aiActionMsg(msg, "Finding assigned.", true);
-                  if (typeof onChanged === "function") setTimeout(onChanged, 400);
-                  return;
-                } else if (act === "conclude") {
-                  const conclusion = window.prompt("Investigation conclusion (required):");
-                  if (!conclusion || !conclusion.trim()) { btn.disabled = false; return; }
-                  await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
-                    method: "POST",
-                    body: JSON.stringify({ engagement_id: Number(eid), action: "conclude",
-                                           conclusion: conclusion.trim(), notes })
-                  });
-                  aiActionMsg(msg, "Conclusion recorded; finding accepted as reviewed.", true);
-                  if (typeof onChanged === "function") setTimeout(onChanged, 400);
-                  return;
-                } else {
-                  notes = window.prompt("Review note (optional):");
-                }
-                await aiFetch(root.AI_ENDPOINTS.aiFindingReview(cid, f.id), {
-                  method: "POST",
-                  body: JSON.stringify({ engagement_id: Number(eid), action: act, notes })
+                const data = await aiFetch(aiFindingConvertEndpoint(cid, f.id, act), {
+                  method: "POST", body: JSON.stringify({ engagement_id: Number(eid) })
                 });
-                aiActionMsg(msg, "Review recorded.", true);
+                let extra = "";
+                if (data?.audit_risk_id) extra = ` Audit risk register entry #${aiEsc(String(data.audit_risk_id))} created.`;
+                else if (Array.isArray(data?.procedure_ids) && data.procedure_ids.length) extra = ` Procedures generated: #${data.procedure_ids.join(", #")}.`;
+                else if (data?.workpaper_id) extra = ` Draft workpaper #${aiEsc(String(data.workpaper_id))} created.`;
+                applyReviewStatus("converted");
+                aiActionMsg(msg, `Conversion complete.${extra}`, true);
+                if (typeof onChanged === "function") setTimeout(onChanged, 400);
+                return;
               }
+              let notes = null;
+              if (act === "reject") {
+                notes = window.prompt("Rejection reason (required):");
+                if (!notes || !notes.trim()) return;
+                notes = notes.trim();
+              } else if (act === "needs_evidence") {
+                notes = window.prompt("Which evidence is required?");
+              } else if (act === "escalate") {
+                notes = window.prompt("Escalation note:");
+              } else if (act === "assign") {
+                const uid = window.prompt("Assign to user ID (numeric, from the engagement team):");
+                if (!uid || !/^\d+$/.test(uid.trim())) return;
+                const data = await postReview({ action: "assign", assigned_to: Number(uid.trim()), notes });
+                applyReviewStatus(data?.finding?.review_status);
+                aiActionMsg(msg, "Finding assigned.", true);
+                if (typeof onChanged === "function") setTimeout(onChanged, 400);
+                return;
+              } else if (act === "conclude") {
+                const conclusion = window.prompt("Investigation conclusion (required):");
+                if (!conclusion || !conclusion.trim()) return;
+                const data = await postReview({ action: "conclude", conclusion: conclusion.trim(), notes });
+                applyReviewStatus(data?.finding?.review_status || "accepted");
+                aiActionMsg(msg, "Conclusion recorded; finding accepted as reviewed.", true);
+                if (typeof onChanged === "function") setTimeout(onChanged, 400);
+                return;
+              } else {
+                notes = window.prompt("Review note (optional):");
+              }
+              const data = await postReview({ action: act, notes });
+              applyReviewStatus(data?.finding?.review_status);
+              aiActionMsg(msg, "Review recorded.", true);
               if (typeof onChanged === "function") setTimeout(onChanged, 400);
             } catch (err) {
               aiActionMsg(msg, err.message, false);
-            } finally { btn.disabled = false; }
+            } finally {
+              allBtns.forEach((b) => { b.disabled = false; });
+            }
           });
         });
       }
@@ -1735,7 +1830,10 @@
     aiOpenModal(`Sample #${s.id} — ${s.population_type}`, bodyHtml, {
       footHtml, size: "wide",
       onMount(bodyEl) {
-        bodyEl.querySelectorAll("[data-sample-act]").forEach((btn) => {
+        /* 2026-12-24 fix: same foot-outside-body scope issue as the findings
+           modal — bind the sample action buttons against the whole modal. */
+        const scope = bodyEl.closest(".pr-modal") || bodyEl.parentElement || bodyEl;
+        scope.querySelectorAll("[data-sample-act]").forEach((btn) => {
           btn.addEventListener("click", async () => {
             const act = btn.getAttribute("data-sample-act");
             btn.disabled = true;

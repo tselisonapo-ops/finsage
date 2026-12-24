@@ -10526,8 +10526,16 @@
 <script src="aar_report_viewer.js?v=20261214c" defer></script>
 <script src="aar_screens.js?v=20261214d" defer></script>
 <script src="aar_wiring.js?v=20261214e" defer></script>
-<script src="aar_ai_screens.js?v=2026123b" defer></script>
+<script src="aar_ai_screens.js?v=20261224a" defer></script>
 <script defer src="aar_drafting.js"></script>
 <script src="billing_ui.js?v=20261214d" defer></script>
-<script src="aar_ai_document_lifecycle.js?v=20261223b" defer></script>
+<script src="aar_ai_document_lifecycle.js?v=20261224a" defer></script>
+<!-- 2026-12-24: finding-review-actions.js REMOVED.
+     Its capture-phase click listener was intercepting the AI Findings modal
+     footer buttons (Accept / Reject / … / → Workpaper) by label before the
+     modal's own handlers could run, and it was never configured with
+     AIReview.configure({companyId}), so every click died silently. The modal
+     handlers now live directly in the patched aar_ai_screens.js /
+     aar_ai_document_lifecycle.js (v=20261224a) — do NOT re-add this script
+     unless you also restore the old unpatched screens. -->
 </html>

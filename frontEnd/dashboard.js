@@ -14336,7 +14336,7 @@ async function switchScreen(
         "goods-receipts",
         "pos",
         "pos-launch",
-        "commerce-launch"
+
       ].includes(target);
 
       const isTaxRecon = target === "tax-recon";
