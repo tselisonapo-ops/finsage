@@ -1,4 +1,4 @@
-(function hardTraceRedirects() {
+﻿(function hardTraceRedirects() {
   const logState = (label, extra = {}) => {
     try {
       console.error(label, {
@@ -885,6 +885,82 @@ function launchPos() {
   // Backup delivery in case the ready message arrives unusually late.
   setTimeout(sendPosContext, 700);
   }
+
+function launchCommerce() {
+  if (!canAccessPos()) {                 // same owner/admin/manager rule
+    alert("You do not have permission to access FinSage Commerce.");
+    return;
+  }
+  if (!companyCanUseCommerce()) {
+    alert("FinSage Commerce is only available for retail companies.");
+    return;
+  }
+
+  const company = window.CURRENT_COMPANY || {};
+  const companyId =
+    company.id ||
+    window.CURRENT_COMPANY_ID ||
+    localStorage.getItem("CURRENT_COMPANY_ID") ||
+    localStorage.getItem("company_id") || "";
+
+  localStorage.setItem("active_company", JSON.stringify(company));
+  localStorage.setItem("active_company_id", String(companyId));
+  localStorage.setItem("commerce_company", JSON.stringify(company));
+  localStorage.setItem("commerce_company_id", String(companyId));
+
+  const isLocal =
+    location.hostname === "127.0.0.1" || location.hostname === "localhost";
+  const commerceUrl = isLocal
+    ? "http://127.0.0.1:5175/commerce/"
+    : "/commerce/";
+
+  const token =
+    window.getToken?.() ||
+    sessionStorage.getItem("fs_user_token") ||
+    localStorage.getItem("fs_user_token") ||
+    localStorage.getItem("authToken") || "";
+
+  if (!token) {
+    alert("Your FinSage session could not be found. Please sign in again.");
+    return;
+  }
+
+  const commerceWindow = window.open(commerceUrl, "_blank");
+  if (!commerceWindow) {
+    alert("The Commerce window was blocked by your browser.");
+    return;
+  }
+
+  const commerceOrigin = isLocal
+    ? "http://127.0.0.1:5175"
+    : window.location.origin;
+
+  const payload = {
+    type: "fs_commerce_context",
+    token,
+    company,
+    companyId: Number(companyId),
+    user: JSON.parse(localStorage.getItem("fs_user") || "{}"),
+  };
+
+  function sendCommerceContext() {
+    commerceWindow.postMessage(payload, commerceOrigin);
+  }
+
+  function handleCommerceReady(event) {
+    if (event.origin !== commerceOrigin) return;
+    if (event.source !== commerceWindow) return;
+    if (event.data?.type !== "fs_commerce_ready") return;
+    sendCommerceContext();
+    window.removeEventListener("message", handleCommerceReady);
+  }
+
+  window.addEventListener("message", handleCommerceReady);
+  setTimeout(sendCommerceContext, 700);   // backup delivery, same as POS
+}
+
+// Expose for the console/tests and the optional drop-in launcher
+window.FS_COMMERCE = { launchCommerce, canAccessCommerce: canAccessPos, companyCanUseCommerce };
 
   async function apiFetchText(url, options = {}) {
     try {
@@ -9966,6 +10042,9 @@ async function getDashboardData(periodKey = "this_month", { force = false } = {}
         { name: "Manufacturing", screen: "manufacturing", icon: "🏭", companyCapability: "is_manufacturing", minRole: "assistant" },
         { name: "Launch POS", screen: "pos-launch", icon: "🛒", companyCapability: "is_retail", minRole: "clerk", permissionAny: ["can_access_pos", "can_manage_pos"] },
         { name: "POS Summaries", screen: "pos", icon: "🧮", companyCapability: "is_retail", minRole: "assistant", permissionAny: ["can_view_pos_summaries", "can_access_pos", "can_manage_pos"] },
+        { name: "Launch Commerce", screen: "commerce-launch", icon: "🛍️",
+          companyCapability: "uses_commerce", minRole: "clerk",
+          permissionAny: ["can_access_commerce", "can_manage_commerce"] },
       ],
     },
 
@@ -12124,6 +12203,27 @@ function companyIsRetail(company = window.CURRENT_COMPANY) {
   return companyCanUsePos(company);
 }
 
+function companyCanUseCommerce(company = window.CURRENT_COMPANY) {
+  const mode = String(
+    company?.industry_profile?.pos_mode || company?.pos_mode || ""
+  ).toLowerCase();
+  const industry = String(company?.industry || "").toLowerCase();
+  const subIndustry = String(company?.sub_industry || "").toLowerCase();
+
+  return (
+    mode === "retail" ||
+    industry.includes("retail") ||
+    industry.includes("e-commerce") ||
+    subIndustry.includes("retail") ||
+    subIndustry.includes("e-commerce")
+  );
+}
+
+function companyUsesCommerce() {
+  return companyCanUseCommerce();
+} 
+
+
 // ── Manufacturing visibility: only manufacturing + restaurant industries ──
 function companyIsManufacturing(company = window.CURRENT_COMPANY) {
   const industry = String(company?.industry || "").toLowerCase();
@@ -12271,6 +12371,10 @@ function shouldShowNavItem(item) {
 
   if (item.companyCapability === "is_retail") {
     if (!companyIsRetail()) return false;
+  }
+
+  if (item.companyCapability === "uses_commerce") {
+    if (!companyUsesCommerce()) return false;
   }
 
   if (item.companyCapability === "is_manufacturing") {
@@ -12530,6 +12634,13 @@ const SCREEN_POLICY = {
     companyCapability: "is_retail",
     permissionAny: ["can_access_pos", "can_manage_pos"],
   },
+
+  "commerce-launch": {
+    auth: "private",
+    minRole: "clerk",
+    companyCapability: "uses_commerce",
+    permissionAny: ["can_access_commerce", "can_manage_commerce"],
+  }, 
 
   "tax-recon": {
     auth: "private",
@@ -14158,6 +14269,11 @@ async function switchScreen(
         return;
       }
 
+      if (target === "commerce-launch") {
+        launchCommerce?.();
+        return;
+      }
+
       // ─────────────────────────────
       // Route grouping
       // ─────────────────────────────
@@ -14220,6 +14336,7 @@ async function switchScreen(
         "goods-receipts",
         "pos",
         "pos-launch",
+        "commerce-launch"
       ].includes(target);
 
       const isTaxRecon = target === "tax-recon";

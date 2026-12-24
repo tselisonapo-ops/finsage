@@ -399,12 +399,34 @@ def test_dormant_account_activity(dataset: dict, coa_map: dict) -> dict:
 def test_duplicate_invoices(dataset: dict, extras: dict) -> dict:
     tid = "TX-01"
     invoices = extras.get("invoices") or []
+    # FIX 2026-12-24 (engagement 23 run #38): the uploaded AR-ageing schedule
+    # names customers and amounts; when it also carries invoice dates its
+    # rows can join the duplicate-window population (an unpaid duplicate is
+    # exactly the pattern the ageing snapshot preserves). Rows without dates
+    # can never satisfy the window check, so they must NOT silently enter a
+    # population whose pass/fail depends on dates — the skip then says so.
+    if not invoices:
+        ageing_rows = extras.get("receivable_ageing_invoices") or []
+        dated = [r for r in ageing_rows
+                 if str(r.get("invoice_date") or "")[:10]]
+        if dated:
+            invoices = [{"customer_id": r.get("customer"),
+                         "total_amount": r.get("amount"),
+                         "invoice_date": r.get("invoice_date"),
+                         "number": r.get("invoice_no") or r.get("customer")}
+                        for r in dated]
     if not invoices:
         # FIX 2026-12-23 (run #36 honesty): with no invoice population the old
         # code fell through to a vacuous "pass" — absent data must read as
         # information status, never as a satisfactory result.
+        ageing_rows = extras.get("receivable_ageing_invoices") or []
+        if ageing_rows:
+            return make_result(
+                tid, "Duplicate sales invoices", "transactions", "skipped",
+                message="Ageing schedule carries customers and amounts but no "
+                        "invoice dates — duplicate-window matching not possible.")
         return make_result(tid, "Duplicate sales invoices", "transactions", "skipped",
-                           message="No invoices data available.")
+                           message="No customer-attributed invoices data available.")
     groups: dict[tuple, list[dict]] = defaultdict(list)
     for inv in invoices:
         amt = round(_num(inv.get("total_amount")), 2)
@@ -606,17 +628,21 @@ def test_isolation_forest_anomalies(dataset: dict, extras: Optional[dict] = None
     """STAT-02: isolation-forest scoring of journal amounts (plan §8.4).
 
     Complements STAT-01 (z-score + IQR) with a multivariate-resistant isolation
-    score. Deterministic (seeded). Requires >= 40 journals; skips cleanly when
-    numpy is unavailable. Outlier scores are indicators for corroboration only.
+    score. Deterministic (seeded); numpy when available, a pure-Python tree
+    builder otherwise. Requires >= 40 journals. Outlier scores are indicators
+    for corroboration only.
     """
     tid = "STAT-02"
     from BackEnd.Services.practitioner.audit_intelligence.analytics.iforest import (
         HAS_NUMPY, IsolationForest,
     )
     journals = [j for j in (dataset.get("journals") or []) if _journal_amount(j) > 0]
-    if not HAS_NUMPY:
-        return make_result(tid, "Isolation-forest journal anomalies", "statistics",
-                           "skipped", message="numpy unavailable — isolation scoring disabled.")
+    # FIX 2026-12-24 (run #38): the production server ships without numpy, so
+    # STAT-02 skipped on every external run. iforest.py now falls back to a
+    # deterministic pure-Python tree builder — the test no longer depends on
+    # numpy; only a small population still skips.
+    impl = "isolation_forest(n_trees=100, subsample<=256, seed=42, numpy)" if HAS_NUMPY \
+        else "isolation_forest(n_trees=100, subsample<=256, seed=42, pure-python)"
     if len(journals) < 40:
         return make_result(tid, "Isolation-forest journal anomalies", "statistics",
                            "skipped",
@@ -625,10 +651,10 @@ def test_isolation_forest_anomalies(dataset: dict, extras: Optional[dict] = None
     scores = forest.fit_scores([_journal_amount(j) for j in journals])
     flagged_idx = [i for i, s in enumerate(scores) if float(s) >= 0.62]
     metrics = {"population": len(journals),
-               "method": "isolation_forest(n_trees=100, subsample<=256, seed=42)",
+               "method": impl,
                "score_threshold": 0.62,
                "flagged": len(flagged_idx),
-               "max_score": round(float(scores.max()), 4) if len(scores) else None}
+               "max_score": round(float(max(scores)), 4) if len(scores) else None}
     if flagged_idx:
         sample_idx = sorted(flagged_idx, key=lambda i2: _journal_amount(journals[i2]),
                             reverse=True)[:10]

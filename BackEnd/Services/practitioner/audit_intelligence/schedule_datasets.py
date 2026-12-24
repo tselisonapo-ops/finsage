@@ -554,21 +554,121 @@ def prior_trial_balances_from_dataset(data: dict) -> tuple:
 # modules (extras); external-mode runs returned {} so 17+ data-dependent tests
 # skipped. The uploaded schedules genuinely support SOME of those populations
 # and are bridged here under DEDICATED keys (never masquerading as richer data
-# than they are — an ageing schedule is not an invoice listing, so REV-04 /
-# TX-01 / AR-02 keep their honest skips):
+# than they are — an ageing schedule is not an invoice listing, so TX-01 keeps
+# its honest skip when the schedule carries no invoice dates):
 #
-#   * AR ageing schedule    → "receivable_ageing_invoices"  (AR-01 fallback)
+#   * AR ageing schedule    → "receivable_ageing_invoices"  (AR-01, AR-02, TX-01)
+#   * AP ageing schedule    → "payables_ageing_invoices"    (AP-01 fallback)
 #   * payroll schedule      → "payroll_schedule_rows"       (PAY-05 fallback)
 #   * stocktake rows        → "inventory_stocktake_lines"   (INV-03 fallback)
+#   * movement schedule     → "inventory_movement_rows"     (INV-02 fallback)
 #
-# Tests consuming these keys: AR-01 and PAY-05 gained explicit fallbacks
-# (analytics/tests_modules.py, analytics/tests_payroll.py); INV-03 already
+# Run #38 follow-up: the parsed GENERAL LEDGER is itself a dated, classified
+# transaction population, so collections, supplier payments and the year's
+# billing entries are derived from it under explicit keys:
+#
+#   * cash-vs-receivables journals → "ledger_receipts"        (REV-03 fallback)
+#   * cash-vs-payables journals with a narration-resolved vendor
+#                             → "vendor_payments"             (TX-02, TX-03)
+#   * revenue-credit journals     → "ledger_billing_entries"  (REV-04 fallback;
+#                             deliberately NOT consumed by TX-01 — journal
+#                             entries carry no customer attribution, and a
+#                             customer-less duplicate match would fabricate
+#                             both vacuous passes and false duplicates)
+#
+# Tests consuming these keys: AR-01/PAY-05 fallbacks from run #36; AR-02,
+# AP-01, REV-03, REV-04 and TX-01 fallbacks from run #38; INV-03 already
 # reads "inventory_stocktake_lines" as-is.
 
 _AGEING_KIND_RE = re.compile(r"ar_schedule|ageing|aged|debtor", re.I)
+# an AP-ageing sheet (or a mis-filed chunk whose sheet/file name betrays it —
+# engagement 23's AP schedule was stored with kind='ar_schedule') must never
+# feed the receivables population
+_AP_KIND_RE = re.compile(r"\bap\b|ap[_ ]?ageing|payable|supplier|vendor|creditor",
+                         re.I)
 _BUCKET_EXCLUDE_RE = re.compile(r"total|balance|grand|amount due", re.I)
 _CURRENT_RE = re.compile(r"\bcurrent\b|\bnot due\b", re.I)
 _BUCKET_NUM_RE = re.compile(r"\d{1,3}")
+_DATE_VALUE_RE = re.compile(r"^(\d{4}-\d{1,2}-\d{1,2}|\d{1,2}[/\-.]\d{1,2}[/\-.]\d{2,4})")
+
+
+def _normalise_date_str(v) -> str:
+    """Workbook date cell → ISO 'YYYY-MM-DD' when recognisable, else ''.
+
+    Handles ISO strings, dd/mm/yyyy (British convention — Lesotho/South
+    Africa; ambiguous all-numeric dates where both sides ≤ 12 read day-first)
+    and datetime/date objects (openpyxl typed cells)."""
+    import datetime as _dt
+    if isinstance(v, _dt.datetime):
+        return v.date().isoformat()
+    if isinstance(v, _dt.date):
+        return v.isoformat()
+    s = str(v or "").strip()
+    m = _DATE_VALUE_RE.match(s)
+    if not m:
+        return ""
+    raw = m.group(1)
+    if re.match(r"^\d{4}-", raw):    # ISO (possibly non-padded) 'YYYY-M-D'
+        parts = raw.split("-")
+        if len(parts) == 3:
+            try:
+                return _dt.date(int(parts[0]), int(parts[1]),
+                                int(parts[2])).isoformat()
+            except ValueError:
+                return ""
+    parts = re.split(r"[/\-.]", raw)
+    if len(parts) != 3:
+        return ""
+    a, b, y = parts
+    if len(y) == 2:
+        y = ("20" + y) if int(y) < 70 else ("19" + y)
+    if int(a) > 12:          # day-first, unambiguous
+        d, mo = a, b
+    elif int(b) > 12:        # month-first, unambiguous
+        d, mo = b, a
+    else:                    # ambiguous — day-first (British convention)
+        d, mo = a, b
+    try:
+        return _dt.date(int(y), int(mo), int(d)).isoformat()
+    except ValueError:
+        return ""
+
+
+def _ageing_day_buckets(row: dict):
+    """Yield (days_past_due, amount) over an ageing row's bucket columns.
+
+    'Current / not yet due' → 0; day-labelled buckets ('31 - 60 days',
+    'over 90', '60') take the bucket's OLDER bound (conservative for the
+    oldest-balance metric); 'total'/'balance' columns are excluded so the row
+    balance never double-counts with its own buckets."""
+    for k, v in row.items():
+        kl = str(k).lower()
+        if not isinstance(v, (int, float)) or v <= 0:
+            continue
+        if _BUCKET_EXCLUDE_RE.search(kl):
+            continue  # the row's own total column
+        if _CURRENT_RE.search(kl):
+            days = 0
+        else:
+            nums = _BUCKET_NUM_RE.findall(kl)
+            # headers without any day number are not ageing buckets
+            days = int(nums[-1]) if nums else None
+        if days is None:
+            continue
+        yield days, round(float(v), 2)
+
+
+def _ageing_entity_dates(row: dict) -> tuple:
+    """(invoice_date, invoice_no) carried through WHEN the schedule has them —
+    the bridge never fabricates dates or numbers it was not given."""
+    inv_no = _first_text(row, "invoice no", "invoice number", "invoice #")
+    for k, v in row.items():
+        kl = str(k).lower()
+        if "date" in kl and "due" not in kl and not isinstance(v, (int, float)):
+            iso = _normalise_date_str(v)
+            if iso:
+                return iso, inv_no
+    return "", inv_no
 
 
 def receivables_ageing_rows(data: dict) -> list:
@@ -578,12 +678,20 @@ def receivables_ageing_rows(data: dict) -> list:
     buckets take the bucket's older bound (conservative for the oldest-balance
     metric). 'total'/'balance' columns are excluded so balances never
     double-count with their buckets. Rows without a customer label and the
-    schedule's own total rows are skipped."""
+    schedule's own total rows are skipped. Invoice dates/numbers are carried
+    WHEN the schedule has them (TX-01's duplicate window needs dates; AR-02
+    works from the balances regardless). Chunks that betray an AP identity in
+    their sheet/file/kind (engagement 23's AP ageing was stored with
+    kind='ar_schedule') are excluded — supplier balances must never enter the
+    receivables population."""
     out: list = []
     for ch in schedule_chunks(data):
         sched = ch.get("schedule") or {}
         kind = str(ch.get("kind") or "")
         sheet = str(ch.get("sheet") or "")
+        hay = f"{kind} {sheet} {ch.get('file_name') or ''}"
+        if _AP_KIND_RE.search(hay):
+            continue
         if not (_AGEING_KIND_RE.search(kind) or _AGEING_KIND_RE.search(sheet)):
             continue
         for r in (sched.get("rows") or []):
@@ -593,27 +701,54 @@ def receivables_ageing_rows(data: dict) -> list:
                         or _row_text(r, "client") or _row_text(r, "account name"))
             if not customer or re.search(r"\btotal\b", customer, re.I):
                 continue
-            for k, v in r.items():
-                kl = str(k).lower()
-                if not isinstance(v, (int, float)) or v <= 0:
-                    continue
-                if _BUCKET_EXCLUDE_RE.search(kl):
-                    continue  # the row's own total column
-                if _CURRENT_RE.search(kl):
-                    days = 0
-                else:
-                    nums = _BUCKET_NUM_RE.findall(kl)
-                    # day-labelled buckets ('31 - 60 days', 'over 90', '60'):
-                    # take the OLDER bound so the oldest-balance metric stays
-                    # conservative; headers without any day number are not
-                    # ageing buckets
-                    days = int(nums[-1]) if nums else None
-                if days is None:
-                    continue
+            inv_date, inv_no = _ageing_entity_dates(r)
+            for days, amount in _ageing_day_buckets(r):
                 out.append({"customer": customer,
                             "days_past_due": days,
-                            "amount": round(float(v), 2),
+                            "amount": amount,
+                            "invoice_date": inv_date,
+                            "invoice_no": inv_no,
                             "source": "document_ar_ageing",
+                            "source_document": ch.get("file_name")})
+    return out
+
+
+def payables_ageing_rows(data: dict) -> list:
+    """AP-ageing schedule rows → {supplier, days_past_due, amount} lines for
+    AP-01's supplier-concentration fallback.
+
+    A chunk qualifies when its kind/sheet/file name carries an AP identity
+    ('AP Ageing' sheet, 'payables'/'supplier'/'creditor'/'vendor' wording) —
+    this is deliberate: engagement 23's AP schedule was stored with
+    kind='ar_schedule', so the SHEET and FILE names decide, not the stored
+    kind. A generic ageing chunk (no AP marker in kind/sheet) also qualifies
+    when its rows carry an explicit supplier column, so supplier schedules
+    named merely 'Ageing' are not lost. The supplier column must exist —
+    customer-labelled AR rows can never enter the payables population."""
+    out: list = []
+    for ch in schedule_chunks(data):
+        sched = ch.get("schedule") or {}
+        kind = str(ch.get("kind") or "")
+        sheet = str(ch.get("sheet") or "")
+        hay = f"{kind} {sheet} {ch.get('file_name') or ''}"
+        explicit_ap = bool(_AP_KIND_RE.search(hay))
+        if not explicit_ap and not _AGEING_KIND_RE.search(f"{kind} {sheet}"):
+            continue
+        for r in (sched.get("rows") or []):
+            if not isinstance(r, dict):
+                continue
+            supplier = (_row_text(r, "supplier") or _row_text(r, "vendor")
+                        or _row_text(r, "creditor") or _row_text(r, "payee"))
+            if not supplier and explicit_ap:
+                # the chunk is unambiguously AP — allow the generic label
+                supplier = _row_text(r, "account name")
+            if not supplier or re.search(r"\btotal\b", supplier, re.I):
+                continue
+            for days, amount in _ageing_day_buckets(r):
+                out.append({"supplier": supplier,
+                            "days_past_due": days,
+                            "amount": amount,
+                            "source": "document_ap_ageing",
                             "source_document": ch.get("file_name")})
     return out
 
@@ -765,14 +900,252 @@ def inventory_movement_rows(data: dict) -> list:
     return out
 
 
+# ─────────────────────────────────────────────────────────────────────────────
+# GL-derived transaction populations (run #38 follow-up)
+# ─────────────────────────────────────────────────────────────────────────────
+# The parsed general ledger IS a dated, classified transaction population.
+# Collections, supplier payments and billing entries are derived from the
+# journals by their accounting side — never from balance arithmetic, so no
+# figure is implied into existence:
+#
+#   receipt  = journal debiting CASH and crediting RECEIVABLES
+#   payment  = journal crediting CASH and debiting PAYABLES, with a vendor
+#              resolved from the narration (never from a control-account total)
+#   billing  = journal crediting REVENUE
+#
+# Opening/closing journals (they touch equity: OPEN posts balances against
+# retained earnings, CLOSE closes revenue to it) are excluded from all three
+# populations so a year-end closing entry cannot masquerade as December
+# billings or a January opening entry as receipts.
+
+_CLASSIFY_FN = None
+
+
+def _classify_fn():
+    global _CLASSIFY_FN
+    if _CLASSIFY_FN is None:
+        try:
+            from BackEnd.Services.practitioner.audit_intelligence.accounting_data import (
+                classify_account,
+            )
+            _CLASSIFY_FN = classify_account
+        except Exception:  # pragma: no cover — standalone import
+            _CLASSIFY_FN = lambda code, name: "other"
+    return _CLASSIFY_FN
+
+
+def _tb_account_name_map(data: dict) -> dict:
+    """account_code → account_name from the snapshot's trial balance, so GL
+    lines (which carry codes only) can be classified by name like the TB."""
+    out: dict = {}
+    for r in (data or {}).get("trial_balance") or []:
+        if not isinstance(r, dict):
+            continue
+        code = str(r.get("account_code") or "")
+        name = str(r.get("account_name") or r.get("name") or "")
+        if code and code not in out:
+            out[code] = name
+    return out
+
+
+def _gl_journals(data: dict) -> list:
+    """Journals usable for cash-flow derivation: dicts with dated lines.
+
+    The snapshot stores the normalised journals ({id, date, ref, description,
+    lines:[{account_code, debit, credit}]}) — rows without lines cannot say
+    which accounts moved and are honestly unusable."""
+    out = []
+    for j in (data or {}).get("journals") or []:
+        if isinstance(j, dict) and isinstance(j.get("lines"), list) and j["lines"]:
+            out.append(j)
+    return out
+
+
+def _journal_class_totals(journal: dict, name_map: dict) -> dict:
+    """{classification: {debit, credit}} over one journal's lines."""
+    classify = _classify_fn()
+    totals: dict = {}
+    for ln in journal.get("lines") or []:
+        if not isinstance(ln, dict):
+            continue
+        code = str(ln.get("account_code") or "")
+        cls = classify(code, name_map.get(code, ""))
+        slot = totals.setdefault(cls, {"debit": 0.0, "credit": 0.0})
+        try:
+            slot["debit"] += float(ln.get("debit") or 0.0)
+        except (TypeError, ValueError):
+            pass
+        try:
+            slot["credit"] += float(ln.get("credit") or 0.0)
+        except (TypeError, ValueError):
+            pass
+    return totals
+
+
+def _touches_equity(class_totals: dict) -> bool:
+    eq = class_totals.get("equity") or {}
+    return bool(eq.get("debit") or eq.get("credit"))
+
+
+_PAY_TO_RE = re.compile(r"pay(?:ment)?\s*(?:to|:)\s*([A-Za-z0-9&.,'()\- ]{3,60})",
+                        re.I)
+_PAY_TO_TRIM_RE = re.compile(r"\s+(?:for|ref|inv|invoice|on|dated|being)\b.*$",
+                             re.I)
+
+
+def _vendor_from_narration(narration: str, supplier_lowers: dict) -> str:
+    """Resolve a vendor name from a journal narration — explicit
+    'payment to <name>' wording first, else a whole-word match against the
+    AP-ageing supplier list. Returns '' when the narration names nobody:
+    the bridge never invents supplier identities."""
+    m = _PAY_TO_RE.search(narration)
+    if m:
+        name = _PAY_TO_TRIM_RE.sub("", m.group(1)).strip(" .,;-")
+        # drop trailing reference-like tails ('payment to BuildCo 2026/03')
+        name = re.sub(r"\s+\d[\d/.\-]*\s*$", "", name).strip()
+        if len(name) >= 3 and not re.search(r"\b(?:bank|cash|tax|vat|paye)\b",
+                                            name, re.I):
+            return name
+    nl = f" {str(narration or '').lower()} "
+    best, best_len = "", 0
+    for low, orig in supplier_lowers.items():
+        if len(low) >= 4 and f" {low} " in nl and len(low) > best_len:
+            best, best_len = orig, len(low)
+    return best
+
+
+def ledger_receipts(data: dict) -> list:
+    """GL journals → dated customer-collection rows for REV-03.
+
+    A receipt is a journal that DEBITS a cash-class account and CREDITS a
+    receivables-class account — customer cash settling receivables. Loan
+    draws, own-account transfers and interest cannot satisfy both conditions;
+    the amount is the settled portion min(cash debited, receivables credited).
+    Entries without a parseable date are excluded (REV-03 needs the year)."""
+    name_map = _tb_account_name_map(data)
+    out: list = []
+    for j in _gl_journals(data):
+        t = _journal_class_totals(j, name_map)
+        if not t or _touches_equity(t):
+            continue
+        cash_d = (t.get("cash") or {}).get("debit") or 0.0
+        ar_c = (t.get("receivables") or {}).get("credit") or 0.0
+        amt = min(cash_d, ar_c)
+        if amt <= 0:
+            continue
+        d = str(j.get("date") or "")[:10]
+        if d[:4].isdigit() and len(d) < 10:
+            continue
+        out.append({"receipt_date": d,
+                    "amount": round(amt, 2),
+                    "reference": str(j.get("ref") or j.get("id") or ""),
+                    "source": "general_ledger"})
+    return out
+
+
+def ledger_vendor_payments(data: dict) -> list:
+    """GL journals → dated, vendor-attributed supplier-payment rows for
+    TX-02 / TX-03 / AP-01.
+
+    A payment is a journal crediting cash and debiting a payables-class
+    account (settling supplier liabilities). The vendor comes from the
+    narration — an explicit 'payment to <name>' wording or a whole-word match
+    against the AP-ageing supplier list. Entries whose narration names nobody
+    are EXCLUDED: a control-account total ('Trade payables') is not a vendor,
+    and grouping payments by control account would fabricate duplicate-
+    payment patterns out of routine settlements."""
+    suppliers = [row["supplier"] for row in payables_ageing_rows(data)]
+    supplier_lowers = {}
+    for s in suppliers:
+        low = str(s).lower()
+        if low and low not in supplier_lowers:
+            supplier_lowers[low] = s
+    name_map = _tb_account_name_map(data)
+    out: list = []
+    for j in _gl_journals(data):
+        t = _journal_class_totals(j, name_map)
+        if not t or _touches_equity(t):
+            continue
+        cash_c = (t.get("cash") or {}).get("credit") or 0.0
+        ap_d = (t.get("payables") or {}).get("debit") or 0.0
+        amt = min(cash_c, ap_d)
+        if amt <= 0:
+            continue
+        narration = str(j.get("description") or "")
+        vendor = _vendor_from_narration(narration, supplier_lowers)
+        if not vendor:
+            # the narration names nobody — try the journal reference alone so
+            # a ref like 'PAY BuildCo' still attributes, but the ref can never
+            # contaminate a name resolved from the description
+            vendor = _vendor_from_narration(str(j.get("ref") or ""), supplier_lowers)
+        if not vendor:
+            continue
+        d = str(j.get("date") or "")[:10]
+        out.append({"payment_date": d,
+                    "amount": round(amt, 2),
+                    "vendor_id": vendor,
+                    "reference": str(j.get("ref") or j.get("id") or ""),
+                    "source": "general_ledger"})
+    return out
+
+
+def ledger_billing_entries(data: dict) -> list:
+    """GL revenue credits → dated billing entries for REV-04.
+
+    Journal-level billing population (NOT customer-attributed invoices): each
+    entry is a CREDIT to a revenue-class account on a posting date within the
+    reporting year. Equity-touching journals are excluded so year-end closing
+    entries cannot masquerade as December billings. The entries feed the
+    year-end concentration arithmetic only; TX-01 deliberately does not
+    consume them (no customer attribution — see module docstring)."""
+    pe = str((data or {}).get("period_end") or "")
+    year = pe[:4] if pe[:4].isdigit() else None
+    name_map = _tb_account_name_map(data)
+    out: list = []
+    for j in _gl_journals(data):
+        t = _journal_class_totals(j, name_map)
+        if not t or _touches_equity(t):
+            continue
+        rev_c = (t.get("revenue") or {}).get("credit") or 0.0
+        if rev_c <= 0:
+            continue
+        d = str(j.get("date") or "")[:10]
+        if year and d[:4] != year:
+            continue
+        if d[:4].isdigit() and len(d) < 10:
+            continue
+        out.append({"invoice_date": d,
+                    "total_amount": round(rev_c, 2),
+                    "status": "posted",
+                    "number": str(j.get("ref") or j.get("id") or ""),
+                    "id": j.get("id"),
+                    "customer_id": None,
+                    "source": "general_ledger"})
+    return out
+
+
 def build_external_extras(data: dict) -> dict:
-    """All schedule-derived module extras for a Mode B run, keyed so the
+    """All schedule/GL-derived module extras for a Mode B run, keyed so the
     analytical tests can consume them (keys omitted when the snapshot carries
-    no such schedule — tests then keep their clean skips)."""
+    no such population — tests then keep their clean skips)."""
     extras: dict = {}
     ar = receivables_ageing_rows(data)
     if ar:
         extras["receivable_ageing_invoices"] = ar
+    ap = payables_ageing_rows(data)
+    if ap:
+        extras["payables_ageing_invoices"] = ap
+        extras["vendors"] = [{"id": s, "name": s}
+                             for s in sorted({r["supplier"] for r in ap})]
+    receipts = ledger_receipts(data)
+    if receipts:
+        extras["ledger_receipts"] = receipts
+    payments = ledger_vendor_payments(data)
+    if payments:
+        extras["vendor_payments"] = payments
+    billings = ledger_billing_entries(data)
+    if billings:
+        extras["ledger_billing_entries"] = billings
     payroll = payroll_schedule_rows(data)
     if payroll:
         extras["payroll_schedule_rows"] = payroll

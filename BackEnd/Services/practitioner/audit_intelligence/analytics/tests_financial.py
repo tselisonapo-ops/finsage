@@ -146,7 +146,16 @@ def test_receivables_vs_revenue(dataset: dict, classified: dict,
 def test_revenue_vs_cash(dataset: dict, classified: dict, extras: dict,
                          prior_classified: Optional[dict]) -> dict:
     tid = "REV-03"
+    # FIX 2026-12-24 (engagement 23 run #38): external-mode runs held no
+    # module receipts, but the parsed GL journals DO describe collections —
+    # each journal that debits cash and credits receivables settles customer
+    # balances (schedule_datasets.ledger_receipts). Fall back to them with
+    # the derivation named in the metrics.
     receipts = extras.get("receipts") or []
+    basis = "integrated receipts module"
+    if not receipts:
+        receipts = extras.get("ledger_receipts") or []
+        basis = "ledger cash-vs-receivables journals"
     cur_rev = class_total(classified, "revenue")
     if not receipts or not cur_rev:
         return make_result(tid, "Revenue vs cash collections", "revenue", "skipped",
@@ -160,7 +169,7 @@ def test_revenue_vs_cash(dataset: dict, classified: dict, extras: dict,
             collections += _num(r.get("amount"))
     metrics = {"revenue": round(cur_rev, 2), "cash_collections_year": round(collections, 2),
                "collections_ratio": round(collections / cur_rev, 3) if cur_rev else None,
-               "receipts_count": len(receipts)}
+               "receipts_count": len(receipts), "receipts_basis": basis}
     ratio = metrics["collections_ratio"]
     if ratio is not None and ratio < 0.75:
         sev = "high" if ratio < 0.55 else "medium"
@@ -197,10 +206,19 @@ def test_revenue_vs_cash(dataset: dict, classified: dict, extras: dict,
 
 def test_year_end_sales(dataset: dict, classified: dict, extras: dict) -> dict:
     tid = "REV-04"
+    # FIX 2026-12-24 (engagement 23 run #38): when no invoice listing exists,
+    # the GL revenue credits still form a dated billing population
+    # (ledger_billing_entries — journal-level, no customer attribution). The
+    # concentration arithmetic is valid on them; the basis is stated in the
+    # metrics so the population is never mistaken for an invoice listing.
     invoices = extras.get("invoices") or []
+    basis = "invoice listing"
+    if not invoices:
+        invoices = extras.get("ledger_billing_entries") or []
+        basis = "ledger billing entries (journal-level)"
     if not invoices:
         return make_result(tid, "Year-end sales concentration", "revenue", "skipped",
-                           message="No invoices data available.")
+                           message="No invoice or billing data available.")
     pe = str(dataset.get("period_end") or "")
     try:
         period_end = date.fromisoformat(pe[:10])
@@ -234,6 +252,7 @@ def test_year_end_sales(dataset: dict, classified: dict, extras: dict) -> dict:
         "last30_pct": round(last30_total / year_total * 100, 2) if year_total else None,
         "last7_pct": round(last7_total / year_total * 100, 2) if year_total else None,
         "invoice_count": len(invoices),
+        "population_basis": basis,
     }
     pct30 = metrics["last30_pct"] or 0.0
     if pct30 > 25.0 and year_total > 0:

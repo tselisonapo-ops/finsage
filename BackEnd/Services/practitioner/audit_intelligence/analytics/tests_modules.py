@@ -350,27 +350,48 @@ def test_customer_concentration(dataset: dict, classified: dict, extras: dict) -
         if d != year:
             continue
         totals[inv.get("customer_id")] += _num(inv.get("total_amount"))
+    basis = "annual invoicing"
+    # FIX 2026-12-24 (engagement 23 run #38): an external-mode run holds no
+    # invoice listing, but the uploaded AR-ageing schedule DOES show who owed
+    # what at the reporting date — the right population for credit-risk
+    # concentration. Fall back to it with the basis named; a balance
+    # concentration is not an invoicing concentration and is never labelled
+    # as one.
+    if not totals:
+        for row in extras.get("receivable_ageing_invoices") or []:
+            cust = row.get("customer")
+            if not cust:
+                continue
+            totals[cust] += _num(row.get("amount"))
+        basis = "year-end outstanding balances (uploaded ageing schedule)"
     if not totals:
         return make_result(tid, "Customer concentration", "receivables", "skipped",
-                           message="No invoice data for the reporting year.")
+                           message="No invoice or receivable balance data available.")
     grand = sum(totals.values())
     ranked = sorted(totals.items(), key=lambda kv: -kv[1])
     top1_share = ranked[0][1] / grand if grand else 0.0
     top3_share = sum(v for _, v in ranked[:3]) / grand if grand else 0.0
     customers = extras.get("customers") or []
     name_map = {c.get("id"): c.get("name") for c in customers}
+    for row in extras.get("receivable_ageing_invoices") or []:
+        cust = row.get("customer")
+        if cust and cust not in name_map:
+            name_map[cust] = cust
     metrics = {"year_total_invoiced": round(grand, 2),
                "top_customer_share": round(top1_share, 4),
                "top3_share": round(top3_share, 4),
+               "population_basis": basis,
                "top_customer": ({"id": ranked[0][0], "name": name_map.get(ranked[0][0])} if ranked else None)}
     if top1_share > 0.30:
         sev = "high" if top1_share > 0.5 else "medium"
+        pop_label = ("annual invoicing" if basis == "annual invoicing"
+                     else "year-end outstanding receivables")
         return make_result(
             tid, "Customer concentration", "receivables", "flag", sev, metrics,
-            message=f"Top customer represents {top1_share * 100:.1f}% of annual invoicing.",
+            message=f"Top customer represents {top1_share * 100:.1f}% of {pop_label}.",
             finding=finding_payload(
                 tid, "High customer concentration", "business_risk", sev,
-                f"A single customer accounts for {top1_share * 100:.1f}% of invoicing. "
+                f"A single customer accounts for {top1_share * 100:.1f}% of {pop_label}. "
                 "Concentration raises revenue-recognition risk (management pressure) and "
                 "going-concern exposure if the relationship ends.",
                 period_label=pe,
@@ -391,27 +412,44 @@ def test_customer_concentration(dataset: dict, classified: dict, extras: dict) -
 def test_supplier_concentration(dataset: dict, extras: dict) -> dict:
     tid = "AP-01"
     payments = extras.get("vendor_payments") or []
-    if not payments:
-        return make_result(tid, "Supplier concentration", "payables", "skipped",
-                           message="No vendor payment data.")
     totals: dict = defaultdict(float)
     for p in payments:
         totals[p.get("vendor_id")] += _num(p.get("amount"))
+    basis = "vendor payments"
+    # FIX 2026-12-24 (engagement 23 run #38): vendor-attributed payments are
+    # often unavailable in external mode (ledger narrations name no supplier),
+    # but the uploaded AP-ageing schedule shows who was owed what at the
+    # reporting date — the right population for supplier dependence. Fall
+    # back to it with the basis named (the AP schedule's kind was even
+    # mis-stored as 'ar_schedule'; payables_ageing_rows resolves it).
+    if not totals:
+        for row in extras.get("payables_ageing_invoices") or []:
+            sup = row.get("supplier")
+            if not sup:
+                continue
+            totals[sup] += _num(row.get("amount"))
+        basis = "year-end outstanding balances (uploaded AP ageing schedule)"
+    if not totals:
+        return make_result(tid, "Supplier concentration", "payables", "skipped",
+                           message="No vendor payment or payables balance data available.")
     grand = sum(totals.values())
     ranked = sorted(totals.items(), key=lambda kv: -kv[1])
     top1 = ranked[0][1] / grand if grand else 0.0
     vendors = extras.get("vendors") or []
     name_map = {v.get("id"): v.get("name") for v in vendors}
     metrics = {"payments_total": round(grand, 2), "top_supplier_share": round(top1, 4),
+               "population_basis": basis,
                "top_supplier": {"id": ranked[0][0], "name": name_map.get(ranked[0][0])} if ranked else None}
     if top1 > 0.35:
         sev = "medium"
+        pop_label = ("payments" if basis == "vendor payments"
+                     else "year-end outstanding payables")
         return make_result(
             tid, "Supplier concentration", "payables", "flag", sev, metrics,
-            message=f"Top supplier represents {top1 * 100:.1f}% of payments.",
+            message=f"Top supplier represents {top1 * 100:.1f}% of {pop_label}.",
             finding=finding_payload(
                 tid, "High supplier concentration", "payables", sev,
-                f"One supplier accounts for {top1 * 100:.1f}% of payments — assess completeness "
+                f"One supplier accounts for {top1 * 100:.1f}% of {pop_label} — assess completeness "
                 "of recorded liabilities and the business's dependence on this supplier.",
                 period_label=str(dataset.get("period_end") or ""),
                 supporting_figures=metrics,
