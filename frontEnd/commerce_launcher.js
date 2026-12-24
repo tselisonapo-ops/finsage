@@ -1,10 +1,33 @@
 /**
- * commerce_launcher.js — FinSage Commerce launcher for the main FinSage app.
+ * commerce_launcher.js (v2) — FinSage Commerce launcher for the main app.
  *
  * DROP-IN INTEGRATION (no dashboard.js edits required):
  *   1. Copy this file next to dashboard.js in the main FinSage frontend.
  *   2. Load it AFTER dashboard.js in dashboard.html:
- *        <script src="commerce_launcher.js?v=1"></script>
+ *        <script src="commerce_launcher.js?v=2"></script>
+ *
+ * v2 — TOKEN HANDOFF DIAGNOSTICS + VALIDITY GATE
+ * ----------------------------------------------
+ * The [REDIRECT TRACE] instrumentation only logs fs_user_token in
+ * localStorage/sessionStorage. It does NOT log fs_active_company_token
+ * (sessionStorage), the in-memory token held by token_manager.js, or the
+ * legacy authToken key — yet window.getToken() checks ALL of those first.
+ * Result: a trace showing fs_user_token_local:false / session:false does
+ * NOT mean the launch carries no token — window.open() only fires AFTER
+ * the launcher's `if (!token) return` gate, so a token WAS found. v2 makes
+ * the carried token VISIBLE and VERIFIED at launch:
+ *
+ *   [LAUNCH COMMERCE] { url, companyId, tokenSources: {...}, token:
+ *     { source, sub, company_id, exp, expires_in_s, expired } }
+ *
+ * Selection policy: only a DECODABLE, NON-EXPIRED JWT opens the window.
+ * Among valid candidates the one whose company_id claim matches the launch
+ * company wins (then the latest exp). If the winner's company claim differs
+ * from the launcher's cached companyId, the CLAIM wins and the launch is
+ * re-aligned (the backend resolves the company from the DB anyway).
+ * If every candidate is expired/absent the window is NOT opened — the user
+ * is told to sign in again instead of landing in a workspace that can only
+ * fail with 401s.
  *
  * It replicates the POS launch mechanics from dashboard.js EXACTLY:
  *
@@ -93,7 +116,91 @@
   }
 
   // ─────────────────────────────────────────────────────────────
-  // 3) Launch flow — exact clone of launchPos() from dashboard.js
+  // 3) Token diagnostics — make the carried token VISIBLE
+  //
+  // window.getToken() resolution order (dashboard.js hard bootstrap):
+  //   1. sessionStorage["fs_active_company_token"]  ← company-switch token
+  //   2. sessionStorage["fs_user_token"]
+  //   3. localStorage["fs_user_token"]
+  // With token_manager.js loaded, getToken() is the IN-MEMORY token +
+  // refresh cookie instead — none of which the REDIRECT TRACE logs.
+  // ─────────────────────────────────────────────────────────────
+
+  function decodeJwtPayload(token) {
+    try {
+      const part = String(token || "").split(".")[1];
+      if (!part) return null;
+      const b64 = part.replace(/-/g, "+").replace(/_/g, "/");
+      const json = decodeURIComponent(
+        atob(b64)
+          .split("")
+          .map((c) => "%" + ("00" + c.charCodeAt(0).toString(16)).slice(-2))
+          .join("")
+      );
+      return JSON.parse(json);
+    } catch {
+      return null;
+    }
+  }
+
+  function collectTokenCandidates() {
+    const sources = [
+      { name: "window.getToken()", read: () => (typeof window.getToken === "function" ? window.getToken() || "" : "") },
+      { name: "sessionStorage.fs_active_company_token", read: () => sessionStorage.getItem("fs_active_company_token") || "" },
+      { name: "sessionStorage.fs_user_token", read: () => sessionStorage.getItem("fs_user_token") || "" },
+      { name: "localStorage.fs_user_token", read: () => localStorage.getItem("fs_user_token") || "" },
+      { name: "localStorage.authToken", read: () => localStorage.getItem("authToken") || "" },
+    ];
+
+    const byToken = new Map(); // dedupe — the same JWT reachable via several keys
+    for (const src of sources) {
+      let value = "";
+      try { value = String(src.read() || "").trim(); } catch { value = ""; }
+      if (!value) continue;
+      const entry = byToken.get(value);
+      if (entry) entry.sources.push(src.name);
+      else byToken.set(value, { token: value, sources: [src.name] });
+    }
+    return Array.from(byToken.values());
+  }
+
+  function inspectCandidates(candidates) {
+    const nowSec = Math.floor(Date.now() / 1000);
+    return candidates.map((c) => {
+      const payload = decodeJwtPayload(c.token);
+      const exp = Number(payload?.exp || 0);
+      return {
+        ...c,
+        payload,
+        parsed: Boolean(payload),
+        sub: payload ? (payload.sub ?? payload.user_id ?? null) : null,
+        company_id: payload && payload.company_id != null ? Number(payload.company_id) : null,
+        exp,
+        expired: payload ? (!exp || exp <= nowSec) : true,
+        expires_in_s: exp ? exp - nowSec : null,
+      };
+    });
+  }
+
+  function chooseToken(inspected, launchCid) {
+    const valid = inspected.filter((c) => c.parsed && !c.expired);
+    if (valid.length) {
+      // company-match first, then the freshest exp
+      valid.sort((a, b) => {
+        const am = a.company_id != null && Number(launchCid) === a.company_id ? 0 : 1;
+        const bm = b.company_id != null && Number(launchCid) === b.company_id ? 0 : 1;
+        if (am !== bm) return am - bm;
+        return (b.exp || 0) - (a.exp || 0);
+      });
+      return valid[0];
+    }
+    // Nothing valid — surface the least-stale candidate for the log
+    inspected.sort((a, b) => (b.exp || 0) - (a.exp || 0));
+    return inspected[0] || null;
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // 4) Launch flow — clone of launchPos() with the v2 token gate
   // ─────────────────────────────────────────────────────────────
   function launchCommerce() {
     if (!canAccessCommerce()) {
@@ -106,20 +213,14 @@
       return;
     }
 
-    const company = window.CURRENT_COMPANY || {};
+    let company = window.CURRENT_COMPANY || {};
 
-    const companyId =
+    let companyId =
       company.id ||
       window.CURRENT_COMPANY_ID ||
       localStorage.getItem("CURRENT_COMPANY_ID") ||
       localStorage.getItem("company_id") ||
       "";
-
-    // Same persistence pattern as launchPos()
-    localStorage.setItem("active_company", JSON.stringify(company));
-    localStorage.setItem("active_company_id", String(companyId));
-    localStorage.setItem("commerce_company", JSON.stringify(company));
-    localStorage.setItem("commerce_company_id", String(companyId));
 
     const isLocal =
       location.hostname === "127.0.0.1" ||
@@ -130,22 +231,85 @@
       ? "http://127.0.0.1:5175/commerce/"
       : "/commerce/";
 
+    // ── v2 token gate: inspect EVERY source before opening the window ──
+    const inspected = inspectCandidates(collectTokenCandidates());
+    const chosen = chooseToken(inspected, companyId);
+
     console.log("[LAUNCH COMMERCE]", {
       url: commerceUrl,
       companyId,
+      tokenSources: Object.fromEntries(
+        sourcesStateSummary()
+      ),
+      candidates: inspected.map((c) => ({
+        sources: c.sources,
+        sub: c.sub,
+        company_id: c.company_id,
+        exp: c.exp || null,
+        expires_in_s: c.expires_in_s,
+        expired: c.expired,
+      })),
+      token: chosen
+        ? {
+            source: chosen.sources[0],
+            sub: chosen.sub,
+            company_id: chosen.company_id,
+            exp: chosen.exp || null,
+            expires_in_s: chosen.expires_in_s,
+            expired: chosen.expired,
+          }
+        : null,
     });
 
-    const token =
-      window.getToken?.() ||
-      sessionStorage.getItem("fs_user_token") ||
-      localStorage.getItem("fs_user_token") ||
-      localStorage.getItem("authToken") ||
-      "";
+    function sourcesStateSummary() {
+      return [
+        ["window.getToken()", typeof window.getToken === "function" ? Boolean(window.getToken()) : false],
+        ["sessionStorage.fs_active_company_token", Boolean(sessionStorage.getItem("fs_active_company_token"))],
+        ["sessionStorage.fs_user_token", Boolean(sessionStorage.getItem("fs_user_token"))],
+        ["localStorage.fs_user_token", Boolean(localStorage.getItem("fs_user_token"))],
+        ["localStorage.authToken", Boolean(localStorage.getItem("authToken"))],
+      ];
+    }
 
-    if (!token) {
+    if (!chosen || (!chosen.parsed && inspected.length === 0)) {
       alert("Your FinSage session could not be found. Please sign in again.");
       return;
     }
+
+    if (chosen.expired) {
+      // Never open a workspace whose only token is already dead — that is
+      // exactly how users end up staring at opaque 401/403 screens.
+      console.warn(
+        "[LAUNCH COMMERCE] every token candidate is expired/undecodable — " +
+        "blocking launch (chosen exp:", chosen.exp || "none", ")"
+      );
+      alert("Your FinSage session has expired. Please sign in to FinSage again, then relaunch Commerce.");
+      return;
+    }
+
+    const token = chosen.token;
+
+    // The token claim is what the backend authenticates — when it points
+    // at a different company than the launcher's cached id, launch with
+    // the CLAIM and let the backend resolve the membership from the DB.
+    if (chosen.company_id != null && Number(companyId) !== chosen.company_id) {
+      console.warn(
+        "[LAUNCH COMMERCE] companyId mismatch — cached", companyId,
+        "≠ token claim", chosen.company_id, "→ launching with the token claim"
+      );
+      companyId = chosen.company_id;
+      const claimedCompany =
+        (window.CURRENT_COMPANY && Number(window.CURRENT_COMPANY.id) === chosen.company_id)
+          ? window.CURRENT_COMPANY
+          : { id: chosen.company_id };
+      localStorage.setItem("active_company", JSON.stringify(claimedCompany));
+      localStorage.setItem("commerce_company", JSON.stringify(claimedCompany));
+      company = claimedCompany;
+    }
+
+    // Same persistence pattern as launchPos()
+    localStorage.setItem("active_company_id", String(companyId));
+    localStorage.setItem("commerce_company_id", String(companyId));
 
     const commerceWindow = window.open(commerceUrl, "_blank");
 
@@ -199,6 +363,19 @@
     launchCommerce,
     canAccessCommerce,
     companyCanUseCommerce,
+  };
+
+  // Console triage helper:
+  //   FS_COMMERCE.inspectTokens()  → the exact candidate list the launcher sees
+  window.FS_COMMERCE.inspectTokens = function () {
+    return inspectCandidates(collectTokenCandidates()).map((c) => ({
+      sources: c.sources,
+      sub: c.sub,
+      company_id: c.company_id,
+      exp: c.exp || null,
+      expires_in_s: c.expires_in_s,
+      expired: c.expired,
+    }));
   };
 
   // ─────────────────────────────────────────────────────────────
@@ -290,7 +467,7 @@
       new MutationObserver(watch).observe(badge, { childList: true, subtree: true, characterData: true });
     }
 
-    console.log("[commerce_launcher] ready — retail-only gate active");
+    console.log("[commerce_launcher] v2 ready — retail-only gate + token diagnostics active");
   }
 
   if (document.readyState === "loading") {
