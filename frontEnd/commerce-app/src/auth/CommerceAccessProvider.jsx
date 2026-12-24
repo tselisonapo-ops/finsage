@@ -77,7 +77,8 @@ const ALLOWED_LAUNCHER_ORIGINS = [
 ];
 
 export function CommerceAccessProvider({ children }) {
-  // status: booting | ready | unauthenticated | not_retail | denied | error
+  // status: booting | ready | unauthenticated | not_retail | denied |
+  //         company_unavailable | error
   const [status, setStatus] = useState("booting");
   const [company, setCompany] = useState(() => getCompanyContext());
   const [user, setUser] = useState(() => {
@@ -232,6 +233,20 @@ export function CommerceAccessProvider({ children }) {
         setStatus("denied");
       } else if (err.code === "commerce_retail_only") {
         setStatus("not_retail");
+      } else if (
+        err.code === "commerce_company_inactive" ||
+        err.code === "commerce_company_not_found"
+      ) {
+        // The SESSION is valid — the backend decoded the token and
+        // resolved a company id — but the company row itself is missing
+        // or inactive in the backend database. This is a company/tenant
+        // problem, NOT an authentication problem, so it must never be
+        // shown as "sign-in required". Surface the backend's own words.
+        setDeniedReason(
+          err.message ||
+            "This company was not found or is inactive in FinSage."
+        );
+        setStatus("company_unavailable");
       } else if (err.status === 401 || err.status === 403) {
         setStatus("unauthenticated");
       } else {

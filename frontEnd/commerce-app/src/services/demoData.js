@@ -138,6 +138,46 @@ export const demoInventory = {
     { id: "RES-1041", product: "USB-C Hub", sku: "SKU-UH-031", qty: 23, source: "Marketplace orders", status: "Active", created_at: daysAgo(0.6) },
     { id: "RES-1039", product: "Smart Watch Pro", sku: "SKU-SW-014", qty: 52, source: "Marketplace orders", status: "Active", created_at: daysAgo(1.1) },
   ],
+
+  // ── Stock Items sub-page ────────────────────────────────────
+  items: [
+    { sku: "SKU-WH-001", name: "Wireless Headphones", category: "Audio", location: "Main warehouse", on_hand: 1200, reserved: 150, available: 1050, reorder_point: 200, unit_cost: 385, unit_price: 979, status: "Healthy" },
+    { sku: "SKU-SW-014", name: "Smart Watch Pro", category: "Wearables", location: "Takealot fulfilment", on_hand: 640, reserved: 52, available: 588, reorder_point: 120, unit_cost: 610, unit_price: 1499, status: "Healthy" },
+    { sku: "SKU-TB-008", name: "Travel Backpack", category: "Bags", location: "Retail store", on_hand: 420, reserved: 30, available: 390, reorder_point: 90, unit_cost: 165, unit_price: 449, status: "Healthy" },
+    { sku: "SKU-UH-031", name: "USB-C Hub", category: "Accessories", location: "Main warehouse", on_hand: 85, reserved: 23, available: 62, reorder_point: 100, unit_cost: 128, unit_price: 419, status: "Low stock" },
+    { sku: "SKU-BS-045", name: "Bluetooth Speaker", category: "Audio", location: "Takealot fulfilment", on_hand: 0, reserved: 0, available: 0, reorder_point: 60, unit_cost: 210, unit_price: 599, status: "Out of stock" },
+    { sku: "SKU-PB-010", name: "Power Bank 20 000mAh", category: "Accessories", location: "Amazon FBA", on_hand: 310, reserved: 44, available: 266, reorder_point: 80, unit_cost: 148, unit_price: 389, status: "Healthy" },
+    { sku: "SKU-KB-077", name: "Mechanical Keyboard", category: "Computing", location: "Main warehouse", on_hand: 156, reserved: 12, available: 144, reorder_point: 50, unit_cost: 420, unit_price: 899, status: "Healthy" },
+    { sku: "SKU-ME-203", name: "Wireless Mouse", category: "Computing", location: "Retail store", on_hand: 96, reserved: 18, available: 78, reorder_point: 40, unit_cost: 95, unit_price: 249, status: "Healthy" },
+    { sku: "SKU-CH-118", name: "Fast Charger 65W", category: "Accessories", location: "Amazon FBA", on_hand: 34, reserved: 9, available: 25, reorder_point: 60, unit_cost: 88, unit_price: 229, status: "Low stock" },
+    { sku: "SKU-DS-052", name: "Phone Desk Stand", category: "Accessories", location: "Main warehouse", on_hand: 210, reserved: 15, available: 195, reorder_point: 40, unit_cost: 54, unit_price: 159, status: "Healthy" },
+    { sku: "SKU-EA-019", name: "In-Ear Earbuds", category: "Audio", location: "Takealot fulfilment", on_hand: 58, reserved: 11, available: 47, reorder_point: 70, unit_cost: 76, unit_price: 199, status: "Low stock" },
+    { sku: "SKU-SC-061", name: "Screen Protector 3-pack", category: "Accessories", location: "Retail store", on_hand: 480, reserved: 22, available: 458, reorder_point: 100, unit_cost: 18, unit_price: 79, status: "Healthy" },
+  ],
+
+  // ── Movements sub-page ──────────────────────────────────────
+  movements: [
+    { id: "TX-20981", sku: "SKU-UH-031", product: "USB-C Hub", type: "Adjustment", qty: -5, location: "Main warehouse", reference: "Stock count Dec", user: "T. Seliane", created_at: daysAgo(0.2) },
+    { id: "TX-20980", sku: "SKU-WH-001", product: "Wireless Headphones", type: "Sale", qty: -42, location: "Takealot fulfilment", reference: "ORD-001285", user: "System", created_at: daysAgo(0.5) },
+    { id: "TX-20979", sku: "SKU-BS-045", product: "Bluetooth Speaker", type: "Transfer", qty: -60, location: "Main warehouse → Amazon FBA", reference: "TRF-0318", user: "N. Dlamini", created_at: daysAgo(0.9) },
+    { id: "TX-20978", sku: "SKU-SW-014", product: "Smart Watch Pro", type: "Receipt", qty: 250, location: "Main warehouse", reference: "GRN-5541 · Suppliers Inc", user: "N. Dlamini", created_at: daysAgo(1.4) },
+    { id: "TX-20977", sku: "SKU-ME-203", product: "Wireless Mouse", type: "Sale", qty: -14, location: "Retail store", reference: "POS sale #8821", user: "Cashier 2", created_at: daysAgo(1.7) },
+    { id: "TX-20976", sku: "SKU-CH-118", product: "Fast Charger 65W", type: "Sale", qty: -36, location: "Amazon FBA", reference: "ORD-001279", user: "System", created_at: daysAgo(2.1) },
+    { id: "TX-20975", sku: "SKU-EA-019", product: "In-Ear Earbuds", type: "Adjustment", qty: -9, location: "Takealot fulfilment", reference: "Damaged in transit", user: "T. Seliane", created_at: daysAgo(2.6) },
+    { id: "TX-20974", sku: "SKU-PB-010", product: "Power Bank 20 000mAh", type: "Receipt", qty: 300, location: "Amazon FBA", reference: "GRN-5538 · VoltSA", user: "N. Dlamini", created_at: daysAgo(3.2) },
+    { id: "TX-20973", sku: "SKU-TB-008", product: "Travel Backpack", type: "Transfer", qty: 40, location: "Main warehouse → Retail store", reference: "TRF-0311", user: "N. Dlamini", created_at: daysAgo(3.9) },
+    { id: "TX-20972", sku: "SKU-SC-061", product: "Screen Protector 3-pack", type: "Sale", qty: -85, location: "Retail store", reference: "POS sale #8814", user: "Cashier 1", created_at: daysAgo(4.4) },
+    { id: "TX-20971", sku: "SKU-KB-077", product: "Mechanical Keyboard", type: "Receipt", qty: 100, location: "Main warehouse", reference: "GRN-5530 · Keyflow", user: "N. Dlamini", created_at: daysAgo(5.1) },
+    { id: "TX-20970", sku: "SKU-UH-031", product: "USB-C Hub", type: "Sale", qty: -28, location: "Main warehouse", reference: "ORD-001262", user: "System", created_at: daysAgo(5.8) },
+  ],
+
+  // ── Stocktake sub-page ──────────────────────────────────────
+  stocktakes: [
+    { id: "ST-0127", location: "Retail store", scope: "Full count", counted: 148, lines: 148, variance: -6, status: "Counting", started_at: daysAgo(0.1), user: "T. Seliane" },
+    { id: "ST-0126", location: "Main warehouse", scope: "Cycle count — Bay A", counted: 64, lines: 64, variance: 0, status: "Completed", started_at: daysAgo(2.3), user: "N. Dlamini" },
+    { id: "ST-0125", location: "Takealot fulfilment", scope: "Reconciliation", counted: 41, lines: 43, variance: -2, status: "Review", started_at: daysAgo(4.6), user: "T. Seliane" },
+    { id: "ST-0124", location: "Amazon FBA", scope: "Cycle count — Bin 12", counted: 30, lines: 30, variance: 0, status: "Completed", started_at: daysAgo(7.2), user: "N. Dlamini" },
+  ],
 };
 
 export const demoChannels = [

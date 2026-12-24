@@ -13,6 +13,7 @@
 import { getCompanyId } from "../config.js";
 import { getJson, postJson, patchJson } from "../api.js";
 import * as demo from "./demoData.js";
+import * as inventoryStore from "./inventoryStore.js";
 
 let DEMO_MODE = false;
 
@@ -144,15 +145,73 @@ export const commerceApi = {
   },
 
   // ── Inventory (reuses existing FinSage inventory tables) ──
+  //  inventory_items  → what the shop sells (catalog definitions)
+  //  inventory_tx + tx_lines → stock transactions (receipts, sales…)
+  //  inventory_layers → the actual stock on hand (Σ qty_in − qty_out)
   inventoryOverview() {
     return call(
       () => getJson(`${base()}/inventory/overview`),
-      () => demo.demoInventory
+      () => inventoryStore.overview()
+    );
+  },
+
+  inventoryItems({ q = "", status = "", location = "" } = {}) {
+    return call(
+      () => {
+        const qs = new URLSearchParams();
+        if (q) qs.set("q", q);
+        if (status) qs.set("status", status);
+        if (location) qs.set("location", location);
+        return getJson(`${base()}/inventory/items?${qs.toString()}`);
+      },
+      () => inventoryStore.listItems({ q, status, location })
+    );
+  },
+
+  /** POST /inventory/items — defines a new item in inventory_items. */
+  createInventoryItem(payload) {
+    return call(
+      () => postJson(`${base()}/inventory/items`, payload),
+      () => inventoryStore.createItem(payload)
+    );
+  },
+
+  /** POST /inventory/receipts — receive stock: inventory_tx + tx_lines
+   *  + inventory_layers qty_in (the "Inventory Movement" write). */
+  receiveInventory(payload) {
+    return call(
+      () => postJson(`${base()}/inventory/receipts`, payload),
+      () => inventoryStore.receiveStock(payload)
+    );
+  },
+
+  inventoryMovements({ q = "", type = "" } = {}) {
+    return call(
+      () => {
+        const qs = new URLSearchParams();
+        if (q) qs.set("q", q);
+        if (type) qs.set("type", type);
+        return getJson(`${base()}/inventory/movements?${qs.toString()}`);
+      },
+      () => inventoryStore.listTx({ q, type })
+    );
+  },
+
+  stocktakes() {
+    return call(
+      () => getJson(`${base()}/inventory/stocktakes`),
+      () => ({ stocktakes: demo.demoInventory.stocktakes })
     );
   },
 
   adjustStock(payload) {
-    return postJson(`${base()}/inventory/adjustments`, payload);
+    return call(
+      () => postJson(`${base()}/inventory/adjustments`, payload),
+      () =>
+        payload.tx_type === "transfer"
+          ? inventoryStore.transferStock(payload)
+          : inventoryStore.adjustStock(payload)
+    );
   },
 
   reservations() {

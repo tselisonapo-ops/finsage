@@ -1,24 +1,30 @@
-/** Inventory.jsx — Consolidated stock position.
+/** Inventory.jsx — Inventory sub-page: Stock Overview.
  *
  *  Reads stock from the EXISTING FinSage inventory tables
  *  (inventory_items + inventory_layers via the Commerce backend) and
  *  overlays Commerce reservations and channel allocations on top.
+ *  Stock Items / Movements / Stocktake live on sibling sub-pages.
  */
 
 import { useState } from "react";
-import { ArrowLeftRight, PackageSearch, ClipboardCheck, Layers3, AlertTriangle } from "lucide-react";
+import { ArrowLeftRight, PackageSearch, ClipboardCheck, Layers3, AlertTriangle, PackageOpen } from "lucide-react";
 import { commerceApi } from "../services/commerceApi.js";
-import { useCommerce } from "../auth/CommerceAccessProvider.jsx";
+import { useInventoryVersion } from "../services/inventoryStore.js";
 import {
-  PageHead, Card, Stat, Table, Tag, BarRow, Modal, toast, useAsync, StatsSkeleton,
+  PageHead, Card, Stat, Table, Tag, BarRow, toast, useAsync, StatsSkeleton,
 } from "../components/ui.jsx";
 import { num, statusVariant } from "../utils/format.js";
+import { AdjustStockModal, TransferStockModal, ReceiveStockModal } from "./inventory/modals.jsx";
 
 export function Inventory() {
   const [adjustOpen, setAdjustOpen] = useState(false);
   const [transferOpen, setTransferOpen] = useState(false);
+  const [receiveOpen, setReceiveOpen] = useState(false);
 
-  const overview = useAsync(() => commerceApi.inventoryOverview(), []);
+  // Bumped by every inventory write — the overview stays live.
+  const version = useInventoryVersion();
+
+  const overview = useAsync(() => commerceApi.inventoryOverview(), [version]);
   const reservations = useAsync(() => commerceApi.reservations(), []);
 
   const kpis = overview.data?.kpis || {};
@@ -26,7 +32,7 @@ export function Inventory() {
   return (
     <>
       <PageHead
-        kicker="Stock control"
+        kicker="Inventory · Overview"
         title="Inventory"
         desc="A consolidated stock position across warehouses and sales channels — served from your existing FinSage inventory ledger."
         actions={
@@ -34,8 +40,11 @@ export function Inventory() {
             <button className="btn" onClick={() => setAdjustOpen(true)}>
               <ClipboardCheck size={15} /> Stock adjustment
             </button>
-            <button className="btn primary" onClick={() => setTransferOpen(true)}>
+            <button className="btn" onClick={() => setTransferOpen(true)}>
               <ArrowLeftRight size={15} /> Transfer stock
+            </button>
+            <button className="btn primary" onClick={() => setReceiveOpen(true)}>
+              <PackageOpen size={15} /> Receive inventory
             </button>
           </>
         }
@@ -86,7 +95,7 @@ export function Inventory() {
         </Card>
       </div>
 
-      <Card title="Inventory watchlist" sub="Live from FinSage inventory ledger" className="rise" style={{ "--i": 3, marginTop: 16 }}>
+      <Card title="Inventory watchlist" sub="Live from inventory_layers — updates as movements post" className="rise" style={{ "--i": 3, marginTop: 16 }}>
         <Table
           keyField="sku"
           empty="All stock healthy"
@@ -135,144 +144,7 @@ export function Inventory() {
 
       <AdjustStockModal open={adjustOpen} onClose={() => setAdjustOpen(false)} />
       <TransferStockModal open={transferOpen} onClose={() => setTransferOpen(false)} />
+      <ReceiveStockModal open={receiveOpen} onClose={() => setReceiveOpen(false)} />
     </>
-  );
-}
-
-function AdjustStockModal({ open, onClose }) {
-  const [sku, setSku] = useState("");
-  const [qty, setQty] = useState("");
-  const [reason, setReason] = useState("Stock count correction");
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await commerceApi.adjustStock({
-        sku,
-        qty: Number(qty),
-        reason,
-        tx_type: "adjustment",
-        source: "commerce",
-      });
-      toast("Stock adjustment posted to the FinSage inventory ledger", "ok");
-      onClose();
-    } catch (err) {
-      if (err.status === 404) toast("Backend not deployed yet — nothing posted", "warn");
-      else toast(err.message || "Adjustment failed", "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Stock adjustment"
-      sub="Writes an adjustment transaction into your existing inventory tables."
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy || !sku || !qty} onClick={submit}>
-            {busy ? "Posting…" : "Post adjustment"}
-          </button>
-        </>
-      }
-    >
-      <form onSubmit={submit}>
-        <label className="form-label">SKU</label>
-        <input className="field" style={{ width: "100%" }} value={sku} onChange={(e) => setSku(e.target.value)} placeholder="e.g. SKU-UH-031" />
-        <label className="form-label">Quantity (negative to write down)</label>
-        <input className="field" style={{ width: "100%" }} value={qty} onChange={(e) => setQty(e.target.value)} placeholder="e.g. -5" inputMode="numeric" />
-        <label className="form-label">Reason</label>
-        <select className="field" style={{ width: "100%" }} value={reason} onChange={(e) => setReason(e.target.value)}>
-          <option>Stock count correction</option>
-          <option>Damaged goods</option>
-          <option>Shrinkage</option>
-          <option>Supplier return</option>
-          <option>Opening balance</option>
-        </select>
-        <p style={{ color: "var(--muted-2)", fontSize: 11.5, marginTop: 14, lineHeight: 1.6 }}>
-          Adjustments are recorded as <code>inventory_tx</code> rows with
-          source <code>commerce</code>, keeping the full audit trail inside
-          your existing FinSage stock ledger. GL posting follows the company's
-          configured inventory account mappings.
-        </p>
-      </form>
-    </Modal>
-  );
-}
-
-function TransferStockModal({ open, onClose }) {
-  const [from, setFrom] = useState("Main warehouse");
-  const [to, setTo] = useState("Retail store");
-  const [sku, setSku] = useState("");
-  const [qty, setQty] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      await commerceApi.adjustStock({
-        sku, qty: Number(qty),
-        tx_type: "transfer",
-        source: "commerce",
-        from_location: from, to_location: to,
-      });
-      toast(`Transfer created: ${qty} × ${sku} → ${to}`, "ok");
-      onClose();
-    } catch (err) {
-      if (err.status === 404) toast("Backend not deployed yet — nothing posted", "warn");
-      else toast(err.message || "Transfer failed", "error");
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  return (
-    <Modal
-      open={open}
-      onClose={onClose}
-      title="Transfer stock"
-      sub="Move stock between your existing FinSage stock locations."
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" disabled={busy || !sku || !qty} onClick={submit}>
-            {busy ? "Creating…" : "Create transfer"}
-          </button>
-        </>
-      }
-    >
-      <form onSubmit={submit}>
-        <label className="form-label">SKU</label>
-        <input className="field" style={{ width: "100%" }} value={sku} onChange={(e) => setSku(e.target.value)} placeholder="e.g. SKU-WH-001" />
-        <label className="form-label">Quantity</label>
-        <input className="field" style={{ width: "100%" }} value={qty} onChange={(e) => setQty(e.target.value)} placeholder="e.g. 20" inputMode="numeric" />
-        <div className="grid cols-2">
-          <div>
-            <label className="form-label">From location</label>
-            <select className="field" style={{ width: "100%" }} value={from} onChange={(e) => setFrom(e.target.value)}>
-              <option>Main warehouse</option>
-              <option>Retail store</option>
-              <option>Takealot fulfilment</option>
-              <option>Amazon FBA</option>
-            </select>
-          </div>
-          <div>
-            <label className="form-label">To location</label>
-            <select className="field" style={{ width: "100%" }} value={to} onChange={(e) => setTo(e.target.value)}>
-              <option>Retail store</option>
-              <option>Main warehouse</option>
-              <option>Takealot fulfilment</option>
-              <option>Amazon FBA</option>
-            </select>
-          </div>
-        </div>
-      </form>
-    </Modal>
   );
 }

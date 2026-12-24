@@ -6,7 +6,7 @@ import { NavLink, useNavigate, useLocation } from "react-router-dom";
 import {
   LayoutDashboard, ShoppingBag, Package, Boxes, Store, Truck,
   Wallet, ChartLine, Sparkles, UsersRound, Settings2, Bell,
-  Search, PanelLeftClose, PanelLeftOpen, LogOut, RefreshCw,
+  Search, PanelLeftClose, PanelLeftOpen, LogOut, RefreshCw, ChevronDown,
 } from "lucide-react";
 import { useCommerce } from "../auth/CommerceAccessProvider.jsx";
 import { ToastStack } from "./ui.jsx";
@@ -19,7 +19,19 @@ const NAV_SECTIONS = [
       { to: "/", label: "Command Centre", icon: LayoutDashboard, end: true },
       { to: "/orders", label: "Orders", icon: ShoppingBag, badge: 42 },
       { to: "/catalogue", label: "Products & Catalogue", icon: Package },
-      { to: "/inventory", label: "Inventory", icon: Boxes, badge: 18 },
+      {
+        to: "/inventory",
+        label: "Inventory",
+        icon: Boxes,
+        badge: 18,
+        // Expandable sub-pages — only the essential inventory screens.
+        children: [
+          { to: "/inventory", label: "Overview", end: true },
+          { to: "/inventory/items", label: "Stock Items" },
+          { to: "/inventory/movements", label: "Movements" },
+          { to: "/inventory/stocktake", label: "Stocktake" },
+        ],
+      },
       { to: "/channels", label: "Sales Channels", icon: Store },
       { to: "/fulfilment", label: "Fulfilment", icon: Truck },
     ],
@@ -59,6 +71,76 @@ function NavButton({ item, collapsed }) {
   );
 }
 
+/** Nav group with expandable / collapsible children (Inventory). */
+function NavGroup({ item, collapsed }) {
+  const Icon = item.icon;
+  const navigate = useNavigate();
+  const location = useLocation();
+
+  // The group is "active" when any of its children match the URL.
+  const childActive = location.pathname === item.to ||
+    (item.children || []).some((c) =>
+      c.end ? location.pathname === c.to : location.pathname.startsWith(c.to)
+    );
+
+  // Auto-expand while the user is inside the group; collapse when they leave.
+  const [open, setOpen] = useState(childActive);
+  useEffect(() => {
+    if (childActive) setOpen(true);
+    else setOpen(false);
+  }, [childActive]);
+
+  function onHeaderClick(e) {
+    e.preventDefault();
+    if (collapsed) {
+      navigate(item.to);
+      return;
+    }
+    // Chevron = expand/collapse only; label/icon = expand + open the page.
+    if (e.target.closest(".nav-chevron")) {
+      setOpen((v) => !v);
+      return;
+    }
+    setOpen(true);
+    navigate(item.to);
+  }
+
+  return (
+    <div className={`nav-group ${open ? "open" : ""} ${childActive ? "active" : ""}`}>
+      <a
+        href={item.to}
+        onClick={onHeaderClick}
+        className={`nav-item ${childActive ? "active" : ""}`}
+        title={collapsed ? item.label : undefined}
+      >
+        <span className="nav-ico">
+          <Icon size={17} strokeWidth={1.9} />
+        </span>
+        <span className="nav-label">{item.label}</span>
+        {item.badge ? <span className="nav-badge">{item.badge}</span> : null}
+        <span className="nav-chevron">
+          <ChevronDown size={14} />
+        </span>
+      </a>
+      {!collapsed && (
+        <div className="nav-children">
+          {(item.children || []).map((c) => (
+            <NavLink
+              key={c.to}
+              to={c.to}
+              end={c.end}
+              className={({ isActive }) => `nav-child ${isActive ? "active" : ""}`}
+            >
+              <span className="child-dot" />
+              {c.label}
+            </NavLink>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 // ── Command palette (Ctrl/Cmd + K) ─────────────────────────────
 function CommandPalette({ open, onClose }) {
   const navigate = useNavigate();
@@ -68,7 +150,11 @@ function CommandPalette({ open, onClose }) {
   const all = useMemo(
     () =>
       NAV_SECTIONS.flatMap((s) =>
-        s.items.map((i) => ({ ...i, section: s.label }))
+        s.items.flatMap((i) => {
+          const row = { ...i, section: s.label };
+          return i.children ? [row, ...i.children.map((c) => ({ ...c, icon: i.icon, section: s.label }))]
+            : [row];
+        })
       ),
     []
   );
@@ -173,8 +259,12 @@ export function Shell({ children }) {
     for (const s of NAV_SECTIONS) {
       for (const i of s.items) {
         if (i.to === location.pathname) return i.label;
+        for (const c of i.children || []) {
+          if (c.to === location.pathname) return `${i.label} · ${c.label}`;
+        }
       }
     }
+    if (location.pathname.startsWith("/inventory")) return "Inventory";
     return "Command Centre";
   }, [location.pathname]);
 
@@ -218,9 +308,13 @@ export function Shell({ children }) {
           {NAV_SECTIONS.map((section) => (
             <div key={section.label}>
               <div className="nav-section-label">{section.label}</div>
-              {section.items.map((item) => (
-                <NavButton key={item.to} item={item} collapsed={collapsed} />
-              ))}
+              {section.items.map((item) =>
+                item.children ? (
+                  <NavGroup key={item.to} item={item} collapsed={collapsed} />
+                ) : (
+                  <NavButton key={item.to} item={item} collapsed={collapsed} />
+                )
+              )}
             </div>
           ))}
         </div>

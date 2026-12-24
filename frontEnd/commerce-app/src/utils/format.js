@@ -77,7 +77,7 @@ export function statusVariant(status = "") {
   if (["shipped", "dispatched", "in transit", "processing", "published", "running"].includes(s)) return "info";
   if (["pending", "processing", "action required", "awaiting approval", "low stock", "draft", "queued", "unmatched"].includes(s)) return "pending";
   if (["cancelled", "canceled", "failed", "error", "rejected", "out of stock", "disconnected", "expired"].includes(s)) return "bad";
-  if (["paused", "archived", "inactive"].includes(s)) return "neutral";
+  if (["paused", "archived", "inactive", "untracked", "not stocked"].includes(s)) return "neutral";
   return "info";
 }
 
