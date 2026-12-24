@@ -67,24 +67,35 @@ Phase 5b — sandbox runtime package (commerce/sandbox/)
 The canonical FinSage files at BackEnd/Services/ (db_service.py,
 auth_middleware.py) are the PRODUCTION modules — never modified, never
 executed in the sandbox. Everything the sandbox needs to run the
-UNMODIFIED Commerce blueprint lives in `commerce/sandbox/`:
+UNMODIFIED Commerce blueprint lives in `commerce/sandbox/` (deliberately
+renamed so no file here collides with a production Services file):
 
-- `sandbox/db_service.py`        SQLite adapter with the production
+- `sandbox/sqlite_adapter.py`    SQLite adapter with the production
     surface (execute_sql / fetch_one / fetch_all); PostgreSQL constructs
-    translated on the fly; schemas → attached SQLite files.
-- `sandbox/auth_middleware.py`   sandbox require_auth + _corsify — the
-    Commerce backend composes these through its own decorator
-    (commerce_access.require_commerce_access); the production
-    auth_middleware.require_auth stays untouched.
-- `sandbox/auth_service.py`      JWT issue/decode + login/refresh logic.
-- `sandbox/auth_routes.py`       Blueprint with the Commerce app's
+    translated on the fly; schemas → attached SQLite files. Lazy
+    singleton — importing it opens no SQLite file (safe to keep installed
+    on a production server, where nothing ever uses it).
+- `sandbox/commerce_auth_middleware.py`  sandbox require_auth + _corsify —
+    the Commerce backend composes these through its own decorator
+    (commerce_access.require_commerce_access); on production the REAL
+    auth_middleware (which already exposes _corsify + require_auth) is
+    used directly and this shim is never imported.
+- `sandbox/commerce_auth_service.py`     Commerce app user auth:
+    JWT issue/decode + login_user / refresh_session /
+    clear_refresh_cookie. Imports the CANONICAL db_service, so it runs
+    against PostgreSQL on the VPS and against the adapter in the sandbox.
+- `sandbox/commerce_auth_routes.py`      Blueprint with the Commerce app's
     dedicated auth endpoints (POST /api/auth/login, /api/auth/refresh,
-    /api/auth/logout).
-- `sandbox/company_context.py`   normalize_role.
-- `sandbox/bootstrap.py`         sandbox bootstrap + seed (ensure_sandbox_ready).
+    /api/auth/logout). The sandbox host registers it; a production
+    api_server that carries the routes inline just imports the functions
+    from commerce_auth_service.py and skips this blueprint.
+- `sandbox/sandbox_bootstrap.py`         re-export of the canonical
+    bootstrap module (ensure_sandbox_ready).
 - `sandbox/__init__.py`          install() — points the canonical import
-    paths (BackEnd.Services.db_service / auth_middleware / auth_service /
-    company_context) at these implementations before any Commerce import.
+    paths (BackEnd.Services.db_service / auth_middleware / auth_service)
+    at these implementations before any Commerce import. Submodules load
+    INSIDE install() in a safe order; importing the package alone loads
+    nothing.
 
 api_server.py does NOTHING beyond wiring: install() + blueprint
 registration + static hosting. On a production FinSage server,
